@@ -620,14 +620,17 @@ MetalShaderModule *module_for_hash(MetalBackend &b, uint64_t hash)
         uint32_t stage = entry != nullptr ? rd32(entry + 24) : ~0u;
         m->type = stage == 0 ? MTLFunctionTypeVertex : stage == 4 ? MTLFunctionTypeFragment
                   : stage == 5 ? MTLFunctionTypeKernel : MTLFunctionTypeVertex;
-        if (stage != 0 && stage != 4 && stage != 5) {
+        m->tess_eval = stage == 2 ? 1u : 0u; // Tessellation_Eval: a post-tessellation vertex function
+        if (stage != 0 && stage != 2 && stage != 4 && stage != 5) {
             // no archive stage: the function says (a prebuilt metallib or a source directory; loaded now)
             NSString *source = nil;
             id<MTLLibrary> library = library_for(b, hash, &source);
             id<MTLFunction> probe = [library newFunctionWithName:function_name(hash) constantValues:s.alpha_off
                                                            error:nil];
-            if (probe != nil)
+            if (probe != nil) {
                 m->type = probe.functionType;
+                m->tess_eval = probe.patchType != MTLPatchTypeNone ? 1u : 0u;
+            }
         }
         os_unfair_lock_lock(&s.lock);
         auto inserted = s.modules.emplace(hash, m);
@@ -1299,6 +1302,23 @@ gpu_shader op_pack_xenos_module(s_gpu_backend *gpu, s_shader_pack *pack, uint32_
     if (m != nullptr)
         return module_usable(b, *m) ? (gpu_shader)(void *)m : GPU_NULL_HANDLE;
     const uint64_t hash = shader_pack_module_hash(pack, index);
+    if (index == shader_pack_xenos_helper(pack, 1)) {
+        // the tessellation control helper has no Metal stage (the MSL archive leaves it out): a placeholder the
+        // tessellated pipelines accept, whose work the backend's factor kernel does (metal_commands.mm)
+        os_unfair_lock_lock(&s.lock);
+        MetalShaderModule *&helper = s.modules[hash];
+        if (helper == nullptr) {
+            helper = new MetalShaderModule{};
+            helper->hash = hash;
+            helper->tess_helper = 1;
+        }
+        m = helper;
+        if (s.pack == pack && index < s.pack_modules.size())
+            s.pack_modules[index] = m;
+        os_unfair_lock_unlock(&s.lock);
+        module_load(s, hash).state.store(1, std::memory_order_release); // usable; never compiled
+        return (gpu_shader)(void *)m;
+    }
     m = module_for_hash(b, hash);
     if (m == nullptr) {
         os_unfair_lock_lock(&s.lock);
@@ -1360,6 +1380,22 @@ id<MTLRenderPipelineState> build_render(MetalBackend &b, PsoJob &job)
         if (vertex == nil)
             return nil;
         MTLRenderPipelineDescriptor *d = pso_descriptor(key, vertex, fragment);
+        if (vs->tess_eval) {
+            // the Xenos tessellator as the translated TES declares it (xenos_spirv translate.odin: Triangles,
+            // SpacingFractionalEven, VertexOrderCw; Xenia: continuous / adaptive), one factor set a patch from the
+            // factor kernel (metal_commands.mm), no control points (the shader fetches its corners by patch index).
+            // Winding: SPIR-V's VertexOrderCw is clockwise in Vulkan's upper-left (y-down) domain; Metal measures its
+            // output winding the other way round (MoltenVK reverses it too), so the TES's Cw is Metal's
+            // CounterClockwise. With Clockwise the tessellated triangles came out mirrored against the pipeline's
+            // front face: the water's cull mode dropped every patch but the wave faces that flip (thin stripes).
+            d.tessellationPartitionMode = MTLTessellationPartitionModeFractionalEven;
+            d.tessellationFactorStepFunction = MTLTessellationFactorStepFunctionPerPatch;
+            d.tessellationOutputWindingOrder = MTLWindingCounterClockwise;
+            d.tessellationControlPointIndexType = MTLTessellationControlPointIndexTypeNone;
+            d.tessellationFactorFormat = MTLTessellationFactorFormatHalf;
+            d.tessellationFactorScaleEnabled = NO;
+            d.maxTessellationFactor = 64; // Apple GPUs on macOS; the Xenos levels stop at 15 + 1
+        }
         d.binaryArchives = s.lookups;
         os_unfair_lock_lock(&s.lock);
         const bool reflect = !vs->layouts_known || (ps != nullptr && !ps->layouts_known);
@@ -1771,16 +1807,30 @@ s_gpu_pipeline *op_graphics_pipeline_create_stages(s_gpu_backend *gpu, const s_g
 {
     MetalBackend &b = metal(gpu);
     MetalPipelineState &s = pstate(b);
-    MetalShaderModule *vs = nullptr, *ps = nullptr;
+    MetalShaderModule *vs = nullptr, *ps = nullptr, *tes = nullptr;
     for (uint32_t i = 0; i < stage_count; i++) {
         switch (stages[i].stage) {
         case k_gpu_stage_vertex: vs = shader_module(stages[i].module); break;
         case k_gpu_stage_fragment: ps = shader_module(stages[i].module); break;
+        case k_gpu_stage_tess_eval: tes = shader_module(stages[i].module); break;
+        case k_gpu_stage_tess_control: break; // the helper placeholder: the factor kernel does its work
         default:
-            // caps.geometry / caps.tessellation are 0: the frontend does not ask for these
-            report_once(b, s.reported_stages, "metal: geometry / tessellation stages are not supported (pipeline skipped)");
+            // caps.geometry is 0: the frontend does not ask for geometry stages
+            report_once(b, s.reported_stages, "metal: geometry stages are not supported (pipeline skipped)");
             return nullptr;
         }
+    }
+    if (tes != nullptr) {
+        // tess_vs -> tess_tcs -> TES (vulkan_device.cpp k_xe_pipeline_tessellated): the TES is Metal's post-tessellation
+        // vertex function; the helper vertex shader's work (factor + 1, clamped, byte order) is the factor kernel's
+        if (!tes->tess_eval) {
+            report_once(b, s.reported_stages, "metal: a tessellation evaluation stage that is no post-tessellation "
+                                              "vertex function (pipeline skipped)");
+            return nullptr;
+        }
+        vs = tes;
+    } else if (vs != nullptr && (vs->tess_eval || vs->tess_helper)) {
+        return nullptr;
     }
     if (vs == nullptr || !module_usable(b, *vs) || (ps != nullptr && !module_usable(b, *ps)) ||
         layout != (gpu_pipeline_layout)k_metal_pipeline_layout_xenos)
@@ -1802,6 +1852,7 @@ s_gpu_pipeline *op_graphics_pipeline_create_stages(s_gpu_backend *gpu, const s_g
         return nullptr;
     p->bind_point = k_gpu_bind_graphics;
     metal_pipeline_dynamic_state(b, *state, *p);
+    p->tessellated = vs->tess_eval;
     p->hashes[0] = vs->hash;
     p->hashes[1] = ps != nullptr ? ps->hash : 0;
     os_unfair_lock_lock(&s.lock);

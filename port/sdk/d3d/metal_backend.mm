@@ -1158,7 +1158,10 @@ extern "C" gpu_result metal_gpu_backend_create(const s_gpu_backend_create_info *
     caps.triangle_fans = 0;                 // no MTLPrimitiveTypeTriangleFan: the frontend expands fans to lists
     caps.clip_distance = 1;                 // [[clip_distance]]
     caps.geometry = 0;                      // no geometry stage (rect lists skipped by the frontend for now)
-    caps.tessellation = 0;                  // Metal's compute-fed tessellation is not wired up yet
+    // Halo 3's water: a factor kernel + drawPatches with the translated TES as the post-tessellation vertex function
+    // (metal_commands.mm draw_patches); HALO3_METAL_TESSELLATION=0 skips the water as before (A/B measurements)
+    const char *tessellation = getenv("HALO3_METAL_TESSELLATION");
+    caps.tessellation = tessellation != nullptr && strcmp(tessellation, "0") == 0 ? 0u : 1u;
     caps.full_draw_index = 1;               // 32-bit indices are not clamped
     caps.sampler_mirror_clamp_to_edge = 1;  // MTLSamplerAddressModeMirrorClampToEdge (macOS)
     caps.pipeline_library = 0;              // no graphics pipeline libraries: whole pipelines only

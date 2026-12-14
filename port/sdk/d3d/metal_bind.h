@@ -42,6 +42,12 @@ struct MetalArgLayout {
 struct MetalShaderModule {
     uint64_t hash = 0;
     MTLFunctionType type = MTLFunctionTypeVertex;
+    // tessellation (Halo 3's water, caps.tessellation): tess_eval = a translated Tessellation_Eval module, a Metal
+    // post-tessellation vertex function ([[patch(triangle, 0)]], drawn with drawPatches); tess_helper = the pack's
+    // tessellation control helper (shader_pack_xenos_helper 1), which has no Metal function: the backend's own kernel
+    // (metal_commands.mm h3_tess_factors) does its work and the helper vertex shader's
+    uint32_t tess_eval = 0;
+    uint32_t tess_helper = 0;
     id<MTLFunction> function;           // alpha_test_enable false (the only one for vertex / kernel functions)
     id<MTLFunction> alpha_function;     // fragment functions: alpha_test_enable true (made on first use)
     uint32_t layouts_known = 0;         // layouts filled (from the first pipeline's reflection)
@@ -76,6 +82,8 @@ struct MetalPipeline {
     uint32_t stencil_front = 0, stencil_back = 0; // references
     float blend_constants[4] = {};
     uint32_t point_list = 0;
+    uint32_t tessellated = 0;           // a post-tessellation vertex function: cmd_draw_indexed draws patches (the
+                                        // index buffer holds the guest's three float factors a patch)
     // argument layouts: [0] vertex (or kernel) function, [1] fragment function; [set]; NULL: none
     const MetalArgLayout *layouts[2][2] = {};
     uint32_t threads = k_metal_compute_threads;

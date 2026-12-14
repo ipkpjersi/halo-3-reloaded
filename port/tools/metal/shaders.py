@@ -33,8 +33,12 @@ Runtime binding model (spirv-cross --msl-argument-buffers, tier 1; checked again
     to enable alpha test.
   * Vertex `gl_Position [[position, invariant]]`: compile with MTLCompileOptions.preserveInvariance = YES
     (offline: -fpreserve-invariance) or invariance is silently dropped.
-  * Geometry (rect-list expansion), tessellation-control and tessellation-evaluation modules are not
-    translated: Metal has no geometry stage and Xenos tessellation needs the backend's compute path.
+  * Tessellation-evaluation modules (Halo 3's water; archive stage 2) become post-tessellation vertex functions:
+        [[ patch(triangle, 0) ]] vertex h3_module_X_out h3_module_X(..., float3 gl_TessCoord [[position_in_patch]],
+                                                                   uint gl_PrimitiveID [[patch_id]])
+    drawn with drawPatches after the backend's factor kernel (port/sdk/d3d/metal_commands.mm draw_patches).
+  * Geometry (rect-list expansion) and tessellation-control modules are not translated: Metal has no such stage
+    (the backend's factor kernel does the tessellation helpers' work).
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -50,7 +54,7 @@ import zlib
 
 D3D = Path(__file__).resolve().parents[2] / "sdk" / "d3d"
 STAGES = {0: "vert", 1: "tesc", 2: "tese", 3: "geom", 4: "frag", 5: "comp"}
-SKIPPED_STAGES = {"geom": "geometry (rect-list)", "tesc": "tessellation control", "tese": "tessellation evaluation"}
+SKIPPED_STAGES = {"geom": "geometry (rect-list)", "tesc": "tessellation control"}
 XENOS_ABI = 5
 HELPERS = ("depth_gather", "depth_pack", "display_gamma", "edram_7e3", "edram_decode_7e3",
            "pwl_convert", "resolve_downscale", "resolve_scale")
@@ -58,7 +62,10 @@ HELPERS = ("depth_gather", "depth_pack", "display_gamma", "edram_7e3", "edram_de
 SPIRV_CROSS_FLAGS = ("--msl", "--msl-version", "30000", "--msl-argument-buffers", "--msl-argument-buffer-tier", "1",
                      "--msl-decoration-binding", "--msl-force-active-argument-buffer-resources")
 METAL_FLAGS = ("-std=metal3.0", "-mmacosx-version-min=13.0", "-fpreserve-invariance")
-CACHE_TAG = "msl2"  # bump when flags or post-processing change
+CACHE_TAG = "msl3"  # bump when flags or post-processing change
+# Archive content revision (header reserved[0]): 3 = the tessellation-evaluation modules are included. The launcher
+# re-translates an older archive before launching (launcher_macos.m kMslArchiveRevision).
+MSL_CONTENT_REVISION = 3
 
 # H3MS archive (little endian). Mirrors the comment in port/packaging/macos/launcher_macos.m.
 MSL_MAGIC, MSL_VERSION, MSL_HEADER, MSL_ENTRY = 0x534D3348, 1, 64, 32
@@ -172,7 +179,7 @@ def write_archive(path, entries, source_crc):
     blob_offset = MSL_HEADER + len(table)
     size = blob_offset + len(blob)
     head = struct.pack("<IIIIIIIIQIIIIII", MSL_MAGIC, MSL_VERSION, MSL_HEADER, len(entries), MSL_HEADER, MSL_ENTRY,
-                       blob_offset, XENOS_ABI, size, source_crc, zlib.crc32(table), 30000, 0, 0, 0)
+                       blob_offset, XENOS_ABI, size, source_crc, zlib.crc32(table), 30000, MSL_CONTENT_REVISION, 0, 0)
     assert len(head) == MSL_HEADER
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(head + table + blob)

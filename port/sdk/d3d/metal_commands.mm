@@ -163,6 +163,10 @@ struct MetalCommandState {
     id<MTLDepthStencilState> clear_states[4];  // [depth write | stencil replace << 1]
     id<MTLDepthStencilState> no_depth;
     id<MTLSamplerState> point_sampler;
+    // tessellated draws (Halo 3's water): the factor kernel (h3_tess_factors)
+    id<MTLComputePipelineState> tess_factors;
+    uint32_t tess_failed = 0, reported_tess = 0;
+    uint32_t tess_draws = 0, tess_patches = 0, tess_resumed = 0; // per frame (HALO3_METAL_STATS)
     // buffers reached by address: one residency set
     id residency;                       // id<MTLResidencySet> (macOS 15+), nil when unavailable
     os_unfair_lock residency_lock = OS_UNFAIR_LOCK_INIT;
@@ -1473,11 +1477,175 @@ bool prepare_draw(MetalBackend &b, MetalCommandState &c, id<MTLRenderCommandEnco
     return true;
 }
 
+// ---- tessellated draws (Halo 3's water) ----
+//
+// The frontend draws the Xenos adaptive triangle patches as Vulkan would (vulkan_device.cpp xenos_draw_tessellated):
+// the factor buffer (three float edge factors a patch, in the guest byte order XeSystem.tessellation.z names) bound
+// as 32-bit indices, 3 a patch, behind the helper VS (factor + 1, clamped to XeSystem.tessellation.xy) and TCS (guest
+// edge 0 is v0 -> v1, 1 is v1 -> v2, 2 is v2 -> v0; outer 0 = guest edge 1, outer 1 = edge 2, outer 2 = edge 0;
+// inner = the least edge) (port/tools/xenos_spirv/helpers.odin). Metal's tessellator reads its factors from a buffer:
+// this kernel does both helpers' work into MTLTriangleTessellationFactorsHalf records, then drawPatches runs the
+// translated TES as the post-tessellation vertex function ([[patch_id]] + XeSystem.vertex.x is the guest patch).
+const char k_tess_source[] = R"(
+#include <metal_stdlib>
+using namespace metal;
+struct H3TessFactors { half edge[3]; half inside; }; // MTLTriangleTessellationFactorsHalf
+static uint h3_swap(uint w, uint endian)
+{
+    const uint s8in16 = ((w & 0x00ff00ffu) << 8) | ((w >> 8) & 0x00ff00ffu);
+    return endian == 1u ? s8in16 : endian == 2u ? (s8in16 << 16) | (s8in16 >> 16)
+         : endian == 3u ? (w << 16) | (w >> 16) : w;
+}
+// NClamp(factor + 1, min, max): a NaN factor takes the minimum
+static float h3_level(uint bits, float4 tess)
+{
+    const float f = as_type<float>(bits) + 1.0f;
+    return isnan(f) ? tess.x : min(max(f, tess.x), tess.y);
+}
+kernel void h3_tess_factors(device const uint *factors [[buffer(0)]], device const float4 *tess [[buffer(1)]],
+                            device H3TessFactors *out [[buffer(2)]], constant uint &patches [[buffer(3)]],
+                            uint i [[thread_position_in_grid]])
+{
+    if (i >= patches)
+        return;
+    const float4 t = tess[0];
+    const uint endian = as_type<uint>(t.z);
+    const float e0 = h3_level(h3_swap(factors[3 * i + 0], endian), t);
+    const float e1 = h3_level(h3_swap(factors[3 * i + 1], endian), t);
+    const float e2 = h3_level(h3_swap(factors[3 * i + 2], endian), t);
+    H3TessFactors f;
+    f.edge[0] = half(e1);
+    f.edge[1] = half(e2);
+    f.edge[2] = half(e0);
+    f.inside = half(min(min(e0, e1), e2));
+    out[i] = f;
+}
+)";
+
+id<MTLComputePipelineState> tess_pipeline(MetalBackend &b, MetalCommandState &c)
+{
+    if (c.tess_factors != nil || c.tess_failed)
+        return c.tess_factors;
+    MTLCompileOptions *options = [MTLCompileOptions new];
+    options.languageVersion = MTLLanguageVersion3_0;
+    options.fastMathEnabled = NO; // NaN factors (NClamp)
+    NSError *error = nil;
+    id<MTLLibrary> library = [b.device newLibraryWithSource:@(k_tess_source) options:options error:&error];
+    id<MTLFunction> function = [library newFunctionWithName:@"h3_tess_factors"];
+    if (function != nil)
+        c.tess_factors = [b.device newComputePipelineStateWithFunction:function error:&error];
+    if (c.tess_factors == nil) {
+        c.tess_failed = 1;
+        metal_log_error(b, "the tessellation factor kernel", error);
+    }
+    return c.tess_factors;
+}
+
+// Converts `patches` patches of guest factors (the bound index buffer from byte `input_offset`) into Metal's factor
+// records at `out`, on a compute encoder ahead of the render encoder that draws them. The rendering stays open: an
+// encoder already recording is ended (its attachments stored) and the next one loads them; the water's draw usually
+// follows its factor pass's memexport dispatch, so no encoder is open yet and this costs no extra pass. The render
+// encoder waits for the fence the kernel updates (the ring chunk is untracked).
+bool tess_convert_factors(MetalBackend &b, MetalCommandState &c, uint32_t patches, NSUInteger input_offset,
+                          MetalUploadAllocation *out)
+{
+    id<MTLComputePipelineState> pso = tess_pipeline(b, c);
+    const MetalBindGroup *g = c.graphics.groups[0];
+    if (pso == nil || g == nullptr || g->buffers[XE_BINDING_SYSTEM] == nil || g->base[XE_BINDING_SYSTEM] == 0)
+        return false;
+    id<MTLBuffer> system = g->buffers[XE_BINDING_SYSTEM];
+    uint64_t address = g->base[XE_BINDING_SYSTEM];
+    if (g->dynamic_index[XE_BINDING_SYSTEM] != 0xff)
+        address += c.graphics.offsets[g->dynamic_index[XE_BINDING_SYSTEM]];
+    if (address < system.gpuAddress || address - system.gpuAddress + sizeof(xe_system) > system.length)
+        return false;
+    const NSUInteger system_offset = (NSUInteger)(address - system.gpuAddress) + offsetof(xe_system, tessellation);
+    if (!metal_upload_alloc(b, (size_t)patches * 8u, 256, out))
+        return false;
+    const uint32_t width = b.rendering_width, height = b.rendering_height;
+    if (b.render_encoder != nil) {
+        c.tess_resumed++;
+        occlusion_suspend(b, c);
+        [b.render_encoder endEncoding];
+        b.render_encoder = nil;
+        c.render = RenderCache{};
+        MTLRenderPassDescriptor *pass = c.pass; // resumed: what the ended encoder drew is loaded back
+        for (uint32_t i = 0; i < GPU_MAX_COLOR_ATTACHMENTS; i++)
+            if (pass.colorAttachments[i].texture != nil)
+                pass.colorAttachments[i].loadAction = MTLLoadActionLoad;
+        if (pass.depthAttachment.texture != nil)
+            pass.depthAttachment.loadAction = MTLLoadActionLoad;
+        if (pass.stencilAttachment.texture != nil)
+            pass.stencilAttachment.loadAction = MTLLoadActionLoad;
+    }
+    c.pass_pending = 0;
+    id<MTLComputeCommandEncoder> encoder = compute_encoder(b, c); // ends the other encoders (and b.rendering)
+    if (encoder != nil) {
+        // earlier dispatches of this encoder (the factor pass's memexport) wrote the factors by address
+        [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
+        [encoder setComputePipelineState:pso];
+        c.computing.pso = pso;
+        [encoder setBuffer:c.index_buffer offset:input_offset atIndex:0];
+        [encoder setBuffer:system offset:system_offset atIndex:1];
+        [encoder setBuffer:out->buffer offset:out->offset atIndex:2];
+        [encoder setBytes:&patches length:sizeof(patches) atIndex:3];
+        [encoder dispatchThreadgroups:MTLSizeMake((patches + 63u) / 64u, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [encoder updateFence:c.fence];
+        c.fence_pending = 1;
+        c.dispatches++;
+    }
+    metal_end_encoders(b);
+    c.computing = ComputeCache{};
+    // the rendering goes on: its next encoder is made from the pass (render_encoder)
+    b.rendering = 1;
+    b.rendering_width = width;
+    b.rendering_height = height;
+    c.pass_pending = 1;
+    return encoder != nil;
+}
+
+// cmd_draw_indexed of a tessellated pipeline: index_count / 3 patches from the bound 32-bit "index" (factor) buffer.
+void draw_patches(MetalBackend &b, MetalCommandState &c, uint32_t index_count, uint32_t instance_count,
+                  uint32_t first_index, uint32_t first_instance)
+{
+    const uint32_t patches = index_count / 3u;
+    const MetalPipeline *p = c.graphics.pipeline;
+    MetalUploadAllocation factors = {};
+    const bool open = b.render_encoder != nil || c.pass_pending;
+    if (patches == 0 || c.index_type != MTLIndexTypeUInt32 || p == nullptr || p->render == nil || !open || !b.rendering ||
+        !tess_convert_factors(b, c, patches, c.index_offset + (NSUInteger)first_index * 4u, &factors)) {
+        if (report_once(c.reported_tess))
+            metal_log(b, "metal: a tessellated draw without its pipeline, factors or rendering (skipped)");
+        c.draws_skipped++;
+        return;
+    }
+    id<MTLRenderCommandEncoder> encoder = render_encoder(b, c);
+    if (encoder == nil || !prepare_draw(b, c, encoder)) {
+        c.draws_skipped++;
+        return;
+    }
+    c.draws++;
+    c.tess_draws++;
+    c.tess_patches += patches;
+    if (g_debug_label > 0 && g_debug_text.size() < 2000) {
+        char t[80]; snprintf(t, sizeof(t), "[%llx/%llx p%u i%u]", (unsigned long long)p->hashes[0] & 0xffff,
+                             (unsigned long long)p->hashes[1], patches, instance_count);
+        g_debug_text += t;
+    }
+    [encoder setTessellationFactorBuffer:factors.buffer offset:factors.offset instanceStride:0];
+    [encoder drawPatches:0 patchStart:0 patchCount:patches patchIndexBuffer:nil patchIndexBufferOffset:0
+           instanceCount:instance_count baseInstance:first_instance];
+}
+
 void op_cmd_draw(s_gpu_backend *gpu, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex,
                  uint32_t first_instance)
 {
     MetalBackend &b = metal(gpu);
     MetalCommandState &c = cstate(b);
+    if (c.graphics.pipeline != nullptr && c.graphics.pipeline->tessellated) {
+        c.draws_skipped++; // patches come from a factor (index) buffer: cmd_draw_indexed
+        return;
+    }
     id<MTLRenderCommandEncoder> encoder = vertex_count != 0 && instance_count != 0 ? render_encoder(b, c) : nil;
     if (encoder == nil || vertex_count == 0 || instance_count == 0 || !prepare_draw(b, c, encoder)) {
         c.draws_skipped++;
@@ -1498,6 +1666,11 @@ void op_cmd_draw_indexed(s_gpu_backend *gpu, uint32_t index_count, uint32_t inst
 {
     MetalBackend &b = metal(gpu);
     MetalCommandState &c = cstate(b);
+    if (c.graphics.pipeline != nullptr && c.graphics.pipeline->tessellated) {
+        if (index_count != 0 && instance_count != 0 && c.index_buffer != nil)
+            draw_patches(b, c, index_count, instance_count, first_index, first_instance);
+        return;
+    }
     id<MTLRenderCommandEncoder> encoder =
         index_count != 0 && instance_count != 0 && c.index_buffer != nil ? render_encoder(b, c) : nil;
     if (encoder == nil || index_count == 0 || instance_count == 0 || c.index_buffer == nil ||
@@ -1729,7 +1902,11 @@ void metal_commands_frame_end(MetalBackend &b, uint32_t)
                   "%u pipelines made", (unsigned long long)b.timings.frames + 1, c.passes, c.passes_skipped, c.draws,
                   c.draws_skipped, c.dispatches, c.blits,
                   b.pipelines_created.load());
+    if (b.stats_log && (b.timings.frames + 1) % 120 == 0 && c.tess_draws != 0)
+        metal_log(b, "metal: frame %llu: %u tessellated draws, %u patches, %u passes resumed for their factors",
+                  (unsigned long long)b.timings.frames + 1, c.tess_draws, c.tess_patches, c.tess_resumed);
     c.passes = c.passes_skipped = c.draws = c.draws_skipped = c.dispatches = c.blits = 0;
+    c.tess_draws = c.tess_patches = c.tess_resumed = 0;
     capture_frame(b, c);
     c.pass_pending = 0; // a rendering left open without draws: nothing to encode
     if (b.render_encoder != nil)
