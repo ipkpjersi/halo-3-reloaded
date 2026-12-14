@@ -545,11 +545,19 @@ s_export_buffer *export_buffer_for(const void *base, uint32_t guest_size, uint32
 struct s_draw_geometry {
     const s_port_vk_draw *packet;
     const s_port_vk_geometry *override;
+#if defined(HALO3_NATIVE_METAL)
+    // every stream replaced (a rectangle list expanded on the CPU without a geometry stage: xe_expand_rectangles)
+    const s_port_vk_stream *streams = nullptr;
+#endif
 
     const s_port_vk_draw *operator->() const { return packet; }
     uint32_t stream_mask() const { return override ? override->stream_mask : packet->stream_mask; }
     const s_port_vk_stream &stream(uint32_t slot) const
     {
+#if defined(HALO3_NATIVE_METAL)
+        if (streams)
+            return streams[slot];
+#endif
         return override && slot == 0 ? override->stream0 : packet->streams[slot];
     }
     const s_port_vk_indices &indices() const
@@ -7091,6 +7099,10 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
                     g_pack = older;
                 if (!g_pack)
                     continue;
+#if defined(HALO3_NATIVE_METAL)
+            } else if (kind == k_gpu_backend_metal) {
+                g_pack = path ? shader_pack_open(path) : nullptr;
+#endif
             } else {
                 g_pack = shader_pack_open(path);
                 if (!g_pack && !path && kind == k_gpu_backend_vulkan) {
@@ -7109,6 +7121,15 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
                 what = "shader pack";
                 continue;
             }
+#if defined(HALO3_NATIVE_METAL)
+            if (kind == k_gpu_backend_metal &&
+                (!shader_pack_is_xenos(g_pack) || shader_pack_module_format(g_pack) != SHADER_PACK_MODULE_FORMAT_SPIRV ||
+                 shader_pack_xenos_abi_version(g_pack) != XE_ABI_VERSION)) {
+                why = "Metal takes a SPIR-V Xenos shader pack of ABI 5 (ABI 6 is Vulkan-only)";
+                what = "shader pack";
+                continue;
+            }
+#endif
             what = "gpu_backend_create";
             g_xenos = shader_pack_is_xenos(g_pack) != 0;
             const uint32_t abi = shader_pack_xenos_abi_version(g_pack);
@@ -14819,7 +14840,11 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     }
     const uint32_t touch_epoch = __atomic_load_n(&g_port_vk_resource_touch_epoch, __ATOMIC_ACQUIRE);
     const void *declaration_key = draw.declaration();
+#if defined(HALO3_NATIVE_METAL)
+    const uint32_t stream_gen = draw.override || draw.streams ? 0u : draw->stream_gen;
+#else
     const uint32_t stream_gen = draw.override ? 0u : draw->stream_gen;
+#endif
     auto matches = [&](s_xe_vf_template &cached) {
         if (!cached.valid || !cached.stream_valid || !stream_gen || cached.vs_index != meta.index ||
             cached.declaration != declaration_key || cached.layout_serial != g_xe_stream_layout_serial ||
@@ -16492,6 +16517,13 @@ void prewarm_start()
     const char *prewarm = getenv("HALO3_PIPELINE_PREWARM");
     if (prewarm != 0 && strcmp(prewarm, "0") == 0)
         return;
+#if defined(HALO3_NATIVE_METAL)
+    // The prewarm replays Vulkan pipeline keys on worker threads; Metal builds its pipelines on first use instead.
+    if (g_gpu->caps.kind == k_gpu_backend_metal) {
+        log_text("pipeline prewarm is off on Metal (pipelines are built on first use)\n");
+        return;
+    }
+#endif
     const uint32_t cpus = port_gpu_cpu_count();
     uint32_t threads = cpus <= 4u ? 1u : cpus / 2u;
     // Without pipeline libraries every pipeline is a whole compile (no shared parts): a 3-4 core CPU gets a second
@@ -18316,6 +18348,150 @@ static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs,
     return t;
 }
 
+#if defined(HALO3_NATIVE_METAL)
+// Rectangle lists on a backend without geometry shaders (Metal: caps.geometry 0). The Xenos shaders fetch their
+// vertices themselves, so the fourth corner of each rectangle is made from the vertex data as for the Performance pack
+// (expand_rectangles: every element a + b - corner, the diagonal the longest edge of POSITION 0) into host-order
+// copies of the declaration's streams, which the draw reads as quads (corner, a, fourth, b) from vertex 0. That is what
+// the Xenos draws when the vertex shader is affine in its inputs, as screen rectangles are. False (the draw is skipped,
+// with a report) for instanced streams, unreadable streams and vertices a memexport wrote on the GPU.
+bool xe_expand_rectangles(s_draw_geometry draw, uint32_t first, uint32_t rects, s_port_vk_stream *out_streams)
+{
+    static uint8_t *s_scratch;
+    static size_t s_scratch_size;
+    static uint8_t *s_corners;
+    static uint32_t s_corner_count;
+    uint32_t hash = 0;
+    const s_xenos_vertex_declaration *declaration = declaration_for(draw.declaration(), &hash);
+    if (declaration == 0) {
+        report(0x72656334u, "a rectangle list without a vertex declaration (skipped)");
+        return false;
+    }
+    if (declaration->instance_stream_mask != 0) {
+        report(0x72656331u, "an instanced rectangle list (skipped)");
+        return false;
+    }
+    size_t offsets[PORT_VK_MAX_STREAMS] = {};
+    size_t total = 0;
+    for (uint32_t s = 0; s < PORT_VK_MAX_STREAMS; s++) {
+        out_streams[s] = draw.stream(s);
+        if ((declaration->stream_mask & (1u << s)) == 0)
+            continue;
+        const s_port_vk_stream &stream = draw.stream(s);
+        if ((draw.stream_mask() & (1u << s)) == 0 || stream.data == 0 || stream.stride == 0 ||
+            stream.size < stream.offset || (stream.size - stream.offset) / stream.stride < (uint64_t)first + 3u * rects) {
+            report(0x7374726du + s, "a draw whose vertex stream is not set or not readable (skipped)");
+            return false;
+        }
+        uint32_t export_offset = 0;
+        if (xe_export_holding(stream.data, &export_offset) != 0) {
+            report(0x72656333u, "a rectangle list of vertices a memexport wrote, without a geometry stage (skipped)");
+            return false;
+        }
+        offsets[s] = total;
+        total += (size_t)4u * rects * stream.stride;
+    }
+    if (total > 0x7fffffffu)
+        return false;
+    if (total > s_scratch_size || s_scratch == 0) {
+        uint8_t *grown = (uint8_t *)realloc(s_scratch, total ? total : 1u);
+        if (grown == 0)
+            return false;
+        s_scratch = grown;
+        s_scratch_size = total ? total : 1u;
+    }
+    if (rects > s_corner_count || s_corners == 0) {
+        uint8_t *grown = (uint8_t *)realloc(s_corners, rects);
+        if (grown == 0)
+            return false;
+        s_corners = grown;
+        s_corner_count = rects;
+    }
+    // the corner of each rectangle (0, 1 or 2) from the float position element, in host order
+    const s_xenos_d3d_vertex_element *position = 0;
+    for (uint32_t e = 0; e < declaration->element_count; e++) {
+        const s_xenos_d3d_vertex_element &el = declaration->elements[e];
+        if (el.usage == k_xenos_declusage_position && el.usage_index == 0) {
+            position = &el;
+            break;
+        }
+    }
+    const uint32_t position_format = position != 0 ? position->type & 0x3fu : 0u;
+    const bool float_position = position != 0 && position->stream < PORT_VK_MAX_STREAMS &&
+                                (declaration->stream_mask & (1u << position->stream)) != 0 &&
+                                (position_format == k_xenos_vertex_format_32_32_float ||
+                                 position_format == k_xenos_vertex_format_32_32_32_float ||
+                                 position_format == k_xenos_vertex_format_32_32_32_32_float) &&
+                                position->offset + vertex_element_size(position->type) <= draw.stream(position->stream).stride;
+    for (uint32_t r = 0; r < rects; r++) {
+        s_corners[r] = 0;
+        if (!float_position)
+            continue;
+        const s_port_vk_stream &stream = draw.stream(position->stream);
+        float xy[3][2];
+        for (uint32_t v = 0; v < 3; v++) {
+            uint8_t element[16];
+            const uint32_t size = vertex_element_size(position->type);
+            memcpy(element, vertex_bytes(stream, position->stream,
+                                         stream.offset + ((size_t)first + 3u * r + v) * stream.stride + position->offset),
+                   size);
+            if (stream.big_endian)
+                port_geometry_swap_element(position->type, element);
+            memcpy(xy[v], element, sizeof(xy[v]));
+        }
+        float edge[3]; // [0] 12, [1] 20, [2] 01: the edge opposite vertex i
+        for (uint32_t i = 0; i < 3; i++) {
+            const float *p = xy[(1u + i) % 3u], *q = xy[(2u + i) % 3u];
+            edge[i] = (q[0] - p[0]) * (q[0] - p[0]) + (q[1] - p[1]) * (q[1] - p[1]);
+        }
+        s_corners[r] = edge[0] > edge[1] && edge[0] > edge[2] ? 0u : edge[1] > edge[2] ? 1u : 2u;
+    }
+    for (uint32_t s = 0; s < PORT_VK_MAX_STREAMS; s++) {
+        if ((declaration->stream_mask & (1u << s)) == 0)
+            continue;
+        const s_port_vk_stream &stream = draw.stream(s);
+        const uint32_t stride = stream.stride;
+        uint8_t *dst = s_scratch + offsets[s];
+        for (uint32_t r = 0; r < rects; r++) {
+            uint8_t *quad = dst + (size_t)4u * r * stride;
+            const uint32_t k = s_corners[r];
+            const uint32_t order[4] = { k, (k + 1u) % 3u, (k + 1u) % 3u, (k + 2u) % 3u }; // corner, a, (fourth), b
+            for (uint32_t v = 0; v < 4; v++) {
+                uint8_t *vertex = quad + (size_t)v * stride;
+                memcpy(vertex, vertex_bytes(stream, s, stream.offset + ((size_t)first + 3u * r + order[v]) * stride),
+                       stride);
+                if (!stream.big_endian)
+                    continue;
+                for (uint32_t e = 0; e < declaration->element_count; e++) {
+                    const s_xenos_d3d_vertex_element &el = declaration->elements[e];
+                    uint32_t unit = 0;
+                    const uint32_t size = port_geometry_decltype_size(el.type, &unit);
+                    if (el.stream == s && size != 0 && el.offset + size <= stride)
+                        port_geometry_swap_element(el.type, vertex + el.offset);
+                }
+            }
+            const uint8_t *c = quad, *a = quad + stride, *b = quad + 3u * stride;
+            for (uint32_t e = 0; e < declaration->element_count; e++) {
+                const s_xenos_d3d_vertex_element &el = declaration->elements[e];
+                const uint32_t size = vertex_element_size(el.type);
+                if (el.stream != s || size == 0 || el.offset + size > stride)
+                    continue;
+                rect_extrapolate_element(el.type, a + el.offset, b + el.offset, c + el.offset,
+                                         quad + 2u * stride + el.offset, size);
+            }
+        }
+        g_converted_bytes[k_converted_rectangles] += (uint64_t)3u * rects * stride;
+        s_port_vk_stream &out = out_streams[s];
+        out.key = 0;
+        out.data = dst;
+        out.size = 4u * rects * stride;
+        out.offset = 0;
+        out.big_endian = 0;
+    }
+    return true;
+}
+#endif // __APPLE__
+
 void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_type, uint32_t start, uint32_t count, int base_vertex,
                 uint32_t indexed, s_shader_entry *vs_entry)
 {
@@ -18366,6 +18542,9 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
                "a pixel shader reading interpolators its vertex shader does not write (undefined)", ps->name);
     uint32_t topology, kind = k_xe_pipeline_vertex, extra = 0;
     bool quads = false, fan = false;
+#if defined(HALO3_NATIVE_METAL)
+    [[clang::uninitialized]] s_port_vk_stream rect_streams[PORT_VK_MAX_STREAMS];
+#endif
     switch (primitive_type) {
     case PORT_VK_PT_POINTLIST:
         topology = k_gpu_topology_point_list;
@@ -18401,6 +18580,22 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
         break;
     case PORT_VK_PT_RECTLIST:
         topology = k_gpu_topology_triangle_list;
+#if defined(HALO3_NATIVE_METAL)
+        if (!g_gpu->caps.geometry && g_gpu->caps.kind == k_gpu_backend_metal) {
+            // no geometry stage: the fourth corners made from the vertex data, the rectangles drawn as quads
+            if (indexed) {
+                report(0x72656332u, "an indexed rectangle list (skipped)");
+                return;
+            }
+            if (count < 3u || !xe_expand_rectangles(draw, start, count / 3u, rect_streams))
+                return;
+            draw.streams = rect_streams;
+            count = count / 3u * 4u;
+            start = 0;
+            quads = true;
+            break;
+        }
+#endif
         extra = shader_pack_xenos_rect_gs(g_pack, vs->vs_outputs);
         if ((!g_gpu->caps.geometry && !g_xe_rect_tess) || extra == SHADER_PACK_NOT_FOUND) {
             report(vs->vs_outputs ^ 0x72656374u, "a rectangle list without a supported shader module (skipped)", vs->name);

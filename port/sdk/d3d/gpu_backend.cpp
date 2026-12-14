@@ -131,6 +131,10 @@ uint32_t gpu_cmd_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_ima
         return d3d11_gpu_gather_depth(gpu, source, destination, parameters, offset, width, height);
     if (gpu->caps.kind == k_gpu_backend_d3d12)
         return d3d12_gpu_gather_depth(gpu, source, destination, parameters, offset, width, height);
+#elif defined(HALO3_NATIVE_METAL)
+    // Vulkan's compute gather only; other backends (Metal) take the frontend's rectangle copies (0)
+    if (gpu == 0 || gpu->caps.kind != k_gpu_backend_vulkan)
+        return 0;
 #endif
     return vulkan_gpu_gather_depth(gpu, source, destination, parameters, offset, width, height);
 }
