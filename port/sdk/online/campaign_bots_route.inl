@@ -397,6 +397,41 @@ static bool bot_climb_points(const path_step &step, real_point3d *foot, real_poi
     return true;
 }
 
+// A drop off a ledge is marked straight below its edge, with nowhere to walk to for someone standing on that. So its
+// landing is moved a step out, into the ground below.
+static void bot_drop_point(const path_step &step, const real_point3d &edge, real_point3d *at)
+{
+    if (edge.z - at->z < 0.5f || dist2d(edge, *at) > 2.5f || !bot_sector_walkable(step.sector) ||
+        step.point.reference_frame() != NONE)
+        return;
+    const pathfinding_data *data = pathfinding_data_get(step.sector.structure_bsp_index);
+    const long first = pathfinding_get_sector(step.sector)->first_link_index;
+    long index = first;
+    float x = 0.0f, y = 0.0f;
+    int count = 0;
+    for (int guard = 0; index >= 0 && guard < 128; guard++) {
+        const sector_link *link = TAG_BLOCK_GET_ELEMENT(&data->links, index, sector_link);
+        const real_point3d *a = TAG_BLOCK_GET_ELEMENT(&data->vertices, link->start_vertex, real_point3d);
+        const real_point3d *b = TAG_BLOCK_GET_ELEMENT(&data->vertices, link->end_vertex, real_point3d);
+        x += a->x + b->x;
+        y += a->y + b->y;
+        count += 2;
+        index = link->links[link->sectors[1] == step.sector.sector_index];
+        if (index == first)
+            break;
+    }
+    if (!count)
+        return;
+    x = x / (float)count - at->x;
+    y = y / (float)count - at->y;
+    const float length = sqrtf(x * x + y * y);
+    if (length < 0.05f)
+        return;
+    const float out = length < 0.7f ? length : 0.7f;
+    at->x += x / length * out;
+    at->y += y / length * out;
+}
+
 // Plans the bot's route to `to` (the place of `to_unit`, when it is going to someone or something, which is then not
 // in its own way). False: there is no way to go there. brain.route_more: the route is only the first part of the way.
 static bool bot_route_plan(s_bot_brain &brain, long my_unit, const real_point3d &from, const real_point3d &to, long to_unit,
@@ -469,6 +504,7 @@ static bool bot_route_plan(s_bot_brain &brain, long my_unit, const real_point3d 
         int leg = _bot_leg_walk;
         if (steps[i].type == 1 || steps[i].type == 6) {
             leg = _bot_leg_jump;
+            bot_drop_point(steps[i], brain.route_count > 0 ? brain.route[brain.route_count - 1] : from, &at);
         } else if (steps[i].type == 5) {
             leg = _bot_leg_climb;
             if (bot_climb_points(steps[i], &foot, &at))

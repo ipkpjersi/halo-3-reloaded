@@ -1533,8 +1533,10 @@ static void bot_think(long user_index, long player_index, player_action *action)
             bot_route_advance(brain, my_unit_index, my_pos, grounded);
             const real_point3d &toward = brain.route[brain.route_step];
             move_dir = atan2f(toward.y - my_pos.y, toward.x - my_pos.x);
-            // At the end of the way there is: nothing to walk on to until the next plan. (Not in the air, short of a ledge.)
-            move_speed = grounded && brain.route_step == brain.route_count - 1 && dist2d(my_pos, toward) < 0.25f ? 0.0f : 1.0f;
+            // At the end of the way there is. (Not in the air, short of a ledge. Nor when this is only the first part of the
+            // way: round clutter that can be a few tiny steps, and stopping short of the last gives the same ones again.)
+            move_speed = grounded && !brain.route_more && brain.route_step == brain.route_count - 1 &&
+                dist2d(my_pos, toward) < 0.25f ? 0.0f : 1.0f;
             walking = move_speed > 0.0f;
             if (grounded && now >= brain.jump_cooldown_tick && bot_route_jump_now(brain, my_pos)) {
                 flags |= 1ul << 1;
