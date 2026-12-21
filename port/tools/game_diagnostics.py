@@ -597,6 +597,49 @@ def pairs(report, paired):
             key = None
 
 
+def machines(report, matches):
+    """What each reporting machine ran in a match, and which one the host first saw go out of sync."""
+    key = key_map = None
+    previous = 0
+    for e in report["timeline"]:
+        name, (a, b, c, d) = e["event"], e["raw"]
+        if e["seq"] != previous + 1:
+            key = None  # The lost events may include another match.
+        previous = e["seq"]
+        if name == "PARTICIPANT":
+            key, key_map = (token(a, b) if a or b else None), c
+        elif name == "WORLD":
+            key = None
+        elif name == "COOP" and a in (4, 5, 6) and key:
+            row = matches[key].setdefault(report["session"], {
+                "platform": report["platform"], "cpu": report["cpu"], "version": report["version"],
+                "build": report["build"], "map": key_map, "first_out_of_sync_peers": []})
+            if a == 4 and d == key_map:
+                row["map_header"], row["map_data"] = b, c
+            elif a == 5 and b not in row["first_out_of_sync_peers"]:
+                row["first_out_of_sync_peers"].append(b)
+            elif a == 6 and d == key_map:
+                row["machines_in_game"] = b
+
+
+def compare_machines(matches):
+    """Matches with a difference between machines, and those where a machine shared nothing."""
+    result = {"matches": len(matches), "different_map_data": [], "different_versions": [], "out_of_sync": [],
+              "machines_missing": []}
+    for key, rows in sorted(matches.items()):
+        in_game = max((r.get("machines_in_game", 0) for r in rows.values()), default=0)
+        found = {"match": key, "machines_in_game": in_game or None, "machines": list(rows.values())}
+        if len({r["map_data"] for r in rows.values() if "map_data" in r}) > 1:
+            result["different_map_data"].append(found)
+        if len({r["version"] for r in rows.values()}) > 1:
+            result["different_versions"].append(found)
+        if any(r["first_out_of_sync_peers"] for r in rows.values()):
+            result["out_of_sync"].append(found)
+        if in_game > len(rows):
+            result["machines_missing"].append(found)
+    return result
+
+
 def compare_pairs(paired):
     # Key by both the update and evidence type. An observed object difference alone never
     # relabels an engine verification as a failure.
@@ -672,7 +715,7 @@ def review(paths, baseline=None, current=None):
         raise ValueError("no non-revoked H3DX reports found")
     groups = defaultdict(new_group)
     failures = Counter()
-    seen, paired = set(), defaultdict(dict)
+    seen, paired, matches = set(), defaultdict(dict), defaultdict(dict)
     all_calls, all_rows = Counter(), Counter()
     for (session, _, _), pages in grouped.items():
         intervals, symptoms, warnings = [], set(), set()
@@ -702,6 +745,7 @@ def review(paths, baseline=None, current=None):
                         symptoms.add("frame_gap_" + it["phase"])
             warnings.update(r["warnings"])
             pairs(r, paired)
+            machines(r, matches)
             last = r
         # All counters are cumulative for one launch. Never sum periodic snapshots of the same launch.
         r = last
@@ -775,6 +819,7 @@ def review(paths, baseline=None, current=None):
         group["observed_without_detail"] = sorted(set(group["event_types_seen"]) - set(group["retained_types"]))
     result = {"groups": groups, "fault_groups": failures, "coverage": coverage(seen, all_calls, all_rows),
               "observed_event_types": len(seen), "verification": compare_pairs(paired),
+              "machines": compare_machines(matches),
               "scope": "Received opt-in launches. Snapshot loss and selection affect rates. A launch is not a unique player."}
     if baseline or current:
         if baseline not in groups or current not in groups or baseline == current:
