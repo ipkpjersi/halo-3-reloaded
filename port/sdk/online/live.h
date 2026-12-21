@@ -149,6 +149,10 @@ void port_live_finish_signin(unsigned int user_index);
 // A profile switch, sign-out or new connect invalidates an earlier generation and its result.
 unsigned int port_live_user_generation(unsigned int user_index);
 int port_live_user_auth_result(unsigned int user_index, unsigned int generation, port_live_auth_result *out);
+// What to tell the player about a sign-in that failed: a fixed text, or `result`'s own detail.
+const char *port_live_failure_notice(const port_live_auth_result *result);
+// The same for the lobby (tu/interfacelibxbox/gui_screen_pregame_lobby.cpp), in UTF-16. Returns 0 for nothing to tell.
+PORT_MS_ABI int port_live_signin_notice(unsigned short *out, unsigned int capacity);
 
 // Returns 0 on success, -1 on failure. A null account path uses the profile's account file.
 int port_live_connect_user(unsigned int user_index, const char *gamertag, const char *account_path);

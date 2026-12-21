@@ -2109,8 +2109,9 @@ static int valid_account_token(const char *token)
     return 1;
 }
 
-// A managed auto-sign-in must not silently resume a different local binding.
-// Explicit Guide sign-ins and standalone aliases keep their existing behaviour.
+// The launcher's player is the profile and the name an automatic sign-in may ask for. A profile that already has a saved
+// account signs in to that one whatever its online name (the player chose it in the Guide, or it was renamed since), as
+// the Guide does; signin.json (note_signin) tells the launcher which. No new account is taken under another name.
 static int selected_player_matches(const char *selected, const char *profile, const char *name)
 {
     return !selected || !*selected || (same_text_ci(selected, profile) && same_text_ci(selected, name));
@@ -2144,8 +2145,7 @@ static void sign_in_account(const char *path, const char *profile, const char *r
         resumed = read_account(old_path, account);
     }
     if (resumed) {
-        if (!selected_player_matches(selected, profile, account->gamertag) ||
-            (!same_text_ci(requested, account->gamertag) && (!scoped || !same_text_ci(requested, profile)))) {
+        if (!same_text_ci(requested, account->gamertag) && (!scoped || !same_text_ci(requested, profile))) {
             auth_detail(result, PORT_LIVE_AUTH_PROFILE_HAS_ACCOUNT,
                 "This profile already has a saved Live account. Use its gamertag or choose another profile.");
             return;
@@ -2210,7 +2210,7 @@ static void sign_in_account(const char *path, const char *profile, const char *r
         auth_detail(result, PORT_LIVE_AUTH_SERVER_ERROR, "The Live server returned an invalid account.");
         return;
     }
-    if (!selected_player_matches(selected, profile, reply.gamertag)) {
+    if (!account->token[0] && !selected_player_matches(selected, profile, reply.gamertag)) {
         auth_detail(result, PORT_LIVE_AUTH_PROFILE_HAS_ACCOUNT,
             "Online player differs from the launcher selection. Check your profile before signing in.");
         return;
@@ -2713,6 +2713,135 @@ int port_live_prepare_profile(const char *profile, port_live_account *account, p
     return account_auth_ok(result->status);
 }
 
+const char *port_live_failure_notice(const port_live_auth_result *result)
+{
+    switch (result->status) {
+    case PORT_LIVE_AUTH_GAMERTAG_TAKEN:
+        return "That gamertag is already taken. Choose another name.";
+    case PORT_LIVE_AUTH_INVALID_GAMERTAG:
+        return "Enter a Halo 3 Online gamertag with 1 to 15 letters, digits or spaces.";
+    case PORT_LIVE_AUTH_TOKEN_REJECTED:
+        return "The saved Live token was rejected. Retry or choose another profile.";
+    case PORT_LIVE_AUTH_PROFILE_HAS_ACCOUNT:
+    case PORT_LIVE_AUTH_UPGRADE_REQUIRED:
+        return result->detail;
+    case PORT_LIVE_AUTH_RATE_LIMITED:
+        return "Rate limited. Wait a moment and try again.";
+    case PORT_LIVE_AUTH_UNREACHABLE:
+        return "Could not reach Halo 3 Online. Check your connection and try again.";
+    case PORT_LIVE_AUTH_STORAGE_ERROR:
+        return result->detail;
+    default:
+        return "The Halo 3 Online server could not sign you in. Try again later.";
+    }
+}
+
+// The words signin.json gives a result. The launcher reads them (SignInRecord.cs in its repository): keep them.
+static const char *auth_status_name(port_live_auth_status status)
+{
+    switch (status) {
+    case PORT_LIVE_AUTH_OK:
+    case PORT_LIVE_AUTH_RENAMED_SUFFIX: return "ok";
+    case PORT_LIVE_AUTH_GAMERTAG_TAKEN: return "taken";
+    case PORT_LIVE_AUTH_INVALID_GAMERTAG: return "invalid";
+    case PORT_LIVE_AUTH_TOKEN_REJECTED: return "rejected";
+    case PORT_LIVE_AUTH_PROFILE_HAS_ACCOUNT: return "mismatch";
+    case PORT_LIVE_AUTH_RATE_LIMITED: return "busy";
+    case PORT_LIVE_AUTH_UNREACHABLE: return "unreachable";
+    case PORT_LIVE_AUTH_STORAGE_ERROR: return "storage";
+    case PORT_LIVE_AUTH_UPGRADE_REQUIRED: return "update";
+    default: return "server";
+    }
+}
+
+// How a sign-in ended, always in halo3.log, and for the first player also in signin.json in the data folder, where the
+// launcher finds it: the local profile, the online name of its account ("" when none is known) and the reason. Never
+// the token. A retry that ends as the last one did is not told again. Outside live_host_lock (a file is written).
+static void note_signin(unsigned int user_index, const char *profile, const char *online,
+    const port_live_auth_result *result)
+{
+    static char told[4][64];
+    const char *status = auth_status_name(result->status);
+    char key[64];
+    sbuf k;
+    sb_init(&k, key, sizeof(key));
+    sb_str(&k, status);
+    sb_char(&k, '/');
+    sb_str(&k, profile);
+    sb_char(&k, '/');
+    sb_str(&k, online);
+    live_host_lock();
+    const int same = same_text_ci(told[user_index], key);
+    __builtin_memcpy(told[user_index], key, sizeof(key));
+    live_host_unlock();
+    if (same)
+        return;
+
+    char line[384];
+    sbuf s;
+    sb_init(&s, line, sizeof(line));
+    sb_str(&s, account_auth_ok(result->status) ? "live: signed in as " : "live: could not sign in as ");
+    sb_str(&s, online[0] ? online : profile);
+    if (online[0] && !same_text_ci(online, profile)) {
+        sb_str(&s, " (profile ");
+        sb_str(&s, profile);
+        sb_char(&s, ')');
+    }
+    if (!account_auth_ok(result->status)) {
+        sb_str(&s, ": ");
+        sb_str(&s, status);
+        sb_str(&s, ". ");
+        sb_str(&s, result->detail);
+    }
+    lan_host_log(line);
+
+    if (user_index != 0 || !g_live.data_path_fits)
+        return;
+    char path[LIVE_ACCOUNT_PATH_MAX], json[512];
+    account_path_begin(&s, path);
+    sb_str(&s, "signin.json");
+    if (s.len == s.cap - 1)
+        return;
+    sb_init(&s, json, sizeof(json));
+    sb_str(&s, "{\"profile\":");
+    sb_json_str(&s, profile);
+    sb_str(&s, ",\"online\":");
+    sb_json_str(&s, online);
+    sb_str(&s, ",\"status\":");
+    sb_json_str(&s, status);
+    sb_str(&s, ",\"detail\":");
+    sb_json_str(&s, result->detail);
+    sb_str(&s, "}\n");
+    live_host_write_file(path, json, s.len);
+}
+
+// Why the lobby's players are not all on Halo 3 Online, for the lobby's status line: the first local profile that is
+// signing in or whose last sign-in failed. Returns 0, with nothing written, when there is nothing to tell.
+PORT_MS_ABI int port_live_signin_notice(unsigned short *out, unsigned int capacity)
+{
+    for (unsigned int u = 0; u < 4 && capacity != 0; u++) {
+        port_profile_user_info profile;
+        if (!port_profile_user(u, &profile) || profile.kind != PORT_SIGNIN_PROFILE || port_live_user_signed_in(u))
+            continue;
+        port_live_auth_result last;
+        const char *text = "Signing in to Halo 3 Online...";
+        if (!port_live_user_connecting(u)) {
+            if (!port_live_user_auth_result(u, port_live_user_generation(u), &last) || last.status == PORT_LIVE_AUTH_NONE ||
+                account_auth_ok(last.status))
+                continue;
+            text = last.status == PORT_LIVE_AUTH_GAMERTAG_TAKEN
+                ? "Your gamertag is taken on Halo 3 Online. Open the Guide and sign in to choose another."
+                : port_live_failure_notice(&last);
+        }
+        unsigned int n = 0;
+        for (; text[n] && n + 1 < capacity; n++)
+            out[n] = (u8)text[n];
+        out[n] = 0;
+        return 1;
+    }
+    return 0;
+}
+
 // Commits credentials and publishes the identity only while this is still the active attempt.
 static int authenticate_user(unsigned int user_index, u32 generation, const char *profile, const char *requested,
     const char *account_path, const char *selected)
@@ -2760,8 +2889,7 @@ static int authenticate_user(unsigned int user_index, u32 generation, const char
     if (ok)
         publish_account_locked(user_index, profile, &account);
     live_host_unlock();
-    if (ok)
-        live_log2("signed in as ", account.gamertag);
+    note_signin(user_index, profile, account.gamertag, &result);
     return ok ? 0 : -1;
 }
 
@@ -3661,6 +3789,8 @@ int port_live_activate_profile(unsigned int user_index, u32 generation, const ch
         publish_account_locked(user_index, profile, account);
     }
     live_host_unlock();
+    if (current)
+        note_signin(user_index, profile, account->gamertag, result);
     return current;
 }
 

@@ -717,8 +717,6 @@ static int signin_room(void)
     return g_guide.request.kind != GUIDE_KIND_SIGNIN || signin_online_only() || g_guide.signins < g_guide.request.panes;
 }
 
-static const char *live_failure_notice(const port_live_auth_result *result);
-
 static void add_live_signin(unsigned long user, const port_profile_user_info *info, guide_item *items, int *count)
 {
     if (!port_live_enabled() || info->kind != PORT_SIGNIN_PROFILE || user_on_live(user, info))
@@ -733,7 +731,7 @@ static void add_live_signin(unsigned long user, const port_profile_user_info *in
     if (item->enabled && port_live_user_auth_result(user, port_live_user_generation(user), &last) &&
         last.status != PORT_LIVE_AUTH_NONE && last.status != PORT_LIVE_AUTH_OK &&
         last.status != PORT_LIVE_AUTH_RENAMED_SUFFIX)
-        copy(item->about, sizeof(item->about), live_failure_notice(&last));
+        copy(item->about, sizeof(item->about), port_live_failure_notice(&last));
     else
         copy(item->about, sizeof(item->about), "Sign in to Halo 3 Online with this profile.");
 }
@@ -2951,29 +2949,6 @@ static void trace_view(void)
 
 static void run_effects_now(guide_effects *fx);
 
-static const char *live_failure_notice(const port_live_auth_result *result)
-{
-    switch (result->status) {
-    case PORT_LIVE_AUTH_GAMERTAG_TAKEN:
-        return "That gamertag is already taken. Choose another name.";
-    case PORT_LIVE_AUTH_INVALID_GAMERTAG:
-        return "Enter a Halo 3 Online gamertag with 1 to 15 letters, digits or spaces.";
-    case PORT_LIVE_AUTH_TOKEN_REJECTED:
-        return "The saved Live token was rejected. Retry or choose another profile.";
-    case PORT_LIVE_AUTH_PROFILE_HAS_ACCOUNT:
-    case PORT_LIVE_AUTH_UPGRADE_REQUIRED:
-        return result->detail;
-    case PORT_LIVE_AUTH_RATE_LIMITED:
-        return "Rate limited. Wait a moment and try again.";
-    case PORT_LIVE_AUTH_UNREACHABLE:
-        return "Could not reach Halo 3 Online. Check your connection and try again.";
-    case PORT_LIVE_AUTH_STORAGE_ERROR:
-        return result->detail;
-    default:
-        return "The Halo 3 Online server could not sign you in. Try again later.";
-    }
-}
-
 static void live_connect_done(unsigned int user_index, unsigned int generation, void *context)
 {
     const unsigned long session = (unsigned long)(__SIZE_TYPE__)context;
@@ -3007,7 +2982,7 @@ static void live_connect_done(unsigned int user_index, unsigned int generation, 
                 copy(pane->notice, sizeof(pane->notice), pane->field);
                 append(pane->notice, sizeof(pane->notice), " is taken on Halo 3 Online. Pick an online gamertag:");
             } else {
-                copy(pane->notice, sizeof(pane->notice), live_failure_notice(&result));
+                copy(pane->notice, sizeof(pane->notice), port_live_failure_notice(&result));
             }
         }
         changed(&fx);
@@ -3146,7 +3121,7 @@ static void run_effects_now(guide_effects *fx)
                     guide_sound_post(GUIDE_SOUND_ERROR);
                     copy(pane->notice, sizeof(pane->notice),
                         auth.status == PORT_LIVE_AUTH_UNREACHABLE && !signin_online_only()
-                        ? "Could not reach Halo 3 Online. Try again or choose Offline Only." : live_failure_notice(&auth));
+                        ? "Could not reach Halo 3 Online. Try again or choose Offline Only." : port_live_failure_notice(&auth));
                 } else if (error) {
                     error_notice(pane, "Cannot create the profile", error);
                 } else {
