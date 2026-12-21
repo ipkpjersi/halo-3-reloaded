@@ -112,6 +112,7 @@ struct s_bot_post_wish {
     bool has_squad;           // somebody to keep within reach of (the human leader)
     real_point3d squad;       // where they are
     float squad_far;          // further from them than this costs (it may still go, for a good enough post)
+    float squad_limit;        // never further from them than this
     int flank;                // -1/1 to take opposite sides of the squad firing line
     float crowd;              // how near them it should not stand (their own space)
     bool has_focus;           // a fight to be at a distance from
@@ -147,6 +148,8 @@ static long bot_post_choose(long user_index, s_bot_brain &brain, long my_unit, c
         // Within reach of the squad, but not in the leader's space (the AI's leader distance).
         if (wish.has_squad) {
             float from_squad = dist3(p, wish.squad);
+            if (from_squad > wish.squad_limit)
+                continue;
             if (wish.flank && wish.has_focus) {
                 const float x = wish.focus.x - wish.squad.x, y = wish.focus.y - wish.squad.y;
                 const float length = sqrtf(x*x + y*y);
