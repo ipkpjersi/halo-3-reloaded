@@ -10,7 +10,7 @@
 //   watch     PORT_WATCH=RVA[,RVA...] (hex, up to 4, executable-relative as the crash report prints them): hardware
 //             write watchpoints (debug registers) on 4 bytes at each, set on the main thread at startup. Each write
 //             reports the new value and the writer's return addresses, then the run goes on. Finds who overwrites a
-//             datum (the reports name the instruction after the write).
+//             datum (the reports name the instruction after the write). Developer builds only.
 #include "port_runtime.h"
 #include "diagnostics.h"
 #include "../kernel/win32_host.h"
@@ -33,8 +33,10 @@ PORT_HOST_IMPORT(void, Sleep, 4, (unsigned long milliseconds));
 PORT_HOST_IMPORT(int, VirtualProtect, 16, (void *address, __SIZE_TYPE__ size, unsigned long protect,
     unsigned long *old_protect));
 PORT_HOST_IMPORT(void *, GetModuleHandleA, 4, (const char *name));
+#ifndef HALO3_RELEASE_BUILD
 PORT_HOST_IMPORT(int, SetThreadContext, 8, (void *thread, const void *context));
 PORT_HOST_IMPORT(unsigned long, WaitForSingleObject, 8, (void *handle, unsigned long milliseconds));
+#endif
 
 __declspec(dllimport) char *__cdecl getenv(const char *name);
 __declspec(dllimport) int __cdecl atoi(const char *text);
@@ -207,6 +209,7 @@ static void port_write_registers_and_stack(const unsigned char *context)
     port_write_error(found ? "\n" : " none\n");
 }
 
+#ifndef HALO3_RELEASE_BUILD
 // PORT_WATCH: the watched addresses (absolute), and how many hits are still reported.
 static port_addr port_watch_addresses[4];
 static int port_watch_count;
@@ -239,6 +242,7 @@ static void port_write_watch_hit(unsigned char *context)
         port_write_error("\n");
     }
 }
+#endif
 
 static volatile long port_crash_reporting; // a crash report is being written
 
@@ -249,6 +253,7 @@ static long __stdcall port_crash_handler(void *exception_pointers)
     unsigned char *context = ((unsigned char **)exception_pointers)[1];
     unsigned long code = *(const unsigned long *)record;
     const port_addr *info = (const port_addr *)(record + PORT_EXCREC_INFO_OFF);
+#ifndef HALO3_RELEASE_BUILD
     if (code == 0x80000004 /* EXCEPTION_SINGLE_STEP */ && port_watch_count > 0 && !port_crash_reporting &&
         (*(const port_addr *)(context + PORT_CONTEXT_DR6) & 0xf) != 0) {
         if (port_watch_reports_left > 0) {
@@ -260,6 +265,7 @@ static long __stdcall port_crash_handler(void *exception_pointers)
         *(port_addr *)(context + PORT_CONTEXT_DR6) = 0;
         return -1; // EXCEPTION_CONTINUE_EXECUTION: the write is done, the run goes on
     }
+#endif
     if (code == 0x406d1388 /* thread name */ || code == 0x40010006 /* debug string */ || (code & 0xf0000000) != 0xc0000000)
         return 0; // EXCEPTION_CONTINUE_SEARCH
     // A fault while the report is written is IsBadReadPtr probing (a vectored handler sees it before IsBadReadPtr's
@@ -316,6 +322,7 @@ static unsigned long __stdcall port_watchdog(void *parameter)
     return 0;
 }
 
+#ifndef HALO3_RELEASE_BUILD
 // PORT_WATCH: a thread's own debug registers are set from another thread, with the target suspended.
 static unsigned long __stdcall port_watch_arm(void *thread)
 {
@@ -381,12 +388,15 @@ static void port_install_watch(void)
     }
     port_write_error(" (main thread, writes)\n");
 }
+#endif
 
 void port_install_crash_handler(void)
 {
     port_find_image();
     host_AddVectoredExceptionHandler(1, port_crash_handler);
+#ifndef HALO3_RELEASE_BUILD
     port_install_watch();
+#endif
     const char *seconds = getenv("PORT_WATCHDOG");
     if (seconds == 0 || atoi(seconds) <= 0)
         return;
