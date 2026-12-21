@@ -97,6 +97,7 @@ jobs:
           python3 -B port/tools/tests/forge_maps.py
           python3 -B port/tools/tests/pose_submission.py
           python3 -B port/tools/tests/signin_recovery.py
+          python3 -B port/tools/tests/signin_account.py
           clang -fms-extensions -ffunction-sections -fdata-sections -Wl,--gc-sections -Iinclude \
             port/tools/tests/achievement_sync.c -o "$RUNNER_TEMP/achievement-sync"
           "$RUNNER_TEMP/achievement-sync"
