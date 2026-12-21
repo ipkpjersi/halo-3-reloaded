@@ -79,6 +79,30 @@ An applied change saves the original beside `careers.json`, then replaces the fi
 after applying. Verify the totals with another audit. Run `node test/repair-careers.js` for offline repair tests
 and `node test/smoke.js` for uploads and service records.
 
+## One account on several machines
+
+A player links another machine from the launcher. Each machine has a sign-in of its own, and the server keeps only
+their hashes, in `DATA_DIR/accounts.json`: the first machine's in `tokenHash`, the others in `devices`, oldest first.
+A server from before linking reads the same file and still knows the first machine.
+
+Signed-in calls carry `Authorization: Bearer <sign-in>`. Bodies and replies are JSON.
+
+| Call | Sends | Gets |
+|---|---|---|
+| `POST /account/v1/link/start` | signed in, `{platform?}` | `{code, seconds}` |
+| `POST /account/v1/link/join` | `{code, platform, tokenHash}` | `{number, name}`, 404 wrong or expired, 409 already used, 429 |
+| `POST /account/v1/link/answer` | signed in, `{number, approve}` | `{}`, 404 no such request |
+| `GET /account/v1/devices` | signed in | `{xuid, name, machines: [{id, platform, you, canRemove}], request?: {number, platform}}` |
+| `POST /account/v1/devices/remove` | signed in, `{id}` | `{}`, 403 not allowed |
+
+- A code lasts five minutes, works once, and is lost when the server restarts. Ten wrong codes an hour are allowed
+  from each address.
+- A machine can remove any machine linked after it. For the rest, stop the server and use
+  `deploy/account-machines.js`, which also deletes an account's saves.
+- One machine of an account plays online at a time. Starting the game on another takes over, unless the first is in a
+  lobby or a match. The refused machine gets 409 `other_machine` for registration, session and relay ticket calls.
+  Session `stats` calls always go through, so a finished match counts.
+
 ## Friends and game invites
 
 Players add each other from the Guide's Friends page (by gamertag) or from a player's menu in a lobby; the other

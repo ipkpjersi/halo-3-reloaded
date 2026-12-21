@@ -60,7 +60,7 @@ const TITLE = '4D5307E6';
 const ODST_TITLE = '4D530877';
 const TITLE_NAMES = { [TITLE]: 'Halo 3', [ODST_TITLE]: 'Halo 3: ODST' };
 const PROTOCOL_VERSION = 1;
-const PLAYER_TIMEOUT_MS = 60000; // the game heartbeats every 15 s
+const PLAYER_TIMEOUT_MS = +(process.env.PLAYER_TIMEOUT_MS || 60000); // the game heartbeats every 15 s
 const RELAY_REGISTRATION_MS = 20000; // the game re-registers every 5 s
 const TICKET_TTL_S = 3600;
 const MONTHLY_BYTES = +(process.env.MONTHLY_MB || 0) * 1024 * 1024;
@@ -191,6 +191,8 @@ try {
 
 // xuid (16 uppercase hex) -> { xuid, gamertag, tokenHash, created, port }. port: the game it was made with (see
 // clientOf). Every account made before the server knew of other ports was made by Halo 3 Online's own game.
+// devices: the machines linked to the account since, oldest first: [{ id, platform, tokenHash }]. The first machine's
+// sign-in stays in tokenHash, where a server from before linking looks for it, and its platform is the account's.
 const accounts = new Map();
 try {
     for (const a of JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8'))) {
@@ -202,10 +204,11 @@ try {
     if (e.code !== 'ENOENT')
         throw e;
 }
-const byToken = new Map(); // tokenHash -> account
+const byToken = new Map(); // tokenHash -> account, for every machine of the account
 const byName = new Map(); // lower-case gamertag -> account
 for (const a of accounts.values()) {
-    byToken.set(a.tokenHash, a);
+    for (const machine of [a, ...(a.devices || [])])
+        byToken.set(machine.tokenHash, a);
     byName.set(a.gamertag.toLowerCase(), a);
 }
 
@@ -215,10 +218,29 @@ function saveAccounts() {
         return;
     saveTimer = setTimeout(() => {
         saveTimer = null;
-        const tmp = ACCOUNTS_FILE + '.tmp';
-        fs.writeFileSync(tmp, JSON.stringify([...accounts.values()], null, 1), { mode: 0o600 });
-        fs.renameSync(tmp, ACCOUNTS_FILE);
+        writeAccountsFile();
     }, 200);
+}
+// flush: on the disk itself before this returns, so not even a power cut undoes it.
+function writeAccountsFile(flush = false) {
+    const tmp = ACCOUNTS_FILE + '.tmp';
+    const fd = fs.openSync(tmp, 'w', 0o600);
+    try {
+        fs.writeFileSync(fd, JSON.stringify([...accounts.values()], null, 1));
+        if (flush)
+            fs.fsyncSync(fd);
+    } finally {
+        fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, ACCOUNTS_FILE);
+    if (flush && process.platform !== 'win32') {
+        const parent = fs.openSync(DATA_DIR, 'r');
+        try {
+            fs.fsyncSync(parent);
+        } finally {
+            fs.closeSync(parent);
+        }
+    }
 }
 
 // Player statistics (EXP, games played, games won): xuid -> { view id -> { column id -> number } }, the leaderboard
@@ -509,7 +531,8 @@ setInterval(() => {
 // ---------------------------------------------------------------------------------------------------------------
 // in-memory state: online consoles, sessions, relay registrations
 
-// xuid -> { xuid, gamertag, machineId, mac, lastSeen, sponsor, title }
+// xuid -> { xuid, gamertag, machineId, mac, lastSeen, sponsor, title, signIn }. signIn: the hash of the sign-in that
+// registered it, which tells one machine of an account from another.
 const players = new Map();
 // SID -> session (see createSession)
 const sessions = new Map();
@@ -541,20 +564,40 @@ class HttpError extends Error {
     }
 }
 
+// The account a request is signed in to, or null. req.signIn: the hash of the sign-in it used.
+function findAccount(req) {
+    const m = /^Bearer (\S+)$/.exec(req.headers.authorization || '');
+    req.signIn = m ? sha256(m[1]) : null;
+    return byToken.get(req.signIn) || null;
+}
+
 function authAccount(req, required = true) {
-    const h = req.headers.authorization || '';
-    const m = /^Bearer (\S+)$/.exec(h);
-    if (!m) {
-        if (required)
-            throw new HttpError(401, 'unauthorized', 'Sign in again.');
-        return null;
-    }
-    const account = byToken.get(sha256(m[1]));
+    const account = findAccount(req);
     if (!account && required)
-        throw new HttpError(401, 'unauthorized', 'Your sign-in was not recognised.');
+        throw new HttpError(401, 'unauthorized', req.signIn ? 'Your sign-in was not recognised.' : 'Sign in again.');
     if (account)
         noteClient(account, req);
-    return account || null;
+    return account;
+}
+
+// For the launcher's own calls. Not authAccount: that notes which game an account plays with, and a launcher is not
+// a game.
+function launcherAccount(req) {
+    const account = findAccount(req);
+    if (!account)
+        throw new HttpError(401, 'unauthorized', 'Your sign-in was not recognised.');
+    return account;
+}
+
+// One machine of an account plays online at a time: while the sign-in that registered the player is online, the
+// account's other sign-ins are refused. routePlayers says when another machine takes over.
+const heldElsewhere = (req, xuid) => !!online(xuid) && players.get(xuid).signIn !== req.signIn;
+const otherMachine = () => new HttpError(409, 'other_machine', 'This account is online on another machine.');
+function authPlaying(req) {
+    const account = authAccount(req);
+    if (heldElsewhere(req, account.xuid))
+        throw otherMachine();
+    return account;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -686,6 +729,143 @@ function routeAccounts(req, body) {
     log('account created', account.xuid, JSON.stringify(account.gamertag), account.port);
     noteClient(account, req);
     return [201, { xuid: account.xuid, gamertag: account.gamertag, token }];
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// One account on several machines, for the launcher. A machine that has the account gets a code (link/start), the new
+// one sends it with the hash of a sign-in it made itself (link/join), both show the same number, and the first machine
+// approves or cancels (link/answer). Codes wait in memory: a restart only means starting again.
+const LINK_MS = +(process.env.LINK_MS || 5 * 60000);
+const LINK_WRONG_CODES = 10; // an hour, per address
+const LINK_LETTERS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // the launcher's: none that look alike
+// code -> { account, by: the sign-in that asked for it, expires } and, once joined, { number, platform, tokenHash },
+// and, once answered, { approved }
+const links = new Map();
+
+const machinesOf = (account) =>
+    [{ id: 'first', platform: account.platform || null, tokenHash: account.tokenHash }, ...(account.devices || [])];
+const isPlatform = (x) => ['windows', 'mac', 'linux'].includes(x);
+
+// An account's linked machines, on disk before the reply, or unchanged.
+function setDevices(account, devices) {
+    const before = { devices: account.devices, nameLocked: account.nameLocked };
+    // nameLocked: an old profile on one of the machines must not rename the account back
+    Object.assign(account, { devices, nameLocked: true });
+    try {
+        writeAccountsFile(true);
+    } catch (e) {
+        Object.assign(account, before);
+        throw e;
+    }
+}
+
+function routeLinkStart(req, body) {
+    const account = launcherAccount(req);
+    const { platform } = body; // the game never says, so this is how the first machine's becomes known
+    if (platform !== undefined && !isPlatform(platform))
+        throw new HttpError(400, 'invalid', 'Unknown platform.');
+    if (platform && req.signIn === account.tokenHash && account.platform !== platform) {
+        account.platform = platform;
+        saveAccounts();
+    }
+    for (const [code, link] of links)
+        if (link.by === req.signIn || link.expires <= now())
+            links.delete(code);
+    let code;
+    do
+        code = Array.from(crypto.randomBytes(6), (b) => LINK_LETTERS[b & 31]).join('');
+    while (links.has(code));
+    links.set(code, { account, by: req.signIn, expires: now() + LINK_MS });
+    return [200, { code, seconds: Math.floor(LINK_MS / 1000) }];
+}
+
+function routeLinkJoin(req, body) {
+    const code = typeof body.code === 'string' ? body.code.trim().toUpperCase() : '';
+    const { platform, tokenHash } = body;
+    if (!isPlatform(platform) || typeof tokenHash !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(tokenHash))
+        throw new HttpError(400, 'invalid', 'platform and tokenHash are required.');
+    let link = links.get(code);
+    if (link && (link.expires <= now() || link.approved === false))
+        link = undefined;
+    if (!link || link.tokenHash !== tokenHash) { // not a repeat of a join already made
+        const wrong = 'link ' + req.clientIp;
+        if (betaGuessing(wrong, false) >= LINK_WRONG_CODES)
+            throw new HttpError(429, 'slow_down', 'Too many wrong codes. Wait an hour and try again.');
+        if (!link) {
+            betaGuessing(wrong, true);
+            throw new HttpError(404, 'not_found', 'That code is wrong or has expired.');
+        }
+        if (link.tokenHash || byToken.has(tokenHash))
+            throw new HttpError(409, 'used', 'That code has already been used.');
+        Object.assign(link, { platform, tokenHash, number: String(crypto.randomInt(1000000)).padStart(6, '0') });
+    }
+    return [200, { number: link.number, name: link.account.gamertag }];
+}
+
+function routeLinkAnswer(req, body) {
+    const account = launcherAccount(req);
+    const { number, approve } = body;
+    if (typeof number !== 'string' || typeof approve !== 'boolean')
+        throw new HttpError(400, 'invalid', 'number and approve are required.');
+    const link = [...links.values()].find((l) => l.by === req.signIn && l.number === number && l.expires > now());
+    const answered = link && link.approved !== undefined;
+    if (!link || (answered ? link.approved !== approve : approve && byToken.has(link.tokenHash)))
+        throw new HttpError(404, 'not_found', 'No such request.');
+    if (!answered) {
+        if (approve) {
+            const machine = { id: crypto.randomBytes(8).toString('hex'), platform: link.platform, tokenHash: link.tokenHash };
+            setDevices(account, [...(account.devices || []), machine]);
+            byToken.set(machine.tokenHash, account);
+            log('machine linked', account.xuid, machine.platform);
+        }
+        link.approved = approve;
+    }
+    return [200, {}];
+}
+
+function routeDevices(req) {
+    const account = launcherAccount(req);
+    const machines = machinesOf(account);
+    const mine = machines.findIndex((x) => x.tokenHash === req.signIn);
+    const asked = [...links.values()].find((l) => l.by === req.signIn && l.number && l.approved === undefined &&
+        l.expires > now());
+    return [200, {
+        xuid: account.xuid, name: account.gamertag,
+        machines: machines.map(({ id, platform }, i) => ({ id, platform, you: i === mine, canRemove: i > mine })),
+        ...(asked ? { request: { number: asked.number, platform: asked.platform } } : {}),
+    }];
+}
+
+// A machine removes any linked after it. One that is not there was removed already.
+function routeDeviceRemove(req, body) {
+    const account = launcherAccount(req);
+    if (typeof body.id !== 'string' || !body.id)
+        throw new HttpError(400, 'invalid', 'id is required.');
+    const machines = machinesOf(account);
+    const mine = machines.findIndex((x) => x.tokenHash === req.signIn);
+    const at = machines.findIndex((x) => x.id === body.id);
+    if (at >= 0) {
+        if (at <= mine)
+            throw new HttpError(403, 'forbidden', 'This machine cannot remove that one.');
+        const removed = machines[at];
+        setDevices(account, account.devices.filter((x) => x !== removed));
+        byToken.delete(removed.tokenHash);
+        if ((players.get(account.xuid) || {}).signIn === removed.tokenHash) {
+            leaveSessions(account.xuid);
+            players.delete(account.xuid);
+        }
+        log('machine removed', account.xuid, removed.platform);
+    }
+    return [200, {}];
+}
+
+function leaveSessions(xuid) {
+    for (const [sid, s] of sessions) {
+        s.members.delete(xuid);
+        if (s.hostXuid === xuid)
+            deleteSession(sid, 'machine changed');
+    }
 }
 
 const NOTICE_FILE = path.join(DATA_DIR, 'notice.json');
@@ -1044,6 +1224,11 @@ function routePlayers(req, body) {
     if (guest === 0) {
         if (!account || account.xuid !== xuid)
             throw new HttpError(401, 'unauthorized', 'Sign in again.');
+        // Starting the game on another machine takes the account over, unless it is in a lobby or a match.
+        if (heldElsewhere(req, xuid) && (body.newInstance !== true || sessionsOf(xuid).size))
+            throw otherMachine();
+        if (players.has(xuid) && players.get(xuid).signIn !== req.signIn)
+            leaveSessions(xuid); // what the machine before this one left behind
     } else {
         // a guest: its sponsor must be online from the same console
         const sponsor = players.get(sponsorOf(xuid));
@@ -1061,6 +1246,7 @@ function routePlayers(req, body) {
     players.set(xuid, {
         xuid, gamertag, machineId, title, mac: upper(body.macAddress || ''), lastSeen: now(),
         sponsor: guest === 0 ? null : sponsorOf(xuid), ip: plainIp(req.clientIp),
+        signIn: guest === 0 ? req.signIn : null,
         ...(guest === 0 ? playerActivity(body.activity, players.get(xuid)) : {}),
     });
     if (guest !== 0) return [200, {}];
@@ -1100,7 +1286,7 @@ function checkTicket(ticket, xuid) {
 }
 
 function routeRelayTicket(req) {
-    const account = authAccount(req);
+    const account = authPlaying(req);
     return [200, { ticket: relayTicket(account.xuid), ttlSeconds: TICKET_TTL_S }];
 }
 
@@ -1155,7 +1341,7 @@ function hostFields(s, body) {
 }
 
 function routeCreate(req, body) {
-    const account = authAccount(req);
+    const account = authPlaying(req);
     const sid = upper(body.sessionId || '');
     if (!HEX16.test(sid))
         throw new HttpError(400, 'invalid', 'sessionId is required.');
@@ -1704,7 +1890,8 @@ function routeStatsRead(body) {
 }
 
 function routeSession(req, sid, action, body) {
-    const account = authAccount(req);
+    // a finished match counts whichever machine is online by now
+    const account = action === 'stats' ? authAccount(req) : authPlaying(req);
     switch (action) {
     case 'modify': {
         const s = sessionFor(sid);
@@ -1867,7 +2054,7 @@ function searchSkillRank(want, props) {
 // answering QoS probes. Closer-skill lobbies come first (in-range, then skill band), fuller lobbies first within a
 // band, and out-of-range lobbies are still returned after closer ones so high-skill players can always widen.
 function routeSearch(req, body) {
-    const account = authAccount(req);
+    const account = authPlaying(req);
     const want = propsMap(body.properties);
     const wantCtx = propsMap(body.contexts);
     const numUsers = Math.max(1, +body.numUsers || 1);
@@ -2958,9 +3145,7 @@ function betaChannels(admin, entry) {
 
 // The account and the code of a request, or a refusal. The first account to use a code keeps it.
 function betaAccess(req, rawCode) {
-    // Not authAccount: that notes which game an account plays with, and a launcher is not a game.
-    const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization || '');
-    const account = bearer && byToken.get(sha256(bearer[1]));
+    const account = findAccount(req); // a launcher's call: see launcherAccount
     if (!account)
         throw new HttpError(401, 'unauthorized', 'Play Halo 3 Online once with this gamertag, then enter the code again.');
     const code = betaCode(rawCode);
@@ -3295,11 +3480,11 @@ async function handleApi(req, res, raw) {
         if (other && other.title !== (req.title || TITLE))
             throw new HttpError(404, 'not_found', 'No such session.'); // the other game's session
         if (!sm[2] && m === 'GET') {
-            authAccount(req);
+            authPlaying(req);
             return [200, full(sessionFor(sid))];
         }
         if (!sm[2] && m === 'DELETE') {
-            const account = authAccount(req);
+            const account = authPlaying(req);
             const s = sessions.get(sid);
             if (s) {
                 requireHost(account, s);
@@ -3326,6 +3511,16 @@ async function handleApi(req, res, raw) {
         return routeInvites(req, im[1], body);
     if (p.startsWith('/beta/v1/'))
         return routeBeta(req, m, p, url, body);
+    if (m === 'POST' && p === '/account/v1/link/start')
+        return routeLinkStart(req, body);
+    if (m === 'POST' && p === '/account/v1/link/join')
+        return routeLinkJoin(req, body);
+    if (m === 'POST' && p === '/account/v1/link/answer')
+        return routeLinkAnswer(req, body);
+    if (m === 'GET' && p === '/account/v1/devices')
+        return routeDevices(req);
+    if (m === 'POST' && p === '/account/v1/devices/remove')
+        return routeDeviceRemove(req, body);
     throw new HttpError(404, 'not_found', 'No such route.');
 }
 
@@ -3417,7 +3612,7 @@ const apiHandler = (req, res) => {
         }
         const text = JSON.stringify(body);
         const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) };
-        if (path0.startsWith('/xlive/v1/social/') || path0 === '/xlive/v1/invites/poll')
+        if (/^\/(?:xlive\/v1\/social|account|sync)\//.test(path0) || path0 === '/xlive/v1/invites/poll')
             headers['Cache-Control'] = 'private, no-store';
         if (path0 === '/status' || path0.startsWith('/web/')) {
             // public, read-only numbers the website (halo3online.net) reads from the visitor's browser

@@ -3,7 +3,8 @@
 // usage: node server/test/smoke.js
 'use strict';
 const assert = require('assert');
-const { spawn } = require('child_process');
+const crypto = require('crypto');
+const { execFileSync, spawn } = require('child_process');
 const dgram = require('dgram');
 const fs = require('fs');
 const http = require('http');
@@ -114,11 +115,12 @@ fs.writeFileSync(path.join(storageDir, 'default_hoppers', 'manifest_001.bin'),
         '/default_hoppers/en/motd.bin', '/default_hoppers/jpn/blue_motd_image.jpg',
         '/default_hoppers/network_configuration_125.bin']));
 
-const start = () => spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+const start = (extra = {}, file = path.join(__dirname, '..', 'server.js')) => spawn(process.execPath, [file], {
     env: { ...process.env, SKILL_SETTLE_MS: '1000', BOT_TELEMETRY_MIN_INTERVAL_MS: '250', BOT_DATA_MAX_BYTES: '32768', API_PORT: API, RELAY_PORT: RELAY,
         STORAGE_PORT: STORAGE, DATA_DIR: path.join(dir, 'data'), STORAGE_DIR: storageDir, PUBLIC_IP: '127.0.0.1',
         MOTD_ORIGINS: 'https://halo3online.net',
-        BETA_GITHUB_API: 'http://127.0.0.1:' + GITHUB, BETA_GITHUB_TOKEN: 'smoke-github-token', BETA_REPO: 'tester/builds' },
+        BETA_GITHUB_API: 'http://127.0.0.1:' + GITHUB, BETA_GITHUB_TOKEN: 'smoke-github-token', BETA_REPO: 'tester/builds',
+        ...extra },
     stdio: ['ignore', 'inherit', 'inherit'],
 });
 let server = start();
@@ -194,6 +196,301 @@ function header(type, mac) {
     b[5] = type;
     mac.copy(b, 6);
     return b;
+}
+
+// Stop the server (killed, so nothing is written on the way out where that is possible) and start it again.
+async function restart(extra, file, whileStopped = () => {}) {
+    const stopped = new Promise((r) => server.once('exit', r));
+    server.kill('SIGKILL');
+    await stopped;
+    whileStopped();
+    server = start(extra, file);
+    for (let i = 0; ; i++) {
+        try {
+            return await call('GET', '/status');
+        } catch (e) {
+            if (i > 100)
+                throw e;
+            await new Promise((r) => setTimeout(r, 50));
+        }
+    }
+}
+
+const accountsFile = () => JSON.parse(fs.readFileSync(path.join(dir, 'data', 'accounts.json'), 'utf8'));
+const machinesTool = (...args) => execFileSync(process.execPath,
+    [path.join(__dirname, '..', 'deploy', 'account-machines.js'), path.join(dir, 'data'), ...args],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+// A machine as the launcher makes it: its own sign-in, of which the server is only ever told the hash.
+function machine(platform) {
+    const token = crypto.randomBytes(36).toString('base64url');
+    return { platform, token, tokenHash: crypto.createHash('sha256').update(token).digest('hex') };
+}
+const linkStart = (token, body = {}) => call('POST', '/account/v1/link/start', body, token);
+const linkJoin = (code, m, address = '192.0.2.1') => call('POST', '/account/v1/link/join',
+    { code, platform: m.platform, tokenHash: m.tokenHash }, undefined, { 'X-Forwarded-For': address });
+const linkAnswer = (token, number, approve) => call('POST', '/account/v1/link/answer', { number, approve }, token);
+const devices = (token) => call('GET', '/account/v1/devices', undefined, token);
+const removeDevice = (token, id) => call('POST', '/account/v1/devices/remove', { id }, token);
+async function link(from, m) {
+    const { code } = (await linkStart(from))[1];
+    const { number } = (await linkJoin(code, m))[1];
+    assert.deepStrictEqual(await linkAnswer(from, number, true), [200, {}]);
+    m.id = (await devices(m.token))[1].machines.find((x) => x.you).id;
+    return { code, number };
+}
+
+// One account on several machines: codes, approval, the list, removing.
+async function linking(a, b) {
+    const env = { PLAYER_TIMEOUT_MS: '1500' };
+    await restart(env);
+    const pc = a.token, mac = machine('mac'), linux = machine('linux'), other = machine('windows');
+
+    // an account from before linking: its sign-in works and it is the first machine
+    const alone = { xuid: a.xuid, name: a.name, machines: [{ id: 'first', platform: null, you: true, canRemove: false }] };
+    assert.deepStrictEqual(await devices(pc), [200, alone]);
+    for (const [method, p] of [['POST', '/account/v1/link/start'], ['POST', '/account/v1/link/answer'],
+        ['GET', '/account/v1/devices'], ['POST', '/account/v1/devices/remove']])
+        for (const token of [undefined, mac.token])
+            assert.strictEqual((await call(method, p, method === 'POST' ? {} : undefined, token))[0], 401, p);
+
+    // a code: six characters, only the newest works
+    let [status, reply] = await linkStart(pc);
+    assert.strictEqual(status, 200);
+    assert.match(reply.code, /^[2-9A-HJ-NP-Z]{6}$/);
+    assert.strictEqual(reply.seconds, 300);
+    const replaced = reply.code;
+    assert.strictEqual((await linkStart(pc, { platform: 'xbox' }))[0], 400);
+    const code = (await linkStart(pc, { platform: 'windows' }))[1].code;
+    assert.strictEqual((await devices(pc))[1].machines[0].platform, 'windows', "the first machine's platform is kept");
+    assert.strictEqual((await linkJoin(replaced, mac))[0], 404, 'a code replaced by a newer one');
+
+    // joining: malformed, wrong, right, repeated, used by another machine
+    for (const bad of [{ ...mac, platform: 'xbox' }, { ...mac, tokenHash: mac.tokenHash.toUpperCase() }, { platform: 'mac' }])
+        assert.strictEqual((await linkJoin(code, bad))[0], 400);
+    assert.strictEqual((await linkJoin('222222', mac))[0], 404);
+    assert.strictEqual((await linkJoin(code, { platform: 'mac',
+        tokenHash: crypto.createHash('sha256').update(b.token).digest('hex') }))[0], 409, "another account's sign-in");
+    [status, reply] = await linkJoin(code.toLowerCase(), mac);
+    assert.strictEqual(status, 200);
+    assert.match(reply.number, /^\d{6}$/);
+    assert.deepStrictEqual(reply, { number: reply.number, name: a.name });
+    assert.deepStrictEqual(await linkJoin(code, mac), [200, reply], 'a repeated join');
+    [status, reply] = await linkJoin(code, other);
+    assert.deepStrictEqual([status, reply.error], [409, 'used']);
+    const { number } = (await linkJoin(code, mac))[1];
+
+    // both wait: the first machine sees the request, the new one is not signed in, nobody else can answer
+    assert.deepStrictEqual((await devices(pc))[1].request, { number, platform: 'mac' });
+    assert.strictEqual((await devices(mac.token))[0], 401);
+    assert.strictEqual((await devices(b.token))[1].request, undefined);
+    assert.strictEqual((await linkAnswer(b.token, number, true))[0], 404);
+    assert.strictEqual((await linkAnswer(pc, number === '000000' ? '000001' : '000000', true))[0], 404);
+    assert.strictEqual((await linkAnswer(pc, +number, true))[0], 400);
+    assert.strictEqual((await linkAnswer(pc, number))[0], 400);
+
+    // the disk refuses the approval: no machine is added, and approving again works
+    const blocked = path.join(dir, 'data', 'accounts.json.tmp');
+    fs.mkdirSync(blocked);
+    assert.strictEqual((await linkAnswer(pc, number, true))[0], 500);
+    assert.strictEqual((await devices(mac.token))[0], 401);
+    assert.strictEqual((await devices(pc))[1].machines.length, 1);
+    fs.rmdirSync(blocked);
+
+    // approved: written down before the reply, only as a hash
+    assert.deepStrictEqual(await linkAnswer(pc, number, true), [200, {}]);
+    let kept = accountsFile().find((x) => x.xuid === a.xuid);
+    assert.deepStrictEqual(kept.devices.map((d) => [d.platform, d.tokenHash]), [['mac', mac.tokenHash]]);
+    assert.strictEqual(kept.tokenHash, crypto.createHash('sha256').update(pc).digest('hex'), 'the first sign-in stays put');
+    assert.ok(kept.nameLocked);
+    mac.id = kept.devices[0].id;
+    assert.deepStrictEqual(await linkAnswer(pc, number, true), [200, {}], 'a repeated approval');
+    assert.strictEqual((await linkAnswer(pc, number, false))[0], 404, 'too late to cancel');
+    assert.strictEqual((await linkJoin(code, mac))[0], 200, 'a repeated join after the approval');
+    assert.strictEqual((await linkJoin(code, other))[0], 409, 'one use');
+    assert.strictEqual(accountsFile().find((x) => x.xuid === a.xuid).devices.length, 1);
+    assert.deepStrictEqual(await devices(mac.token), [200, { xuid: a.xuid, name: a.name, machines: [
+        { id: 'first', platform: 'windows', you: false, canRemove: false }, { id: mac.id, platform: 'mac', you: true, canRemove: false }] }]);
+
+    // the new machine's game signs in as the same account, and neither can rename it
+    for (const token of [pc, mac.token])
+        assert.deepStrictEqual(await call('POST', '/xlive/v1/accounts', { gamertag: 'Old Profile' }, token),
+            [200, { xuid: a.xuid, gamertag: a.name }]);
+    // a sign-in that is linked cannot be linked again
+    assert.strictEqual((await linkJoin((await linkStart(b.token))[1].code, mac))[0], 409);
+
+    // cancelled
+    const cancelled = (await linkStart(pc))[1].code;
+    const no = (await linkJoin(cancelled, linux))[1].number;
+    assert.deepStrictEqual(await linkAnswer(pc, no, false), [200, {}]);
+    assert.deepStrictEqual(await linkAnswer(pc, no, false), [200, {}], 'a repeated cancel');
+    assert.strictEqual((await linkAnswer(pc, no, true))[0], 404);
+    assert.strictEqual((await linkJoin(cancelled, linux))[0], 404);
+    assert.strictEqual((await devices(pc))[1].request, undefined);
+
+    // two accounts asked to take the same sign-in: the first approval has it
+    const codes = [(await linkStart(pc))[1].code, (await linkStart(b.token))[1].code];
+    const numbers = [(await linkJoin(codes[0], linux))[1].number, (await linkJoin(codes[1], linux))[1].number];
+    assert.strictEqual((await linkAnswer(pc, numbers[0], true))[0], 200);
+    assert.strictEqual((await linkAnswer(b.token, numbers[1], true))[0], 404);
+    assert.strictEqual((await linkAnswer(b.token, numbers[1], false))[0], 200);
+    linux.id = (await devices(linux.token))[1].machines.find((x) => x.you).id;
+
+    // removing: only machines linked later; repeating it changes nothing
+    assert.deepStrictEqual((await devices(mac.token))[1].machines.map((x) => x.canRemove), [false, false, true]);
+    for (const [token, id] of [[mac.token, 'first'], [mac.token, mac.id], [linux.token, mac.id], [pc, 'first']])
+        assert.strictEqual((await removeDevice(token, id))[0], 403);
+    assert.strictEqual((await removeDevice(pc))[0], 400);
+    assert.deepStrictEqual(await removeDevice(mac.token, linux.id), [200, {}]);
+    assert.deepStrictEqual(accountsFile().find((x) => x.xuid === a.xuid).devices.map((d) => d.id), [mac.id]);
+    assert.strictEqual((await devices(linux.token))[0], 401);
+    assert.deepStrictEqual(await removeDevice(mac.token, linux.id), [200, {}]);
+
+    // a restart: before the approval the code is gone; after an approval or a removal the change is kept
+    const lost = (await linkStart(pc))[1].code;
+    const lostNumber = (await linkJoin(lost, linux))[1].number;
+    await restart(env);
+    assert.strictEqual((await linkAnswer(pc, lostNumber, true))[0], 404);
+    assert.strictEqual((await linkJoin(lost, linux))[0], 404);
+    assert.strictEqual((await devices(mac.token))[0], 200);
+    const answered = await link(pc, linux);
+    await restart(env);
+    assert.strictEqual((await linkAnswer(pc, answered.number, true))[0], 404);
+    assert.deepStrictEqual((await devices(pc))[1].machines.map((x) => x.id), ['first', mac.id, linux.id]);
+    assert.strictEqual((await devices(linux.token))[0], 200);
+    await removeDevice(pc, linux.id);
+    await restart(env);
+    assert.deepStrictEqual(await removeDevice(pc, linux.id), [200, {}], 'removed again after a restart');
+    assert.strictEqual((await devices(linux.token))[0], 401);
+
+    // wrong codes: ten an hour for each address
+    for (let i = 0; i < 10; i++)
+        assert.strictEqual((await linkJoin('ZZZZZ' + (i % 8 + 2), other, '192.0.2.9'))[0], 404);
+    const good = (await linkStart(pc))[1].code;
+    [status, reply] = await linkJoin(good, other, '192.0.2.9');
+    assert.deepStrictEqual([status, reply.error], [429, 'slow_down']);
+    assert.strictEqual((await linkJoin(good, other))[0], 200, 'another address is not held up');
+
+    // a code runs out, joined or not
+    await restart({ ...env, LINK_MS: '1000' });
+    const brief = (await linkStart(pc))[1];
+    assert.strictEqual(brief.seconds, 1);
+    const late = (await linkJoin(brief.code, other))[1].number;
+    await new Promise((r) => setTimeout(r, 1100));
+    assert.strictEqual((await devices(pc))[1].request, undefined);
+    assert.strictEqual((await linkAnswer(pc, late, true))[0], 404);
+    assert.strictEqual((await linkJoin(brief.code, other))[0], 404);
+
+    // One machine plays online at a time.
+    await restart(env);
+    const register = (token, fresh, machineId = 'FA00020000000001') => call('POST', '/xlive/v1/players',
+        { xuid: a.xuid, machineId, macAddress: '020000000001', ...(fresh ? { newInstance: true } : {}) }, token);
+    const sid = 'AB00000000000001', session = `${T}/sessions/${sid}`;
+    const host = { sessionId: sid, flags: 8, publicSlots: 8, privateSlots: 0, xnaddr: b64(36, 7), xnkey: b64(16, 9) };
+    const refused = async (token) => {
+        for (const [method, p, sent] of [['POST', '/xlive/v1/relay/ticket', {}], ['POST', `${T}/sessions`, host],
+            ['POST', `${T}/sessions/search`, {}], ['GET', session], ['DELETE', session], ['POST', session + '/join', {}],
+            ['POST', session + '/leave', {}], ['POST', session + '/start', {}], ['POST', session + '/migrate', {}]]) {
+            const [status, reply] = await call(method, p, sent, token);
+            assert.deepStrictEqual([status, reply.error], [409, 'other_machine'], method + ' ' + p);
+        }
+        // everything else is as it was
+        assert.strictEqual((await call('GET', '/xlive/v1/friends', undefined, token))[0], 200);
+        assert.strictEqual((await call('POST', `${T}/stats/read`, {}, token))[0], 200);
+    };
+    // nobody online: whoever comes first
+    assert.strictEqual((await call('POST', '/xlive/v1/relay/ticket', {}, mac.token))[0], 200);
+    assert.strictEqual((await register(pc, true))[0], 200);
+    await refused(mac.token);
+    assert.strictEqual((await register(mac.token, false))[0], 409, 'a heartbeat alone takes nothing over');
+    // holder idle: starting the game on the other machine takes over, and the first one's heartbeats do not take it back
+    assert.strictEqual((await register(mac.token, true))[0], 200);
+    assert.strictEqual((await register(pc, false))[0], 409);
+    await refused(pc);
+    assert.strictEqual((await register(pc, true))[0], 200);
+    // in a lobby, then in a match: refused; the same sign-in starting again works as ever
+    assert.strictEqual((await call('POST', `${T}/sessions`, host, pc))[0], 200);
+    [status, reply] = await register(mac.token, true);
+    assert.deepStrictEqual([status, reply.error], [409, 'other_machine']);
+    await refused(mac.token);
+    assert.strictEqual((await call('POST', session + '/start', {}, pc))[0], 200);
+    assert.strictEqual((await register(mac.token, true))[0], 409);
+    assert.strictEqual((await call('GET', session, undefined, pc))[1].state, 'in_game', 'the match is untouched');
+    assert.strictEqual((await register(pc, true))[0], 200);
+    assert.strictEqual((await call('GET', session, undefined, pc))[0], 404, 'a restarted host drops its session');
+    // in somebody else's lobby
+    const theirs = 'AB00000000000002';
+    assert.strictEqual((await call('POST', `${T}/sessions`, { ...host, sessionId: theirs }, b.token))[0], 200);
+    const theirPlayers = (action, sent) => call('POST', `${T}/sessions/${theirs}/${action}`, sent, b.token);
+    await theirPlayers('join', { players: [{ xuid: a.xuid }] });
+    assert.strictEqual((await register(mac.token, true))[0], 409);
+    await theirPlayers('leave', { xuids: [a.xuid] });
+    assert.strictEqual((await register(mac.token, true))[0], 200);
+    // the first machine's finished match still counts, though the other one is online by now
+    const stats = { xuid: a.xuid, views: [{ viewId: 3, properties: [{ id: '10000010', value: 1 }] }] };
+    const played = async () => (await call('POST', `${T}/stats/read`,
+        { xuids: [a.xuid], specs: [{ viewId: 3, columnIds: [1] }] }, b.token))[1].views[0].rows[0]?.columns[0].value || 0;
+    const before = await played();
+    assert.strictEqual((await call('POST', `${T}/sessions/${theirs}/stats`, stats, pc))[0], 200);
+    assert.strictEqual(await played(), before + 1);
+    // gone: a machine that stopped answering is replaced, and its lobby goes with it
+    await call('POST', `${T}/sessions`, host, mac.token);
+    assert.strictEqual((await register(pc, false))[0], 409);
+    await new Promise((r) => setTimeout(r, 1600));
+    assert.strictEqual((await register(pc, false))[0], 200);
+    assert.strictEqual((await call('GET', session, undefined, pc))[0], 404);
+    assert.strictEqual((await register(mac.token, false))[0], 409);
+
+    // a machine removed while it plays: its lobby ends and the account is free at once
+    assert.strictEqual((await register(mac.token, true))[0], 200);
+    await call('POST', `${T}/sessions`, host, mac.token);
+    assert.strictEqual((await call('GET', session, undefined, b.token))[0], 200);
+    await removeDevice(pc, mac.id);
+    assert.strictEqual((await call('GET', session, undefined, b.token))[0], 404);
+    assert.strictEqual((await register(mac.token, true))[0], 401);
+    assert.strictEqual((await register(pc, false))[0], 200);
+    // removing a machine that is not playing leaves the one that is alone
+    await link(pc, mac);
+    await call('POST', `${T}/sessions`, host, pc);
+    await removeDevice(pc, mac.id);
+    assert.strictEqual((await call('GET', session, undefined, pc))[0], 200);
+
+    // the owner's tool: any machine, and the next one takes the first one's place
+    const next = machine('mac'), last = machine('linux');
+    await link(pc, next);
+    await link(pc, last);
+    await restart(env, undefined, () => {
+        assert.match(machinesTool(a.name), new RegExp(`${a.xuid}.*\n  first  windows\n  ${next.id}  mac\n  ${last.id}  linux`));
+        machinesTool(a.xuid, 'remove', last.id);
+        machinesTool(a.name.toUpperCase(), 'remove', 'first');
+        assert.throws(() => machinesTool(a.name, 'remove', 'first'), /only machine/);
+        assert.throws(() => machinesTool(a.name, 'remove', 'nothing'), /Nothing changed/);
+        assert.throws(() => machinesTool('Nobody Here'), /No account/);
+    });
+    for (const token of [pc, last.token])
+        assert.strictEqual((await devices(token))[0], 401);
+    assert.deepStrictEqual((await devices(next.token))[1].machines, [{ id: 'first', platform: 'mac', you: true, canRemove: false }]);
+    a.token = next.token;
+
+    // SMOKE_PREVIOUS_SERVER=<a server.js from before linking>: it reads these accounts, the first machine is still
+    // signed in, and the linked ones are there again once the new server is back
+    if (process.env.SMOKE_PREVIOUS_SERVER) {
+        const second = machine('linux');
+        await link(a.token, second);
+        await restart(env, process.env.SMOKE_PREVIOUS_SERVER);
+        assert.strictEqual((await devices(a.token))[0], 404, 'the server from before linking');
+        assert.deepStrictEqual(await call('POST', '/xlive/v1/accounts', { gamertag: a.name }, a.token),
+            [200, { xuid: a.xuid, gamertag: a.name }]);
+        assert.strictEqual((await register(a.token, true))[0], 200);
+        assert.strictEqual((await call('POST', '/xlive/v1/accounts', { gamertag: a.name }, second.token))[0], 401);
+        // it writes the accounts itself (a new one), and keeps what it does not know
+        assert.strictEqual((await call('POST', '/xlive/v1/accounts', { gamertag: 'Rolled Back' }))[0], 201);
+        await new Promise((r) => setTimeout(r, 400));
+        await restart(env);
+        assert.strictEqual((await devices(second.token))[0], 200);
+        await removeDevice(a.token, second.id);
+        console.log('the previous server reads the new accounts.json');
+    }
 }
 
 async function main() {
@@ -1839,6 +2136,8 @@ async function main() {
                 github.close();
         }
     }
+
+    await linking(a, b);
 
     console.log('smoke test passed');
 }
