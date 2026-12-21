@@ -5,6 +5,7 @@
 #ifdef __x86_64__
 
 #include "port_abi.h"
+#include "sort_windows.h"
 
 #include <ctype.h>
 #include <emmintrin.h>
@@ -56,20 +57,9 @@ PORT_MS_ABI int __ms_atexit(port_ms_atexit_fn fn)
 }
 
 // ---- qsort (comparator is ms_abi) ----
-typedef int (PORT_MS_ABI *port_ms_cmp_fn)(const void *, const void *);
-static __thread port_ms_cmp_fn port_ms_qsort_cmp = NULL;
-
-static int port_ms_qsort_trampoline(const void *a, const void *b)
-{
-    return port_ms_qsort_cmp(a, b);
-}
-
 PORT_MS_ABI void __ms_qsort(void *base, size_t nmemb, size_t size, port_ms_cmp_fn cmp)
 {
-    port_ms_cmp_fn prev = port_ms_qsort_cmp;
-    port_ms_qsort_cmp = cmp;
-    qsort(base, nmemb, size, port_ms_qsort_trampoline);
-    port_ms_qsort_cmp = prev;
+    sort_windows_checked(base, nmemb, size, cmp);
 }
 
 // ---- memory / string ----
