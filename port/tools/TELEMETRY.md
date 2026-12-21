@@ -72,6 +72,8 @@ python -B incident_clip.py match.rec.gz 2500 clip.rec.gz --radius 150
 | Hardware | Platform, architecture, memory headroom, GPU family, available driver ID and display settings. |
 | Collection | Eligibility, retained sequences, observed versus coalesced events, drops, retries, status, overflow, sampled recorder cost and archive receipts. |
 
+`COOP` stage 4 records fingerprints of the map a machine loaded: its header, then its tag data, then the map ID. The game hashes the bytes it loaded and refuses a map that fails its signature, unless modded maps are allowed, so equal data fingerprints mean equal tag data. They do not cover geometry, sound and other resources read later. Two machines in one Lockstep match with different data fingerprints were not playing the same map. A difference in the header alone can come from another release of the same map. Stage 5 is recorded by the host: the peer slot and channel of the first machine that reported being out of sync. Stage 6 records how many machines the match started with. Each of these follows a match marker, and stages 4 and 6 are repeated when a machine finds itself out of sync, when the host is told of it, and when the game ends for it (abort reason 7). The review lists them per match under `machines`, with the platform and version from each report. `machines_missing` names matches where fewer machines shared a report than played.
+
 `VERIFY` flags 1, 2 and 4 indicate differences in update, game time and random state. Bit 8 identifies the authority. For synchronous sessions only, bit 16 labels a sampled motion digest and bit 32 labels position and vitality. These digests include units, items, projectiles, crates and devices, sampled at the pre-update check. They are order-independent, quantised and collision-prone. They do not cover AI memory, scripts or every physics variable. Only compare participants with a retained match marker and matching update. An unmatched update is unknown. A sampled difference does not trigger a simulation change.
 
 ## Retention and transport
@@ -102,7 +104,23 @@ The operator's Windows task runs at sign-in and every 15 minutes with the intera
 
 The sender serialises transfers, rotates legacy summary logs, accepts new immutable summaries and drains completed recording pairs and diagnostics. Fresh sidecars settle for ten seconds. It waits an hour for an unpaired recording or metadata file. The collector stages batches, flushes the local files, requests write-through moves on Windows, rereads SHA-256 at the final paths and verifies a durable receipt before acknowledging. The sender rechecks the source hashes, unlinks acknowledged files, syncs their directories and returns removal and backlog counts. A lost acknowledgement leaves a safe retry. A conflict, damaged receipt, insufficient space or unverifiable transfer stops the batch. Previously verified files can be received again. New or incomplete files can remain until a later run.
 
-The operator archive is the working copy. Preserve its receipts and protect local access and backups. The collector reserves 5 GiB locally and rotates its status log at 1 MiB. Its remit is the telemetry spool. Separate service records, player accounts, logs and existing backups are outside that scope. A zero backlog is a point-in-time observation.
+The operator archive is the working copy. The collector also removes sets that have been reviewed and replaced, as described below. Preserve its receipts and protect local access and backups. The collector reserves 5 GiB locally and rotates its status log at 1 MiB. Its remit is the telemetry spool. Separate service records, player accounts, logs and existing backups are outside that scope. A zero backlog is a point-in-time observation.
+
+## Removing replaced data
+
+The archive holds two sets for the beta releases and two for the stable releases: the newest one, and the one before it to compare with. A set is everything one version sent. A version with fewer than 20 recordings stays but does not count as one of the two.
+
+```powershell
+python -B telemetry_retire.py D:\data\halo3-telemetry
+python -B telemetry_retire.py D:\data\halo3-telemetry --reviewed 1.0.0-beta.12 --note "what was found, and what was changed"
+python -B telemetry_retire.py D:\data\halo3-telemetry --apply
+```
+
+1. Review the newest set against the one before it, and make the changes it calls for.
+2. Mark the version with `--reviewed`. This covers every release before it on the same channel. `review` in the list means old, but not marked yet.
+3. The next collection removes marked sets that are no longer one of the two. `--apply` does it at once. Data that arrives late from a removed version goes the same way.
+
+The totals of each removed set stay in `history/<version>.json`, without player hashes, and the notes in `history/reviewed.json`. Recordings, summaries, diagnostics and their receipts are deleted, not moved. Development builds and versions without a recording go once they are older than the oldest beta set kept. An interrupted removal is completed by the next run.
 
 ## Reproducible checks
 
@@ -111,6 +129,7 @@ From the repository root, run the following serially.
 ```powershell
 python -B port/tools/tests/game_diagnostics.py --server
 python -B port/tools/tests/telemetry_collect.py
+python -B port/tools/tests/telemetry_retire.py
 python -B port/tools/tests/hit_evidence.py
 python -B port/tools/tests/bot_reconstruction.py
 ```

@@ -65,6 +65,7 @@ jobs:
           python -B port/tools/tests/hit_evidence.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B port/tools/tests/telemetry_collect.py
+          python -B port/tools/tests/telemetry_retire.py
       - name: Check diagnostic capture, replay, authenticated uploads and archive receipts
         run: |
           python -B port/tools/tests/bot_reconstruction.py

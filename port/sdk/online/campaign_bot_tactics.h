@@ -30,6 +30,54 @@ static inline bool campaign_enter_prompt(int type, long object, short seat, long
     return (type == 4 || type == 5) && object == wanted && seat == wanted_seat;
 }
 
+// How far a bot lets the leader get before it goes to them, and how near it then comes (straight, and on foot).
+//   calm:              tight, and off with them as soon as they move
+//   a person fights:   one with nothing to shoot at rallies to them, one with a shot spreads out
+//   its own fight:     it stays in it, unless the leader goes on without it
+struct s_campaign_leash {
+    float start, start_walk, stop, stop_walk;
+};
+
+static inline s_campaign_leash campaign_leash(bool fighting, bool person_fights, bool has_shot, bool leader_moving, long slot)
+{
+    const float apart = (float)slot;
+    if (!fighting) {
+        const s_campaign_leash still = {8.0f, 12.0f, 2.6f + 0.7f * apart, 6.0f};
+        const s_campaign_leash moving = {5.5f, 8.0f, 2.6f + 0.7f * apart, 6.0f};
+        return leader_moving ? moving : still;
+    }
+    if (person_fights) {
+        const s_campaign_leash rally = {9.0f, 13.0f, 4.5f + 1.0f * apart, 10.0f};
+        const s_campaign_leash spread = {20.0f, 30.0f, 13.0f, 20.0f};
+        return has_shot ? spread : rally;
+    }
+    if (leader_moving) {
+        const s_campaign_leash shooting = {14.0f, 20.0f, 7.0f, 11.0f};
+        const s_campaign_leash idle = {8.0f, 12.0f, 3.5f + 0.8f * apart, 8.0f};
+        return has_shot ? shooting : idle;
+    }
+    const s_campaign_leash shooting = {20.0f, 30.0f, 12.0f, 18.0f};
+    const s_campaign_leash idle = {12.0f, 18.0f, 6.0f, 10.0f};
+    return has_shot ? shooting : idle;
+}
+
+// Whether it is on its way to the leader. Once it is, it goes on until it is near, or of use well inside its limit:
+// never back and forth on the edge of it.
+static inline bool campaign_regroup(bool on_its_way, const s_campaign_leash &leash, float distance, float walk, bool of_use)
+{
+    if (!on_its_way)
+        return distance > leash.start || walk > leash.start_walk;
+    if (distance < leash.stop && walk < leash.stop_walk)
+        return false;
+    return !(of_use && distance < leash.start * 0.8f && walk < leash.start_walk * 0.8f);
+}
+
+// The furthest from the leader it takes a place to stand.
+static inline float campaign_post_limit(bool fighting, bool person_fights)
+{
+    return !fighting ? 6.5f : (person_fights ? 17.0f : 11.0f);
+}
+
 struct s_campaign_device_use {
     long current, since, used;
 
