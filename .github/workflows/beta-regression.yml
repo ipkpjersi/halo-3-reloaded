@@ -40,6 +40,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\campaign_bot_tactics.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          clang -O1 -Wall -Wextra -Werror port/tools/tests/sort_order.c -o sort_order.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\sort_order.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           clang -Wall -Wextra -Werror port/tools/tests/custom_bot_count.c port/sdk/input/kbm_bindings.c -o custom_bot_count.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\custom_bot_count.exe
@@ -108,6 +112,10 @@ jobs:
           "$RUNNER_TEMP/achievement-sync"
       - name: Exercise Linux diagnostic mapping, recovery, transfer and replay
         run: python3 -B port/tools/tests/game_diagnostics.py
+      - name: Check the Windows sort order used by Lockstep co-op
+        run: |
+          clang -O1 -Wall -Wextra -Werror port/tools/tests/sort_order.c -o "$RUNNER_TEMP/sort-order"
+          "$RUNNER_TEMP/sort-order"
       - name: Verify Linux crash addresses without raising a signal
         run: |
           clang -Wall -Wextra -Werror -ffunction-sections -Wl,--gc-sections port/tools/tests/linux_image_base.c \
