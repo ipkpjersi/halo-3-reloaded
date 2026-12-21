@@ -17,7 +17,8 @@
 //                      tmp/shaders-work/dxil or dxbc)
 //     --rebuild        with --dxil / --dxbc: ignore the compile cache (results are still stored there)
 //     --maps-dir DIR   retail maps (default local/h3disc/maps)
-//     --dlc-dir DIR    with --all: also the .map files in DIR and in its subdirectories
+//     --dlc-dir DIR    with --all: also the .map files in DIR and in its subdirectories, and the maps inside the
+//                      marketplace packages in DIR (may be given more than once)
 //     --out FILE       the pack; FILE.tsv is a readable manifest
 //     -j N             parallel workers (default 8, at most 32)
 //     --game F         the PC game (default halo3.exe or halo3 next to shaderpack), for the shared shaders Title
@@ -73,7 +74,7 @@ int tool_main(Slice<Str> argv) {
         } else if (str_eq(a, "--maps-dir")) {
             opts.maps_dir = arg_value(args, &i);
         } else if (str_eq(a, "--dlc-dir")) {
-            opts.dlc_dir = arg_value(args, &i);
+            opts.dlc_dirs.push(arg_value(args, &i));
         } else if (str_eq(a, "--out")) {
             opts.out = arg_value(args, &i);
             opts.out_given = true;
@@ -125,26 +126,31 @@ int tool_main(Slice<Str> argv) {
 
     // maps
     Array<Str> paths = {};
+    Array<Map_Source> extra = {}; // add-on maps, after the disc's own
     if (opts.all) {
         Array<Dir_Entry> entries;
         if (!read_directory(opts.maps_dir, &entries)) fail("cannot list %s", opts.maps_dir);
         for (Dir_Entry &e : entries) if (str_has_suffix(e.name, ".map")) paths.push(afmt("%s/%s", opts.maps_dir, e.name));
-        if (opts.dlc_dir.n > 0) {
+        Array<Str> packages = {};
+        for (Str dir : opts.dlc_dirs) {
             Array<Dir_Entry> dentries;
-            if (read_directory(opts.dlc_dir, &dentries)) {
-                for (Dir_Entry &de : dentries) {
-                    Str dp = afmt("%s/%s", opts.dlc_dir, de.name);
-                    Array<Dir_Entry> sentries;
-                    if (str_has_suffix(de.name, ".map")) {
-                        paths.push(dp);
-                    } else if (read_directory(dp, &sentries)) {
-                        for (Dir_Entry &se : sentries)
-                            if (str_has_suffix(se.name, ".map")) paths.push(afmt("%s/%s", dp, se.name));
-                    }
+            if (!read_directory(dir, &dentries)) continue;
+            for (Dir_Entry &de : dentries) {
+                Str dp = afmt("%s/%s", dir, de.name);
+                Array<Dir_Entry> sentries;
+                if (str_has_suffix(de.name, ".map")) {
+                    paths.push(dp);
+                } else if (!de.is_dir) {
+                    packages.push(dp);
+                } else if (read_directory(dp, &sentries)) {
+                    for (Dir_Entry &se : sentries)
+                        if (str_has_suffix(se.name, ".map")) paths.push(afmt("%s/%s", dp, se.name));
                 }
             }
         }
         tool_sort(paths);
+        tool_sort(packages);
+        for (Str p : packages) package_list_maps(p, &extra);
     } else {
         for (Str m : opts.maps) {
             Str p = m;
@@ -160,15 +166,28 @@ int tool_main(Slice<Str> argv) {
         opts.out = opts.dxbc ? S("tmp/shaders-work/halo3_shaders_dxbc.pack") : S("tmp/shaders-work/halo3_shaders_dxil.pack");
     if (opts.dxil_work.n == 0) opts.dxil_work = opts.dxbc ? S("tmp/shaders-work/dxbc") : S("tmp/shaders-work/dxil");
     i64 start_maps = time_tick();
-    for (isize pi = 0; pi < paths.len; pi++) {
-        if (opts.progress && paths.len > 0) {
-            isize pct = (pi * 15) / paths.len;
-            outfln("PROGRESS %d Reading maps (%d / %d)...", pct, pi + 1, paths.len);
+    Array<Map_Source> sources = {};
+    for (Str p : paths) {
+        Map_Source source = {};
+        source.path = p;
+        sources.push(source);
+    }
+    for (Map_Source &source : extra) sources.push(source);
+    isize map_count = 0;
+    for (isize pi = 0; pi < sources.len; pi++) {
+        if (opts.progress) {
+            isize pct = (pi * 15) / sources.len;
+            outfln("PROGRESS %d Reading maps (%d / %d)...", pct, pi + 1, sources.len);
             out_flush();
         }
+        const Map_Source *source = &sources[pi];
         Map_File m = {};
-        if (!map_open(paths[pi], &m)) tool_exit(2);
-        if (!map_read_microcode(&m, &mc)) tool_exit(2);
+        Array<u8> bytes = {};
+        bool ok = source->package.n > 0 ? package_read_map(source, &bytes) && map_open_bytes(source->path, bytes, &m)
+                                        : map_open(source->path, &m);
+        ok = ok && map_read_microcode(&m, &mc);
+        if (!ok && !source->optional) tool_exit(2);
+        if (ok) map_count++;
         m.b.free_all(); // everything kept is cloned
         temp_reset();
     }
@@ -188,13 +207,13 @@ int tool_main(Slice<Str> argv) {
         microcode_dump(&mc, opts.dump);
         return 0;
     }
-    outfln("shaderpack %s: read %d maps in %s", tag, paths.len, duration_str(time_tick() - start_maps));
+    outfln("shaderpack %s: read %d maps in %s", tag, map_count, duration_str(time_tick() - start_maps));
     if (opts.xenos) {
         // version 3: the retail microcode itself, translated (xenos.cpp)
-        xenos_build(&mc, paths.len);
+        xenos_build(&mc, map_count);
     } else {
         // version 4: as version 3, through the HLSL backend and DXC (dxil.cpp)
-        dxil_build(&mc, paths.len);
+        dxil_build(&mc, map_count);
     }
     return 0;
 }

@@ -13,6 +13,11 @@ bool map_open(Str path, Map_File *m) {
         errfln("shaderpack: cannot read %s", path);
         return false;
     }
+    return map_open_bytes(path, b, m);
+}
+
+bool map_open_bytes(Str path, Array<u8> b, Map_File *m) {
+    *m = Map_File{};
     if (b.len < 0x3000 || be32(b, 0) != 0x68656164 || be32(b, 4) != 11) {
         errfln("shaderpack: %s is not a Halo 3 (v11) cache file", path);
         b.free_all();
