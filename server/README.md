@@ -122,7 +122,7 @@ The launcher carries a player's settings and campaign checkpoints between their 
 - All accounts together may use 1.5 GB (`SAVES_MAX_BYTES`). Past that, or when the disk is down to the reserve the
   report queue leaves (`BOT_DATA_DISK_RESERVE_MB`), checkpoints are refused. Settings still go through.
 - An account runs two transfers at a time and downloads up to 100 MB a day. Beyond either it gets 429 `slow_down`.
-  Settings still download after the daily limit. A transfer that stands still for 60 seconds is closed.
+  Settings have another 100 MB of their own after that. A transfer that stands still for 60 seconds is closed.
 
 ## Friends and game invites
 

@@ -746,6 +746,13 @@ async function downloadLimits(a) {
     const counted = await month() - before;
     assert.ok(Math.abs(counted - got / 1048576) < 2, `${got} bytes sent, counted as ${counted} MB`);
     assert.deepStrictEqual(await download(a, 'settings'), [200, 500], 'settings still go through');
+    const full = Buffer.alloc(64 * 1024);
+    assert.strictEqual((await putSave(a, 'settings', await versionOf(a, 'settings'), full))[0], 200);
+    let copies = 0;
+    while (copies < 2000 && (answer = await download(a, 'settings'))[0] === 200)
+        copies++;
+    assert.strictEqual(answer[0], 429, 'but not for ever');
+    assert.ok(copies > 1500, copies + ' copies');
 }
 
 // Two transfers at a time for an account, none that stands still, and the disk's reserve is left alone.

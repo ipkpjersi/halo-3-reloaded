@@ -927,7 +927,7 @@ function leaveSessions(xuid) {
 
 const TRANSFERS = 2; // uploads and downloads at a time, per account
 const TRANSFER_IDLE_MS = +(process.env.TRANSFER_IDLE_MS || 60000); // one that stands still this long is closed
-const DAILY_DOWNLOADS = 100 * 1024 * 1024; // per account; settings are tiny and go through after it too
+const DAILY_DOWNLOADS = 100 * 1024 * 1024; // per account; settings are tiny and have as much again
 const transfers = new Map(); // xuid -> how many now
 let downloads = { day: '', bytes: new Map() }; // today's: xuid -> bytes sent
 
@@ -946,7 +946,7 @@ async function sendSave(req, res, account, item) {
     if (downloads.day !== day)
         downloads = { day, bytes: new Map() };
     const today = downloads.bytes;
-    if (item !== 'settings' && (today.get(account.xuid) || 0) + kept.size > DAILY_DOWNLOADS)
+    if ((today.get(account.xuid) || 0) + kept.size > DAILY_DOWNLOADS * (item === 'settings' ? 2 : 1))
         throw new HttpError(429, 'slow_down', 'Too many downloads today. Try again tomorrow.');
     // opened at once: a newer version may take its place while this one is being sent
     const fd = fs.openSync(saveFile(account.xuid, item, kept), 'r');
