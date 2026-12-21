@@ -1115,6 +1115,14 @@ static __forceinline bool uinl_start_game_peers_established(void)
         // match: 0x490fa0: assume keeps the globals ref in r30; removal swaps it with rlwinm temps into r31 (15 reg-only insns)
         __assume(session != 0);
         result = ((c_network_session *)session)->get_session_membership()->all_peers_established();
+#if !defined(_XBOX) || defined(__clang__)
+        // Start and Resume Solo Game: with nobody else in the lobby and the Live session refused (or the server gone), the
+        // local peer is never established and the loading screen stayed up. Start as Campaign > Start Game does.
+        const long index = session->managed_session_index();
+        if (!result && index != -1 && session->get_session_membership()->m_current_membership.peer_count == 1 &&
+            online_session_manager_globals.sessions[index].managed_flags.test(_online_managed_session_create_failed_bit))
+            result = true;
+#endif
     }
     return result;
 }
