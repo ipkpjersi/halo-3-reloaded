@@ -1007,7 +1007,7 @@ static int managed_pack_current(void) {
 
 // Normal setup builds just the selected pack. Auto asks for Direct3D packs
 // only if the runtime exhausted the available backends during startup.
-static int prepare_fallback, preparing_direct;
+static int prepare_fallback, preparing_shaders;
 // The desktop launcher publishes only the base pack from its staging directory.
 // Build optional packs on first Play in the final data directory.
 static int staging_base_only(void) {
@@ -1142,8 +1142,14 @@ static int check_base_ready(wchar_t *reason_out, size_t reason_cap) {
     return 1;
 }
 
+static int packages_current(void); // launcher_packages.h
+
 static int check_setup_ready(wchar_t *reason_out, size_t reason_cap) {
     if (!check_base_ready(reason_out, reason_cap)) return 0;
+    if (!packages_current()) {
+        if (reason_out) format_wide(reason_out, reason_cap, L"The shaders of your Marketplace maps need building.");
+        return 0;
+    }
     if (!dxil_pack_current()) {
         if (reason_out) format_wide(reason_out, reason_cap, L"The Direct3D 12 shaders need building.");
         return 0;
@@ -1168,7 +1174,7 @@ static void ui_set_status(int pct, int err, const wchar_t *stage, const wchar_t 
         g_ui.detail_text[511] = 0;
     }
     LeaveCriticalSection(&g_ui.lock);
-    if ((g_cfg.requested_abi || preparing_direct) && !err && pct >= 0) {
+    if ((g_cfg.requested_abi || preparing_shaders) && !err && pct >= 0) {
         char line[96];
         snprintf(line, sizeof(line), "PROGRESS %d HALO3_SHADER_REPAIR\r\n", pct);
         write_console_or_stdout(line);
@@ -1475,6 +1481,7 @@ finish:
 
 #include "launcher_prepare.h"
 #include "launcher_repair.h"
+#include "launcher_packages.h"
 
 // The per-user setup lock does not protect an installation shared between
 // accounts. Use the same lock name as a portable copy in this directory.
@@ -1531,8 +1538,8 @@ static int stage_base_disc(const wchar_t *root, wchar_t *dest, wchar_t *stage, w
 
 static DWORD WINAPI setup_worker_proc(LPVOID param) {
     (void)param;
-    // Seven base files plus two Direct3D packs with their stamps.
-    SetupFile files[11] = {0};
+    // Eight base files plus two Direct3D packs with their stamps.
+    SetupFile files[12] = {0};
     size_t count = 0;
     wchar_t publish_dir[PATH_CAP], staged_dir[PATH_CAP] = {0}, backup_dir[PATH_CAP] = {0};
     wchar_t pack_manifest[PATH_CAP] = {0}, last_err[512] = {0};
@@ -1728,12 +1735,13 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
     const wchar_t *staged_hashes = NULL;
     int want_dxil = dxil_pack_wanted();
     int want_dxbc = dxbc_pack_wanted();
-    if (!g_cfg.custom_shader_pack && (need_pe || did_odst || g_cfg.rebuild_shaders || !managed_pack_current())) {
+    if (!g_cfg.custom_shader_pack && (need_pe || did_odst || g_cfg.rebuild_shaders || !managed_pack_current() ||
+                                    !packages_current())) {
         int target_abi = g_cfg.requested_abi;
         if (!target_abi)
             target_abi = managed_pack_abi() == XE_ABI_VERSION && shader_pack_abi(g_cfg.shader_pack) == XE_ABI_VERSION_BINDLESS ?
                          XE_ABI_VERSION_BINDLESS : managed_pack_abi();
-        wchar_t pack_dir[PATH_CAP], maps[PATH_CAP], shaderpack[PATH_CAP], jobs[32], abi[8];
+        wchar_t pack_dir[PATH_CAP], maps[PATH_CAP], shaderpack[PATH_CAP], marketplace[PATH_CAP], jobs[32], abi[8];
         parent_dir(g_cfg.shader_pack, pack_dir, PATH_CAP);
         ensure_dir_recursive(pack_dir);
         SetupFile *output = &files[count++];
@@ -1749,11 +1757,16 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
         }
         if (!remove_setup_file(pack_manifest)) goto staging_failed;
         // Setup must work independently of any spirv-opt installed on PATH.
-        const wchar_t *argv[18] = { shaderpack, L"--xenos", L"--xenos-abi", abi, L"--all", L"--progress",
+        const wchar_t *argv[20] = { shaderpack, L"--xenos", L"--xenos-abi", abi, L"--all", L"--progress",
                                  L"--maps-dir", maps, L"--executable", pe, L"--out", output->tmp, L"-j", jobs, L"--no-opt" };
+        size_t args = 15;
         if (dir_exists(dlc_root)) {
-            argv[15] = L"--dlc-dir";
-            argv[16] = dlc_root;
+            argv[args++] = L"--dlc-dir";
+            argv[args++] = dlc_root;
+        }
+        if (marketplace_root(marketplace) && dir_exists(marketplace)) {
+            argv[args++] = L"--dlc-dir";
+            argv[args++] = marketplace;
         }
         const wchar_t *label = L"Building shaders";
         int shader_start = repair_mode ? 64 : need_extract ? 58 : (did_odst ? 40 : 5);
@@ -1780,7 +1793,8 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
         }
         SetupFile *dlc = &files[count++];
         if (!prepare_setup_file(dlc, pack_dir, L"dlc.txt") ||
-            !write_small_text_file(dlc->tmp, check_odst_dlc_installed() ? L"1" : L"0"))
+            !write_small_text_file(dlc->tmp, check_odst_dlc_installed() ? L"1" : L"0") ||
+            !packages_stage(files, &count, pack_dir, dlc_root, staged_hashes))
             goto staging_failed;
         // Invalidate both Direct3D stamps in the same transaction as the new Vulkan pack.
         for (int i = 0; i < 2; ++i) {
@@ -1798,7 +1812,7 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
     if (staged_hashes) start += (99 - start) / 3;
     for (int dxil = 1; dxil >= 0; --dxil) {
         if (!(dxil ? build_dxil : build_dxbc)) continue;
-        wchar_t pack_dir[PATH_CAP], maps[PATH_CAP], shaderpack[PATH_CAP], dxc[PATH_CAP], work[PATH_CAP], jobs[32];
+        wchar_t pack_dir[PATH_CAP], maps[PATH_CAP], shaderpack[PATH_CAP], marketplace[PATH_CAP], dxc[PATH_CAP], work[PATH_CAP], jobs[32];
         wchar_t stamp_text[128];
         parent_dir(g_cfg.shader_pack, pack_dir, PATH_CAP);
         ensure_dir_recursive(pack_dir);
@@ -1815,9 +1829,14 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
         remove_disc_tree(work, 4);
         const wchar_t *argv[19] = { shaderpack, dxil ? L"--dxil" : L"--dxbc", L"--all", L"--progress", L"--maps-dir", maps,
                                     L"--executable", pe, L"--out", output->tmp, L"--dxil-work", work, L"-j", jobs };
+        size_t args = 14;
         if (dir_exists(dlc_root)) {
-            argv[14] = L"--dlc-dir";
-            argv[15] = dlc_root;
+            argv[args++] = L"--dlc-dir";
+            argv[args++] = dlc_root;
+        }
+        if (marketplace_root(marketplace) && dir_exists(marketplace)) {
+            argv[args++] = L"--dlc-dir";
+            argv[args++] = marketplace;
         }
         const wchar_t *label = dxil ? L"Building Direct3D 12 shaders" : L"Building Direct3D 11 shaders";
         int end = dxil && build_dxbc ? start + (99 - start) / 2 : 99;
@@ -1878,7 +1897,7 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
     if (disc_changed) wcscpy(g_cfg.saved_disc_path, preference);
     g_cfg.rebuild_shaders = 0;
     if (repair_mode) repair_complete(1);
-    else ui_set_status(prepare_only || g_cfg.requested_abi || preparing_direct ? 100 : 0, 0, L"Ready to Play",
+    else ui_set_status(prepare_only || g_cfg.requested_abi || preparing_shaders ? 100 : 0, 0, L"Ready to Play",
                   dxil_build_failed ? L"The Direct3D 12 shaders could not be built (setup.log has why): the game uses Vulkan."
                   : dxbc_build_failed ? L"The Direct3D 11 shaders could not be built (setup.log has why): the game uses Vulkan."
                   : fallback ? L"The install folder was unavailable. Disc files were saved in AppData." :
@@ -2498,23 +2517,38 @@ static int launch_game_once(int managed_abi) {
     return (int)exit_code;
 }
 
+static DWORD prepare_shaders(const char *what);
+
+// Packages added since the shaders were built. The game still plays if this fails: only those maps look wrong.
+static void prepare_packages(void) {
+    if (packages_current()) return;
+    if (prepare_shaders("Marketplace map"))
+        fwprintf(stderr, L"%ls: %ls\n", g_ui.stage_text, g_ui.detail_text);
+}
+
 static int prepare_direct_packs(void) {
     if (dxil_pack_current() && dxbc_pack_current()) return 0;
-    g_cfg.jobs = 1;
-    g_cfg.iso_path[0] = g_cfg.odst_dlc_src[0] = 0;
-    g_ui.cancel_requested = 0;
-    g_ui.hwnd = NULL;
-    preparing_direct = 1;
-    fprintf(stderr, "Halo 3: preparing Direct3D shaders...\n");
-    InitializeCriticalSection(&g_ui.lock);
-    DWORD rc = setup_worker_proc(NULL);
-    DeleteCriticalSection(&g_ui.lock);
-    preparing_direct = 0;
+    DWORD rc = prepare_shaders("Direct3D");
     if (rc && !g_cfg.headless) launcher_error(g_ui.detail_text, g_ui.stage_text);
     return (int)rc;
 }
 
+static DWORD prepare_shaders(const char *what) {
+    g_cfg.jobs = 1;
+    g_cfg.iso_path[0] = g_cfg.odst_dlc_src[0] = 0;
+    g_ui.cancel_requested = 0;
+    g_ui.hwnd = NULL;
+    preparing_shaders = 1;
+    fprintf(stderr, "Halo 3: preparing %s shaders...\n", what);
+    InitializeCriticalSection(&g_ui.lock);
+    DWORD rc = setup_worker_proc(NULL);
+    DeleteCriticalSection(&g_ui.lock);
+    preparing_shaders = 0;
+    return rc;
+}
+
 static int launch_game(void) {
+    prepare_packages();
     if (prepare_direct_packs()) return 1;
     int abi = g_cfg.custom_shader_pack ? 0 : shader_pack_abi(g_cfg.shader_pack);
     int code = launch_game_once(abi);

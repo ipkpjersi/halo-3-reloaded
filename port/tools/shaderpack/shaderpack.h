@@ -19,7 +19,7 @@ struct Options {
     Array<Str> maps;
     bool all;
     Str maps_dir;
-    Str dlc_dir;
+    Array<Str> dlc_dirs;
     Str out;
     int jobs;
     bool rebuild;
@@ -115,12 +115,26 @@ struct Tag_Group {
     char g[4];
 };
 bool map_open(Str path, Map_File *m);
+bool map_open_bytes(Str path, Array<u8> b, Map_File *m); // takes `b`
 bool map_at(Map_File *m, u32 ptr, isize size, isize *at);
 Str map_sid(Map_File *m, u32 v);
 bool map_tag_group(Map_File *m, isize t, Tag_Group *group, u32 *address);
 Str map_tag_name(Map_File *m, isize t);
 isize map_tag_ref(Map_File *m, isize o);
 static inline bool group_is(Tag_Group g, const char *s) { return memcmp(g.g, s, 4) == 0; }
+
+// ---- packages.cpp ----
+
+// where a map is read from: a file, or an entry of a marketplace package
+struct Map_Source {
+    Str path;      // the file, or the package's path and the entry's name
+    Str package;   // empty for a file
+    isize entry;   // in the package
+    bool optional; // a player's own add-on: left out when it cannot be read
+};
+
+void package_list_maps(Str path, Array<Map_Source> *out); // nothing for a file that is no Halo 3 marketplace package
+bool package_read_map(const Map_Source *source, Array<u8> *out);
 
 // ---- microcode.cpp ----
 

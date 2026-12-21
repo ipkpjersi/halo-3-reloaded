@@ -191,6 +191,58 @@ class DiscLocation(unittest.TestCase):
             (custom / "odst_mythic" / name).touch()
         self.check(self.disc, HALO3_DLC=str(custom), TEST_DLC_ROOT=str(custom), TEST_DISC_TWO="1")
 
+    def test_marketplace_maps_rebuild_shaders(self):
+        def package(identity, title=0x4D5307E6, kind=2):
+            data = bytearray(0x600)
+            data[:4] = b"LIVE"
+            data[0x32C:0x340] = bytes([identity]) * 20
+            data[0x344:0x348] = kind.to_bytes(4, "big")
+            data[0x360:0x364] = title.to_bytes(4, "big")
+            data[0x381:0x395] = bytes([identity]) * 20
+            return bytes(data)
+
+        shaders = self.renderer_install()
+        pack, stamp, dlc = shaders / "halo3_shaders.pack", shaders / "packages.txt", self.user / "dlc"
+        built = pack.stat().st_mtime_ns
+
+        def play(rebuilds, **options):
+            nonlocal built
+            self.check(self.disc, "--play", "--renderer", "vulkan", TEST_RENDERER="vulkan", **options)
+            before, built = built, pack.stat().st_mtime_ns
+            self.assertEqual(built != before, rebuilds)
+
+        play(False)
+        dlc.mkdir(exist_ok=True)
+        (dlc / "readme.txt").write_text("not a package")
+        (dlc / "another game").write_bytes(package(1, title=0x4D530877))
+        (dlc / "a save").write_bytes(package(2, kind=1))
+        play(False)
+        self.assertFalse(stamp.exists())
+        (dlc / "first").write_bytes(package(3))
+        # The game still starts when the shaders cannot be built, and the next Play tries again.
+        play(False, TEST_BAD_SHADER="1")
+        self.assertFalse(stamp.exists())
+        play(True)
+        self.assertTrue(stamp.read_text().startswith("1|"))
+        play(False)
+        (dlc / "first").rename(dlc / "renamed")
+        play(False)
+        console = self.user / "content/0000000000000000/4D5307E6/00000002"
+        console.mkdir(parents=True)
+        (console / "second").write_bytes(package(4))
+        play(True)
+        (dlc / "unpacked").mkdir()
+        (dlc / "unpacked/lockout.map").write_bytes(b"map")
+        play(True)
+        self.assertTrue(stamp.read_text().startswith("3|"))
+        # A setup that could not see the packages published its own pack.
+        (self.user / "setup.hashes").write_bytes(bytes(16))
+        play(True)
+        play(False)
+        for path in (dlc / "renamed", console / "second", dlc / "unpacked/lockout.map"):
+            path.unlink()
+        play(False)
+
     def test_overrides_and_portable(self):
         for name in ("HALO3_DATA", "RECOMPLAUNCHER_DATA"):
             custom = self.base / name

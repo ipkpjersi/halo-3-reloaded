@@ -118,7 +118,7 @@ typedef struct {
 enum { CHANNEL_UNSET, CHANNEL_RELEASE, CHANNEL_BETA };
 
 static LauncherConfig g_cfg;
-static int prepare_only, direct_play, repair_mode, reloaded_play, explicit_dlc;
+static int prepare_only, direct_play, repair_mode, reloaded_play, explicit_dlc, preparing_shaders;
 static int g_main_argc;
 static char **g_main_argv;
 
@@ -794,6 +794,8 @@ static int managed_pack_current(void) {
     return 1;
 }
 
+static int packages_current(void); // launcher_packages.h
+
 static int check_setup_ready(char *reason, size_t reason_cap) {
     if (reason && reason_cap) reason[0] = 0;
     if (g_cfg.iso_path[0]) {
@@ -822,6 +824,11 @@ static int check_setup_ready(char *reason, size_t reason_cap) {
         if (reason) snprintf(reason, reason_cap, "The managed Vulkan shader pack needs rebuilding.");
         return 0;
     }
+    // --play builds these itself (launch_game): the desktop launcher cannot see the player's packages.
+    if (!direct_play && !packages_current()) {
+        if (reason) snprintf(reason, reason_cap, "The shaders of your Marketplace maps need building.");
+        return 0;
+    }
     return 1;
 }
 
@@ -840,7 +847,7 @@ static void ui_set_status(int pct, int err, const char *stage, const char *detai
     if (stage) snprintf(g_ui.stage_text, sizeof(g_ui.stage_text), "%s", stage);
     if (detail) snprintf(g_ui.detail_text, sizeof(g_ui.detail_text), "%s", detail);
     pthread_mutex_unlock(&g_ui.lock);
-    if (g_cfg.requested_abi && !err && pct >= 0) {
+    if ((g_cfg.requested_abi || preparing_shaders) && !err && pct >= 0) {
         printf("PROGRESS %d HALO3_SHADER_REPAIR\n", pct);
         fflush(stdout);
     } else if (prepare_only && stage && !err && pct >= 0) {
@@ -1123,10 +1130,11 @@ finish:
 
 #include "launcher_prepare.h"
 #include "launcher_repair.h"
+#include "launcher_packages.h"
 
 static void *setup_worker_proc(void *arg) {
     (void)arg;
-    SetupFile files[7] = {0};
+    SetupFile files[8] = {0};
     size_t count = 0;
     char publish_dir[PATH_CAP], staged_dir[PATH_CAP] = {0}, backup_dir[PATH_CAP] = {0};
     char pack_manifest[PATH_CAP] = {0}, last_err[512] = {0};
@@ -1313,12 +1321,13 @@ static void *setup_worker_proc(void *arg) {
         }
     }
 
-    if (!g_cfg.custom_shader_pack && (need_pe || did_odst || g_cfg.rebuild_shaders || !managed_pack_current())) {
+    if (!g_cfg.custom_shader_pack && (need_pe || did_odst || g_cfg.rebuild_shaders || !managed_pack_current() ||
+                                    !packages_current())) {
         int target_abi = g_cfg.requested_abi;
         if (!target_abi)
             target_abi = managed_pack_abi() == XE_ABI_VERSION && shader_pack_abi(g_cfg.shader_pack) == XE_ABI_VERSION_BINDLESS ?
                          XE_ABI_VERSION_BINDLESS : managed_pack_abi();
-        char pack_dir[PATH_CAP], maps[PATH_CAP], shaderpack[PATH_CAP], jobs[32], abi[8];
+        char pack_dir[PATH_CAP], maps[PATH_CAP], shaderpack[PATH_CAP], marketplace[PATH_CAP], jobs[32], abi[8];
         parent_dir(g_cfg.shader_pack, pack_dir, PATH_CAP);
         ensure_dir_recursive(pack_dir);
         SetupFile *output = &files[count++];
@@ -1334,11 +1343,16 @@ static void *setup_worker_proc(void *arg) {
         }
         if (!remove_setup_file(pack_manifest)) goto staging_failed;
         // Setup must work independently of any spirv-opt installed on PATH.
-        const char *argv[18] = { shaderpack, "--xenos", "--xenos-abi", abi, "--all", "--progress",
+        const char *argv[20] = { shaderpack, "--xenos", "--xenos-abi", abi, "--all", "--progress",
                                  "--maps-dir", maps, "--executable", pe, "--out", output->tmp, "-j", jobs, "--no-opt" };
+        size_t args = 15;
         if (dir_exists(dlc_root)) {
-            argv[15] = "--dlc-dir";
-            argv[16] = dlc_root;
+            argv[args++] = "--dlc-dir";
+            argv[args++] = dlc_root;
+        }
+        if (marketplace_root(marketplace) && dir_exists(marketplace)) {
+            argv[args++] = "--dlc-dir";
+            argv[args++] = marketplace;
         }
         const char *label = "Compiling Vulkan Shaders";
         int shader_start = repair_mode ? 64 : need_extract ? 58 : (did_odst ? 40 : 5);
@@ -1354,6 +1368,7 @@ static void *setup_worker_proc(void *arg) {
             goto finish;
         }
         if (!repair_fingerprints(pe, output->tmp, &files[count++])) goto staging_failed;
+        if (!packages_stage(files, &count, pack_dir, dlc_root, files[count - 1].tmp)) goto staging_failed;
         if (g_cfg.shader_abi[0]) {
             SetupFile *stamp = &files[count++];
             if (!prepare_setup_file(stamp, pack_dir, "abi.txt") ||
@@ -1397,7 +1412,7 @@ static void *setup_worker_proc(void *arg) {
     if (disc_changed) strcpy(g_cfg.saved_disc_path, external);
     g_cfg.rebuild_shaders = 0;
     if (repair_mode) repair_complete(1);
-    else ui_set_status(prepare_only || g_cfg.requested_abi ? 100 : 0, 0, "Ready to Play",
+    else ui_set_status(prepare_only || g_cfg.requested_abi || preparing_shaders ? 100 : 0, 0, "Ready to Play",
                   did_odst ? "ODST Disc 2 DLC and Vulkan shaders ready." : "Retail disc and Vulkan shaders ready.");
     ok = 1;
     goto finish;
@@ -3747,7 +3762,21 @@ static int launch_game_once(int managed_abi) {
 
 #include "launcher_reloaded.h"
 
+// Packages added since the shaders were built. The game still plays if this fails: only those maps look wrong.
+static void prepare_packages(void) {
+    if (packages_current()) return;
+    g_cfg.jobs = 1;
+    g_cfg.iso_path[0] = g_cfg.odst_dlc_src[0] = 0;
+    g_ui.cancel_requested = 0;
+    g_ui.wake_pipe[0] = g_ui.wake_pipe[1] = -1;
+    preparing_shaders = 1;
+    fprintf(stderr, "Halo 3: preparing Marketplace map shaders...\n");
+    setup_worker_proc(NULL); // says what went wrong itself
+    preparing_shaders = 0;
+}
+
 static int launch_game(void) {
+    prepare_packages();
     int abi = g_cfg.custom_shader_pack ? 0 : shader_pack_abi(g_cfg.shader_pack);
     int code = launch_game_once(abi);
     int target = h3_shader_retry(code, abi, g_cfg.requested_abi);

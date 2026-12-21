@@ -119,6 +119,16 @@ static NSString *choose_odst_disc(void)
     return [panel runModal] == NSModalResponseOK ? panel.URL.path : nil;
 }
 
+// A marketplace package holds its maps inside one file, named by a content id. The shader tool reads them there.
+static BOOL marketplace_package(NSString *path)
+{
+    NSFileHandle *file = [NSFileHandle fileHandleForReadingAtPath:path];
+    NSData *magic = [file readDataOfLength:4];
+    [file closeFile];
+    return magic.length == 4 && (!memcmp(magic.bytes, "LIVE", 4) || !memcmp(magic.bytes, "PIRS", 4) ||
+                                 !memcmp(magic.bytes, "CON ", 4));
+}
+
 static void add_map_stamps(NSMutableArray<NSString *> *stamps, NSString *root, NSString *destination, BOOL descend)
 {
     NSFileManager *files = NSFileManager.defaultManager;
@@ -131,8 +141,8 @@ static void add_map_stamps(NSMutableArray<NSString *> *stamps, NSString *root, N
             continue;
         if (directory && descend) {
             add_map_stamps(stamps, path, [destination stringByAppendingPathComponent:name], NO);
-        } else if (!directory && [name.pathExtension isEqualToString:@"map"]) {
-            NSDictionary *attributes = [files attributesOfItemAtPath:path error:nil];
+        } else if (!directory && ([name.pathExtension isEqualToString:@"map"] || (descend && marketplace_package(path)))) {
+            NSDictionary *attributes = [files attributesOfItemAtPath:path.stringByResolvingSymlinksInPath error:nil];
             [stamps addObject:[NSString stringWithFormat:@"%@ %llu %.9f",
                                [destination stringByAppendingPathComponent:name], attributes.fileSize,
                                attributes.fileModificationDate.timeIntervalSince1970]];
