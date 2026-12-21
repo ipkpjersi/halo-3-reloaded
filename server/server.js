@@ -36,6 +36,7 @@ const http = require('http');
 const net = require('net');
 const path = require('path');
 const zlib = require('zlib');
+const { promisify } = require('util');
 
 const API_PORT = +(process.env.API_PORT || 8080);
 const API_HOST = process.env.API_HOST || '127.0.0.1';
@@ -67,9 +68,12 @@ const requestedSpoolBytes = process.env.BOT_DATA_MAX_BYTES !== undefined
     ? +process.env.BOT_DATA_MAX_BYTES : +process.env.BOT_DATA_MAX_MB * 1024 * 1024;
 const BOT_DATA_MAX_BYTES = Number.isSafeInteger(requestedSpoolBytes) && requestedSpoolBytes > 0
     ? Math.max(4096, requestedSpoolBytes) : 2048 * 1024 * 1024;
-// Bound the number of small summaries too, so an offline collector cannot cause an
-// unbounded directory scan on the request thread.
-const BOT_DATA_MAX_FILES = 16384;
+// Bound the number of small files too, so days without the collector cannot make the folders endless.
+const BOT_DATA_MAX_FILES = 65536;
+// Free disk the reports never use: accounts, statistics and the system come first.
+const BOT_DATA_DISK_RESERVE = Math.max(0, +(process.env.BOT_DATA_DISK_RESERVE_MB ?? 1024) || 0) * 1024 * 1024;
+// Uploads held in memory at once. They are unpacked, checked and written one at a time.
+const UPLOADS_HELD_MAX = Math.max(1, +process.env.UPLOADS_HELD_MAX_BYTES || 12 * 1024 * 1024);
 const BOT_TELEMETRY_MIN_INTERVAL_MS = process.env.BOT_TELEMETRY_MIN_INTERVAL_MS !== undefined
     ? Math.max(0, +process.env.BOT_TELEMETRY_MIN_INTERVAL_MS)
     : 60000;
@@ -86,7 +90,7 @@ function log(...args) { console.log(new Date().toISOString(), ...args); }
 // Private website accounts. These are separate from the game's players. Keep the account tool in this
 // file so the single-file server deployment and the CLI always use the same storage and password format.
 const MOTD_ACCOUNTS = path.join(DATA_DIR, 'motd-accounts.json');
-const managerScrypt = require('util').promisify(crypto.scrypt);
+const managerScrypt = promisify(crypto.scrypt);
 const managerCost = { N: 16384, r: 8, p: 5 }; // 16 MiB per hash, with only one verification in flight
 
 function managerEmail(value) {
@@ -2451,53 +2455,89 @@ function ensureBotTelemetryDirs() {
 const BOT_PENDING_DIR = path.join(BOT_TELEMETRY_DIR, 'pending');
 const DIAGNOSTIC_PAGE = 32768, DIAGNOSTIC_HISTORY = 708 * 15;
 const DIAGNOSTIC_LIMIT = DIAGNOSTIC_PAGE + DIAGNOSTIC_HISTORY * 32;
-let spoolMeasured = 0, spoolBytes = 0, spoolFiles = 0, diagnosticPages = 0, diagnosticBytes = 0;
-function reserveTelemetry(bytes, diagnostic = false, files = 1) {
-    const now = Date.now();
-    // There is one writer. Between scans, the collector can only decrease these estimates.
-    if (!spoolMeasured || now - spoolMeasured > 60000) {
-        let total = 0, count = 0, pages = 0, diagnostics = 0;
-        for (const dir of [BOT_RECORDINGS_DIR, BOT_SUMMARIES_DIR, BOT_PENDING_DIR, DIAGNOSTIC_DIR]) {
-            if (!fs.existsSync(dir)) continue;
-            for (const name of fs.readdirSync(dir)) {
-                if (name === '.lock') continue;
-                const file = path.join(dir, name);
-                const st = fs.statSync(file, { throwIfNoEntry: false });
-                if (!st || !st.isFile()) continue;
-                // A .part file cannot have been acknowledged. Only remove our stale temporary names.
-                if (/\.[0-9a-f]{16}\.part$/.test(name) && now - st.mtimeMs > 3600000) {
-                    fs.rmSync(file, { force: true });
-                    continue;
-                }
-                total += st.size;
-                ++count;
-                if (dir === DIAGNOSTIC_DIR) {
-                    ++pages;
-                    diagnostics += st.size;
-                }
+const gzipAsync = promisify(zlib.gzip), gunzipAsync = promisify(zlib.gunzip);
+let spoolMeasured = 0, spoolBytes = 0, spoolFiles = 0, diagnosticFiles = 0, diagnosticBytes = 0, diskFree = Infinity;
+let refusedUploads = 0, refusedLogged = 0, uploadsHeld = 0;
+
+// One upload at a time: the relay shares this thread, so unpacking and disk writes wait elsewhere, and only one
+// unpacked upload is ever in memory.
+let uploadTurn = Promise.resolve();
+function inTurn(work) {
+    const result = uploadTurn.then(work);
+    uploadTurn = result.catch(() => {});
+    return result;
+}
+
+function refuseUpload(error, detail) {
+    ++refusedUploads;
+    if (Date.now() - refusedLogged > 600000) {
+        refusedLogged = Date.now();
+        log(`reports refused: ${refusedUploads} (${error}), waiting ${spoolFiles} files, ` +
+            `${Math.round(spoolBytes / 1048576)} MB, disk free ${Math.round(diskFree / 1048576)} MB`);
+        refusedUploads = 0;
+    }
+    return new HttpError(503, error, detail);
+}
+
+async function measureSpool(now) {
+    let total = 0, count = 0, reports = 0, diagnostics = 0;
+    for (const dir of [BOT_RECORDINGS_DIR, BOT_SUMMARIES_DIR, BOT_PENDING_DIR, DIAGNOSTIC_DIR]) {
+        const names = await fs.promises.readdir(dir).catch((e) => {
+            if (e.code === 'ENOENT') return [];
+            throw e;
+        });
+        for (const name of names) {
+            if (name === '.lock') continue;
+            const file = path.join(dir, name);
+            const st = await fs.promises.stat(file).catch(() => null); // the collector may just have taken it
+            if (!st || !st.isFile()) continue;
+            // A .part file cannot have been acknowledged. Only remove our stale temporary names.
+            if (/\.[0-9a-f]{16}\.part$/.test(name) && now - st.mtimeMs > 3600000) {
+                await fs.promises.rm(file, { force: true });
+                continue;
+            }
+            total += st.size;
+            ++count;
+            if (dir === DIAGNOSTIC_DIR) {
+                ++reports;
+                diagnostics += st.size;
             }
         }
-        spoolMeasured = now;
-        spoolBytes = total;
-        spoolFiles = count;
-        diagnosticPages = pages;
-        diagnosticBytes = diagnostics;
-        for (const map of [diagnosticLast, botTelemetryLast, botRecordingLast])
-            for (const [key, seen] of map)
-                if (now - seen > Math.max(BOT_TELEMETRY_MIN_INTERVAL_MS, 60000)) map.delete(key);
     }
+    const disk = await fs.promises.statfs(DATA_DIR);
+    diskFree = disk.bavail * disk.bsize;
+    spoolBytes = total;
+    spoolFiles = count;
+    diagnosticFiles = reports;
+    diagnosticBytes = diagnostics;
+    spoolMeasured = now;
+    for (const map of [diagnosticLast, botTelemetryLast, botRecordingLast])
+        for (const [key, seen] of map)
+            if (now - seen > Math.max(BOT_TELEMETRY_MIN_INTERVAL_MS, 60000)) map.delete(key);
+}
+
+// Call in turn. There is one writer: between measurements the collector can only decrease these estimates.
+async function reserveTelemetry(bytes, diagnostic = false, files = 1) {
+    const now = Date.now();
+    // A long queue is measured less often: 16,000 files, every four minutes or so.
+    if (!spoolMeasured || now - spoolMeasured > 60000 + spoolFiles * 10)
+        await measureSpool(now);
+    // Diagnostics are many and small. They may fill half of the queue, so match recordings always have room.
     if (spoolBytes + bytes > BOT_DATA_MAX_BYTES || spoolFiles + files > BOT_DATA_MAX_FILES ||
-        (diagnostic && (diagnosticPages >= 1800 || diagnosticBytes + bytes > 64 * 1024 * 1024)))
-        throw new HttpError(503, 'spool_full', 'Telemetry transfer queue is full. Retry later.');
+        diskFree - bytes < BOT_DATA_DISK_RESERVE ||
+        (diagnostic && (diagnosticFiles + files > BOT_DATA_MAX_FILES / 2 ||
+                        diagnosticBytes + bytes > BOT_DATA_MAX_BYTES / 2)))
+        throw refuseUpload('spool_full', 'Telemetry transfer queue is full. Retry later.');
     spoolBytes += bytes;
     spoolFiles += files;
+    diskFree -= bytes;
     if (diagnostic) {
-        ++diagnosticPages;
+        diagnosticFiles += files;
         diagnosticBytes += bytes;
     }
 }
 
-function publishTelemetry(file, data, companion) {
+async function publishTelemetry(file, data, companion) {
     const staged = [];
     try {
         // Finish both writes before either filename becomes visible to the collector.
@@ -2506,26 +2546,26 @@ function publishTelemetry(file, data, companion) {
         if (companion) entries.push(companion);
         for (const [target, payload] of entries) {
             const tmp = target + '.' + crypto.randomBytes(8).toString('hex') + '.part';
-            const fd = fs.openSync(tmp, 'wx', 0o600);
+            const handle = await fs.promises.open(tmp, 'wx', 0o600);
             staged.push({ tmp, target });
             try {
-                fs.writeFileSync(fd, payload);
-                fs.fsyncSync(fd);
-            } finally { fs.closeSync(fd); }
+                await handle.writeFile(payload);
+                await handle.sync();
+            } finally { await handle.close(); }
         }
         for (const { tmp, target } of staged) {
             if (fs.existsSync(target)) throw new Error('Telemetry target already exists');
-            fs.renameSync(tmp, target);
+            await fs.promises.rename(tmp, target);
         }
         if (process.platform !== 'win32') {
-            const parent = fs.openSync(path.dirname(file), 'r');
-            try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
+            const parent = await fs.promises.open(path.dirname(file), 'r');
+            try { await parent.sync(); } finally { await parent.close(); }
         }
     } catch (e) {
         spoolMeasured = 0;
         // Only uncommitted staging files belong to this request. If publication was
         // interrupted, the operator also archives an unpaired file after its grace period.
-        for (const { tmp } of staged) fs.rmSync(tmp, { force: true });
+        for (const { tmp } of staged) await fs.promises.rm(tmp, { force: true });
         throw e;
     }
 }
@@ -2534,7 +2574,7 @@ function clampArray(v, maxLen) {
     return Array.isArray(v) ? v.slice(0, maxLen) : [];
 }
 
-function routeBotTelemetry(req, body) {
+async function routeBotTelemetry(req, body) {
     const account = authAccount(req);
     const now = Date.now();
     const last = botTelemetryLast.get(account.xuid) || 0;
@@ -2588,18 +2628,18 @@ function routeBotTelemetry(req, body) {
         throw new HttpError(413, 'payload_too_large', 'Telemetry summary too large.');
 
     ensureBotTelemetryDirs();
-    reserveTelemetry(Buffer.byteLength(line));
+    await reserveTelemetry(Buffer.byteLength(line));
     // Publish one immutable summary. The collector can also rotate older append-only files.
     fs.mkdirSync(BOT_PENDING_DIR, { recursive: true, mode: 0o700 });
     const id = crypto.randomBytes(16).toString('hex');
-    publishTelemetry(path.join(BOT_PENDING_DIR, 'm' + mapId + '_e' + engine + '_' + id + '.ndjson'), line);
+    await publishTelemetry(path.join(BOT_PENDING_DIR, 'm' + mapId + '_e' + engine + '_' + id + '.ndjson'), line);
     botTelemetryLast.set(account.xuid, now);
     return [200, { ok: true, skillBand: stamp.skillBand }];
 }
 
 // Opt-in numeric game diagnostics. Authenticate, but do not persist the account, IP or a player hash.
 // The client retains completed reports until it receives a matching CRC after a successful write.
-function routeDiagnostics(req, payload) {
+async function routeDiagnostics(req, payload) {
     const account = authAccount(req);
     const now = Date.now();
     if (now - (diagnosticLast.get(account.xuid) || 0) < 60000)
@@ -2608,7 +2648,7 @@ function routeDiagnostics(req, payload) {
         throw new HttpError(415, 'invalid', 'Diagnostics require gzip.');
     let raw;
     try {
-        raw = zlib.gunzipSync(payload, { maxOutputLength: DIAGNOSTIC_LIMIT });
+        raw = await gunzipAsync(payload, { maxOutputLength: DIAGNOSTIC_LIMIT });
     } catch {
         throw new HttpError(400, 'invalid', 'Invalid diagnostic compression.');
     }
@@ -2653,18 +2693,18 @@ function routeDiagnostics(req, payload) {
     const hash = crypto.createHash('sha256').update(raw).digest('hex');
     const name = path.join(DIAGNOSTIC_DIR, hash + '.h3d.gz');
     // Repack to discard gzip metadata. The trailer contains the CRC of the accepted bytes.
-    const gz = zlib.gzipSync(raw, { level: 3 });
+    const gz = await gzipAsync(raw, { level: 3 });
     fs.mkdirSync(DIAGNOSTIC_DIR, { recursive: true });
     if (!fs.existsSync(name)) {
-        // Even if the operator is offline, stay below 64 MiB. Leave rejected reports on the client.
-        reserveTelemetry(gz.length, true);
-        publishTelemetry(name, gz);
+        // A refused report stays with the player's game, which sends it again later.
+        await reserveTelemetry(gz.length, true);
+        await publishTelemetry(name, gz);
     }
     diagnosticLast.set(account.xuid, now);
     return [200, { received: gz.readUInt32LE(gz.length - 8) }];
 }
 
-function routeBotRecording(req, rawBuf) {
+async function routeBotRecording(req, rawBuf) {
     const account = authAccount(req);
     const now = Date.now();
     const last = botRecordingLast.get(account.xuid) || 0;
@@ -2679,14 +2719,14 @@ function routeBotRecording(req, rawBuf) {
     let raw, gzBuf;
     if (enc === 'gzip') {
         try {
-            raw = zlib.gunzipSync(rawBuf, { maxOutputLength: BOT_RECORDING_MAX_RAW_BYTES });
+            raw = await gunzipAsync(rawBuf, { maxOutputLength: BOT_RECORDING_MAX_RAW_BYTES });
         } catch {
             throw new HttpError(400, 'invalid', 'Invalid or oversized gzip stream.');
         }
         gzBuf = rawBuf;
     } else if (!enc || enc === 'identity') {
         raw = rawBuf;
-        gzBuf = zlib.gzipSync(rawBuf);
+        gzBuf = await gzipAsync(rawBuf);
     } else {
         throw new HttpError(415, 'unsupported_encoding', 'Only gzip or raw BREC recordings are accepted.');
     }
@@ -2747,8 +2787,8 @@ function routeBotRecording(req, rawBuf) {
 
     ensureBotTelemetryDirs();
     const metadata = JSON.stringify(meta);
-    reserveTelemetry(gzBuf.length + Buffer.byteLength(metadata), false, 2);
-    publishTelemetry(path.join(BOT_RECORDINGS_DIR, tag + '.rec.gz'), gzBuf,
+    await reserveTelemetry(gzBuf.length + Buffer.byteLength(metadata), false, 2);
+    await publishTelemetry(path.join(BOT_RECORDINGS_DIR, tag + '.rec.gz'), gzBuf,
         [path.join(BOT_RECORDINGS_DIR, tag + '.meta.json'), metadata]);
     botRecordingLast.set(account.xuid, now);
     return [200, { ok: true, bytes: gzBuf.length, skillBand: stamp.skillBand }];
@@ -3217,7 +3257,7 @@ async function handleApi(req, res, raw) {
     if (m === 'POST' && p === '/xlive/v1/achievements')
         return routeAchievements(req, body);
     if (m === 'POST' && p === '/xlive/v1/bots/telemetry')
-        return routeBotTelemetry(req, body);
+        return inTurn(() => routeBotTelemetry(req, body));
     if (m === 'POST' && p === '/xlive/v1/players/ports') {
         // cross-play: which game each player of a lobby plays with ("halo3online", "other"; "unknown" for an
         // xuid with no account here, such as a bot), so a Halo 3 Online host adds no bots for another port's player
@@ -3317,14 +3357,32 @@ const apiHandler = (req, res) => {
     const chunks = [];
     let size = 0;
     let tooLarge = false;
+    // Uploads of reports share a fixed amount of memory. One too many is told to come back later.
+    const isUpload = isBotRecording || isDiagnostics;
+    let held = 0, noRoom = false;
+    const release = () => {
+        uploadsHeld -= held;
+        held = 0;
+    };
+    if (isUpload)
+        res.on('close', release);
     req.on('data', (c) => {
         size += c.length;
+        if (isUpload && !noRoom && uploadsHeld + c.length > UPLOADS_HELD_MAX) {
+            noRoom = true;
+            chunks.length = 0;
+            release();
+        }
         if (size > maxBytes) {
             tooLarge = true;
             if ((!isBotRecording && !isDiagnostics && !req.managerAction) || size > maxBytes * 2)
                 req.destroy();
-        } else if (!tooLarge) {
+        } else if (!tooLarge && !noRoom) {
             chunks.push(c);
+            if (isUpload) {
+                held += c.length;
+                uploadsHeld += c.length;
+            }
         }
     });
     req.on('end', async () => {
@@ -3339,10 +3397,12 @@ const apiHandler = (req, res) => {
             }
             if (tooLarge)
                 throw new HttpError(413, 'payload_too_large', 'Request body exceeds limit.');
+            if (noRoom)
+                throw refuseUpload('busy', 'Too many uploads at once. Retry later.');
             if (isDiagnostics)
-                [status, body] = routeDiagnostics(req, Buffer.concat(chunks));
+                [status, body] = await inTurn(() => routeDiagnostics(req, Buffer.concat(chunks)));
             else if (isBotRecording)
-                [status, body] = routeBotRecording(req, Buffer.concat(chunks));
+                [status, body] = await inTurn(() => routeBotRecording(req, Buffer.concat(chunks)));
             else
                 [status, body] = await handleApi(req, res, Buffer.concat(chunks).toString('utf8'));
         } catch (e) {
