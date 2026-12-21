@@ -518,6 +518,7 @@ def run(root):
     assert not timers["warnings"]
     after_race = gd.decode(launch("publication", 2, "publication").read_bytes())
     assert not after_race["missing_sequences"] and after_race["ack_sequence"] > 1500
+    launch("coop", 1, "coop")
     history = launch("history", 2, "history")
     windows = gd.decode(gd.read_raw(history))
     assert windows["history_events"] == gd.HISTORY and windows["missing_sequences"] > 0
@@ -635,6 +636,29 @@ def run(root):
     assert result["paired_updates"] == 1 and not result["different_verify_inputs"]
     assert result["motion"]["paired"] == 1 and len(result["motion"]["differences"]) == 1
     assert result["position_vitality"]["paired"] == 1 and not result["position_vitality"]["differences"]
+    # Two machines in one match. The same map with other data must be named, and a gap must not join two matches.
+    def machine(user, version, data, *extra):
+        rows = [("PARTICIPANT", [31, 41, 3120, 2]), ("MISSION", [3120, 0, 1, 0]), ("MAP", [3120, 1, 2, 30]),
+                ("COOP", [4, 7, data, 3120]), ("COOP", [6, 2, 0, 3120]), *extra]
+        return dict(session=user, platform="windows", cpu="x64", version=version, build="1", timeline=[
+            dict(event=name, tick=0, seq=1 + i, raw=raw) for i, (name, raw) in enumerate(rows)])
+    matches = defaultdict(dict)
+    gd.machines(machine("host", "1.0.0-beta.14", 9, ("COOP", [5, 1, 4, 1])), matches)
+    gd.machines(machine("client", "1.0.0-beta.14", 9), matches)
+    same = gd.compare_machines(matches)
+    assert same["matches"] == 1 and not same["different_map_data"] and not same["different_versions"]
+    assert same["out_of_sync"][0]["machines"][0]["first_out_of_sync_peers"] == [1] and not same["machines_missing"]
+    matches[next(iter(matches))].pop("client")
+    alone = gd.compare_machines(matches)["machines_missing"]
+    assert len(alone) == 1 and alone[0]["machines_in_game"] == 2 and len(alone[0]["machines"]) == 1
+    gd.machines(machine("client", "1.0.0-beta.13", 10), matches)
+    other = gd.compare_machines(matches)
+    assert len(other["different_map_data"]) == len(other["different_versions"]) == 1
+    lost = machine("client", "1.0.0-beta.14", 9)
+    lost["timeline"][3]["seq"] += 1
+    gone = defaultdict(dict)
+    gd.machines(lost, gone)
+    assert not gone
     previous = launch("crash", 2, "fault")
     crashed = gd.decode(previous.read_bytes())
     assert crashed["state"] == "fault" and crashed["stack_rvas"] == [1000]

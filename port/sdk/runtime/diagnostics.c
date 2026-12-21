@@ -91,6 +91,7 @@ static unsigned g_latched[PD_COUNT];
 static unsigned long long g_volume_state[512];
 static unsigned g_volume_epoch;
 static unsigned g_memory_ms, g_diag_game_type;
+static int g_coop_map[4], g_coop_machines[4]; // the last PD_COOP stage 4 and 6 of this map; stage 0 is none
 // Keep the full monotonic time between callbacks. The low word alone repeats after
 // about 72 minutes and can turn a suspended process into a plausible latency sample.
 static unsigned long long g_last_present, g_last_poll, g_submitted;
@@ -288,10 +289,26 @@ void PORT_MS_ABI port_diag_event(unsigned code, int a, int b, int c, int d)
     unsigned sampled = (PD_INC(g_sample_count, 1) & 63u) == 0;
     unsigned begin = sampled ? (unsigned)lan_host_microseconds() : 0;
     PD_INC(p->observed[code], 1);
-    if (code == PD_VERIFY && (PD_LOAD(p->header[DH_GAME_KEY_LO]) || PD_LOAD(p->header[DH_GAME_KEY_HI]))) {
+    if ((code == PD_VERIFY || (code == PD_COOP && a >= 4)) &&
+        (PD_LOAD(p->header[DH_GAME_KEY_LO]) || PD_LOAD(p->header[DH_GAME_KEY_HI]))) {
         // Pin a fresh match marker with each verification, even after the first MAP has rotated out.
         port_diag_event(PD_PARTICIPANT, PD_LOAD(p->header[DH_GAME_KEY_LO]), PD_LOAD(p->header[DH_GAME_KEY_HI]),
-                        PD_LOAD(p->header[DH_MAP]), PD_LOAD(g_diag_game_type));
+                        code == PD_COOP && a != 5 ? d : PD_LOAD(p->header[DH_MAP]), PD_LOAD(g_diag_game_type));
+    }
+    if (code == PD_MAP) {
+        PD_STORE(g_coop_map[0], 0);
+        PD_STORE(g_coop_machines[0], 0);
+    } else if (code == PD_COOP && (a == 4 || a == 6)) {
+        int *kept = a == 4 ? g_coop_map : g_coop_machines;
+        PD_STORE(kept[1], b); PD_STORE(kept[2], c); PD_STORE(kept[3], d); PD_STORE(kept[0], a);
+    } else if ((code == PD_VERIFY && (d & 7)) || (code == PD_COOP && a == 5) || (code == PD_FAILURE && a == 1 && b == 7)) {
+        // Out of sync, found here, reported to this host, or ending the game (abort reason 7): repeat what this
+        // machine loaded, since a long mission has rotated the load out.
+        int *const kept[] = {g_coop_map, g_coop_machines};
+        for (unsigned i = 0; i < 2; ++i)
+            if (PD_LOAD(kept[i][0]))
+                port_diag_event(PD_COOP, PD_LOAD(kept[i][0]), PD_LOAD(kept[i][1]), PD_LOAD(kept[i][2]),
+                                PD_LOAD(kept[i][3]));
     }
     if (code == PD_GPU) {
         PD_STORE(p->header[DH_GPU_VENDOR], a); PD_STORE(p->header[DH_GPU_PART], b);
@@ -345,6 +362,7 @@ void PORT_MS_ABI port_diag_event(unsigned code, int a, int b, int c, int d)
     case PD_LOCAL_MOTION: case PD_SPEED: case PD_CONTROL: case PD_BOT_VIEW: case PD_GOAL:
     case PD_COMMIT: case PD_PLAN: case PD_CHOICE: case PD_TRAIT: case PD_SIGHT: interval = 0; break;
     case PD_EQUIPMENT: interval = 200; break;
+    case PD_COOP: interval = a == 3 ? 20 : 0; break; // only hitches can repeat
     case PD_GPU_PASS: case PD_VERIFY: case PD_CHECKSUM: case PD_PASS: case PD_DEVICE_MEMORY: case PD_PATH: case PD_CANDIDATE: case PD_UPLOAD: case PD_CAPTURE: case PD_PARTICIPANT:
     case PD_RECOVERY: case PD_THREAD: case PD_RESTORE: interval = 0; break;
     case PD_FAILURE: case PD_MATCH: case PD_GPU_ERROR: case PD_TRAVERSAL:

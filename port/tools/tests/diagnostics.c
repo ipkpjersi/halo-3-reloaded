@@ -167,6 +167,56 @@ int main(int argc, char **argv)
         assert(g_page->header[DH_LAST_ACK] == packet.page.header[DH_NEXT]);
         return 0;
     }
+    if (!strcmp(argv[2], "coop")) {
+        // Map load: the netcode's own stage 1 in the same instant must not hide the fingerprint, in either order.
+        port_diag_game(1234, 3120, 2);
+        PD_EVENT(PD_MAP, 3120, 1, 2, 30);
+        PD_EVENT(PD_COOP, 1, 0, 1, 3120);
+        PD_EVENT(PD_COOP, 4, 7, 9, 3120);
+        PD_EVENT(PD_COOP, 6, 4, 0, 3120);
+        PD_EVENT(PD_COOP, 1, 0, 1, 3120);
+        port_diag_tick(1, 1, 3120);
+        unsigned stages[7] = {0}, first = g_page->header[DH_NEXT];
+        for (unsigned i = 0; i < first; ++i)
+            if (g_page->events[i].code == PD_COOP) {
+                ++stages[g_page->events[i].a];
+                assert(g_page->events[i].a < 4 || (g_page->events[i-1].code == PD_PARTICIPANT &&
+                       g_page->events[i-1].c == 3120 && g_page->events[i-1].d == 2));
+            }
+        assert(stages[1] == 2 && stages[4] == 1 && stages[6] == 1);
+        // Hitches repeat, so they stay limited.
+        clock_us += 1000000;
+        PD_EVENT(PD_COOP, 3, 300, 1, 0);
+        PD_EVENT(PD_COOP, 3, 301, 1, 0);
+        assert(g_page->latest[PD_COOP].b == 300);
+        // A long mission later nothing of the load is left. An ordinary check must not repeat it, a failed one must.
+        for (unsigned i = 0; i < PD_CAPACITY + PD_HISTORY + 4; ++i) PD_EVENT(PD_MAIN, i, 0, 0, 0);
+        clock_us += 3000000;
+        PD_EVENT(PD_VERIFY, 6000, 6000, 111, 8);
+        assert(g_page->latest[PD_COOP].a == 3);
+        PD_EVENT(PD_VERIFY, 6060, 6060, 111, 4);
+        const pd_event *at = &g_page->events[(g_page->header[DH_NEXT] - 1) % PD_CAPACITY];
+        assert(at->code == PD_VERIFY && at[-1].code == PD_COOP && at[-1].a == 6 && at[-1].b == 4);
+        assert(at[-2].code == PD_PARTICIPANT && at[-3].code == PD_COOP && at[-3].a == 4);
+        assert(at[-3].b == 7 && at[-3].c == 9 && at[-3].d == 3120 && at[-4].code == PD_PARTICIPANT);
+        PD_EVENT(PD_COOP, 5, 1, 4, 1); // the host, told by another machine
+        at = &g_page->events[(g_page->header[DH_NEXT] - 1) % PD_CAPACITY];
+        assert(at->a == 5 && at[-1].a == 6 && at[-3].a == 4 && at[-3].c == 9);
+        PD_EVENT(PD_COOP, 5, 2, 6, 1); // another machine in the same instant
+        at = &g_page->events[(g_page->header[DH_NEXT] - 1) % PD_CAPACITY];
+        assert(at->a == 5 && at->b == 2 && at[-1].a == 6 && at[-3].a == 4);
+        PD_EVENT(PD_FAILURE, 1, 6, 2, 4); // an ordinary lost connection repeats nothing
+        assert(g_page->latest[PD_COOP].a == 5);
+        PD_EVENT(PD_FAILURE, 1, 7, 2, 4); // a machine that was only told
+        at = &g_page->events[(g_page->header[DH_NEXT] - 1) % PD_CAPACITY];
+        assert(at->code == PD_FAILURE && at[-1].a == 6 && at[-3].a == 4 && at[-3].c == 9);
+        // The next map must not inherit it.
+        PD_EVENT(PD_MAP, 3010, 1, 2, 30);
+        PD_EVENT(PD_VERIFY, 60, 60, 111, 4);
+        assert(g_page->latest[PD_COOP].a == 6 && g_page->latest[PD_COOP].d == 3120);
+        assert(!port_storage_data_write("shared.h3d", g_page, sizeof(*g_page)));
+        return 0;
+    }
     if (!strcmp(argv[2], "history")) {
         static pd_store outgoing;
         clock_us += 40000000;
