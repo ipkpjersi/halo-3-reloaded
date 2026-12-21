@@ -18,7 +18,9 @@ address as the relay.
 
 Deploy the server with authenticated `POST /xlive/v1/diagnostics` support before releasing a client that shares numeric game diagnostics. Check that the collector can drain `DATA_DIR/bot_telemetry`, including `diagnostics`, `summaries` and `recordings`. The [operator guide](../port/tools/TELEMETRY.md) covers consent, receipts, recovery and offline verification.
 
-The transfer queue defaults to 2 GiB and 16,384 files. Set `BOT_DATA_MAX_MB` to change the byte limit. `BOT_DATA_MAX_BYTES` takes precedence. The diagnostics portion has an additional limit of 64 MiB and 1,800 files. When a limit is reached the service returns HTTP 503 with `spool_full`. Restore collection and check the backlog and available disk space. Only the sender removes transferred reports, after verifying the archive acknowledgement against the source.
+The transfer queue defaults to 2 GiB and 65,536 files. Set `BOT_DATA_MAX_MB` to change the byte limit. `BOT_DATA_MAX_BYTES` takes precedence. Diagnostics may fill half of either limit, so match recordings always have room. The queue also stops while the disk has less than 1 GiB free (`BOT_DATA_DISK_RESERVE_MB`). At a limit the service returns HTTP 503 with `spool_full` and logs `reports refused` at most every ten minutes. Restore collection and check the backlog and available disk space. Only the sender removes transferred reports, after verifying the archive acknowledgement against the source.
+
+Uploads are unpacked, checked and written one at a time, away from the thread that relays games. At most 12 MiB of them wait in memory (`UPLOADS_HELD_MAX_BYTES`). Beyond that the service answers 503 with `busy`, and the game sends the report again later.
 
 ## Running it
 
@@ -237,4 +239,4 @@ script over each time. `node deploy/beta.js` alone lists every command.
 
 ## Testing
 
-`node test/smoke.js` runs two simulated consoles against a temporary server.
+`node test/smoke.js` runs two simulated consoles against a temporary server. `node test/report-queue.js` checks the queue of players' reports.

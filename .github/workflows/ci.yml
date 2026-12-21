@@ -72,7 +72,7 @@ jobs:
         with:
           node-version: 22
       - name: Run Halo 3 Online server smoke test
-        run: node server/test/smoke.js
+        run: node server/test/smoke.js && node server/test/report-queue.js
 
   linux-compile:
     name: Linux x86_64 Compile Check
