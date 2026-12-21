@@ -3076,7 +3076,13 @@ void main_loop_body()
     float elapsed = timing->maximum;
     if (!(elapsed < 0.06666667f))
         timing->flags.set(11, true);
+#if !defined(_XBOX) || defined(__clang__)
+    // Above 30 frames a second a film's frames are published like any other game's (flags 2 and 4), paused or not.
+    else if (!port_d3d_frames_between_ticks() && simulation_starting_up() && game_is_cooperative() && elapsed > 0.0f &&
+        elapsed < 0.025f && !timing->flags.test(8) &&
+#else
     else if (simulation_starting_up() && game_is_cooperative() && elapsed > 0.0f && elapsed < 0.025f && !timing->flags.test(8) &&
+#endif
         !timing->flags.test(9) && !timing->flags.test(0))
         timing->flags.clear();
     timing->flags.set(8, !main_time_is_throttled());
