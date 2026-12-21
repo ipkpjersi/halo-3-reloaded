@@ -1,17 +1,18 @@
 # Halo 3 Reloaded: help bot knowledge
 
-Last updated: 2026-12-09.
+Last updated: 2026-12-21.
 
 ## 0. Quick facts
 
-- **Current stable version: v0.20.2**, released 2026-12-09. If someone is on an older version, the first step is usually to update. Many old problems are fixed in newer versions. Section 5 says which.
-- **Current beta: v0.21.0-beta.5**, released 2026-12-09. It is invite-only, Windows only, and includes Title Update 2. Beta players only play online with other beta players.
-- **Halo 3 Reloaded** is the game and its launcher. **Halo 3 Online** is its online service (accounts, matchmaking, friends, stats). **halo3online.net** is the website (news, service records, leaderboard, how to play).
+- **Current stable version: v0.20.4**, released 2026-12-10, for Windows and Linux. If someone is on an older version, the first step is usually to update. Many old problems are fixed in newer versions. Section 5 says which.
+- **Current beta: v1.0.0-beta.14**, released 2026-12-21, for Windows, Linux and Mac. Anyone can use it. It includes Title Update 2. Beta players only play online with other beta players. If the release list shows a newer beta, go by that.
+- **Halo Reloaded** is the newer launcher for both Halo 3 Reloaded and ODST Reloaded, on Windows, Linux and Mac. Current version: 1.5.5 (2026-12-21). Download: https://github.com/madebyjordan/halo-reloaded-launcher/releases/tag/halo-reloaded. It is separate from the small launcher that comes with the game (`Halo3.exe`), which sections 2 and 3 describe. Ask which one a player uses if it matters.
+- **Halo 3 Reloaded** is the game and its launcher. **Halo 3 Online** is its online service (accounts, matchmaking, friends, stats). **haloreloaded.net** is the website (news, service records, leaderboard, how to play).
 - Older installs may show the old name "Halo 3 (Native PC Port)". The repo used to be `madebyjordan/halo-3`, and old links still redirect. Since v0.19.0 it is called Halo 3 Reloaded. Install folders, shortcuts, saves and settings did not move when the name changed.
 - **Sister project: ODST Reloaded** (Halo 3: ODST). It has its own releases at https://github.com/madebyjordan/odst-reloaded/releases/latest. It shares Halo 3 Online sign-ins with Halo 3 Reloaded on the same PC.
 - Releases page: https://github.com/madebyjordan/halo-3-reloaded/releases/latest
 - Setup guide: https://github.com/madebyjordan/halo-3-reloaded#get-playing
-- Website: https://halo3online.net
+- Website: https://haloreloaded.net (the old address, halo3online.net, still leads there)
 
 ---
 
@@ -37,7 +38,7 @@ Never help anyone get game files they don't own. The bot must not point to ISO d
 
 ### Mac, Xbox and other platforms
 
-- **Mac:** there is no Mac version. No release has a Mac download.
+- **Mac:** only the beta has Mac downloads. Players need macOS 14.4 or later. Pick `Halo3-macos-arm64.dmg` for Apple silicon (M1 or newer) or `Halo3-macos-x86_64.dmg` for an Intel Mac, from the newest Pre-release on GitHub, or use Halo Reloaded. The stable release has no Mac download.
 - **Xbox 360:** you cannot play with people on Xbox 360. Halo 3 Online is for PC players only.
 - **Other PC ports of Halo 3** can join Halo 3 Online by changing one setting. See section 4.
 
@@ -130,10 +131,11 @@ flatpak run io.github.summers_aaron.Halo3
 - **Anyone can try the beta.** No access code is needed any more.
 - **Windows:** open the **Version box** (the small dropdown next to **Check for update**) and choose **Beta**. The launcher downloads and installs the newest beta build straight away. It then stays up to date by itself.
 - **Linux (AppImage):** click **Beta** in the **Release | Beta** switch at the top right of the launcher window. It downloads the beta, then the launcher opens again on it. The AppImage file and its folder must be writable, as for normal updates.
-- To go back, choose **Release** the same way. Switching back is safe; your profile, rank and saved files carry over.
+- **In Halo Reloaded:** choose **Beta** for Halo 3 and check for updates.
+- To go back, choose **Release** the same way. Your profile, rank and saved files carry over. **Don't resume a mid-mission save from the beta in v0.20.4:** the older version restarts the mission and saves over it. Finish the mission first.
 - The beta builds are also on the GitHub Releases page, marked **Pre-release**. A copy installed from one of them follows the beta by itself.
 - **Older launchers (v0.20.3 and before)** have no Beta choice (on Windows they show **Have an access code?**, which is no longer used). Update to v0.20.4 or later, or download the newest Pre-release from GitHub.
-- **What the current beta (v0.21.0) changes:**
+- **What the 1.0 beta changes** (section 8 lists each version):
   - It has Title Update 2: Bungie's last gameplay fixes, ranks per playlist and the Mythic playlists set up Bungie's way.
   - **While on the beta you only play online with other beta players.** People on the normal release can't join your games, and you can't join theirs.
   - Films saved before this update still open in Theater, but might not play back exactly right.
@@ -524,14 +526,14 @@ Defaults are listed first. The `halo3.ini` key is given in brackets.
 
 ### Cross-play with other ports
 
-- **Other PC ports of Halo 3** can join Halo 3 Online by setting `live_server = https://34-68-131-83.sslip.io` under `[network]` in their `halo3.ini`. Full steps: https://halo3online.net/connect
+- **Other PC ports of Halo 3** can join Halo 3 Online by setting `live_server = https://34-68-131-83.sslip.io` under `[network]` in their `halo3.ini`. Full steps: https://haloreloaded.net/connect
 - **A lobby with a player from another port has no bots.** It needs enough real players to start.
 - **Games only meet when they can play a match together.** When a new version changes how games talk to each other in a match, those players are kept apart until both sides match again.
 - **ODST players** (any ODST port) share accounts, friends and the relay with Halo 3, but have their own lobbies. ODST games don't change your Halo 3 rank or service record.
 
 ### Service records and the website
 
-- **On halo3online.net,** the Service records page shows any player's record:
+- **On haloreloaded.net,** the Service records page shows any player's record:
   - EXP and highest skill
   - games played per playlist
   - achievements
@@ -562,7 +564,7 @@ Defaults are listed first. The `halo3.ini` key is given in brackets.
 
 First steps that fix a lot:
 
-1. **Update to the newest version (v0.20.2).** Open the launcher and click **Update available**, or download from the releases page. Many problems below were fixed in a specific version.
+1. **Update to the newest version (v0.20.4, or the newest beta if they use the beta).** Open the launcher and click **Update available**, or download from the releases page. Many problems below were fixed in a specific version.
 2. **Update the graphics drivers.** The game needs Vulkan 1.3.
 3. **Start the game with `Halo3.exe`** (or its shortcut), never `bin\halo3.exe`.
 4. **Check that you aren't mixing two copies** (the zip and the installer). They have separate profiles and settings.
@@ -775,7 +777,7 @@ First steps that fix a lot:
 - Fixed in v0.16.0. Update.
 
 **Bots don't show up in my Custom Games lobby when I have no internet**
-- Known issue in v0.20.2. Bots should work offline, but without an internet connection the lobby waits forever and never adds them. A fix is being worked on.
+- Fixed in v0.20.3. Before that, a lobby with no internet connection waited forever and never added bots. Update the game.
 - Workaround:
   1. Start the game with the internet connected.
   2. Make sure **Settings, Network, Custom Game Bots** is set to a number.
@@ -826,7 +828,7 @@ First steps that fix a lot:
 - Play matchmaking games and it will rise if you win.
 - Quitting a ranked match counts as a loss.
 
-**My stats, achievements or games aren't on halo3online.net**
+**My stats, achievements or games aren't on haloreloaded.net**
 - Achievements only show from v0.14.0 or later, earned while signed in. Update and sign in, and new ones will appear.
 - Stats come from matchmaking with an account. Guests keep nothing.
 - A game counts when the host's game sends the end-of-game report.
@@ -986,14 +988,14 @@ The bot can read attached `.log`, `.txt` and `.ini` files and screenshots.
 
 ## 7. Things that don't exist (don't suggest them)
 
-- No Mac version, and no Xbox 360 cross-play.
+- No Mac download in the stable release (the beta has one), and no Xbox 360 cross-play.
 - No password, email or password reset for Halo 3 Online accounts. The `live_account*.json` file is the account.
 - Players can't rename their own account.
 - No film or clip sharing in File Share.
 - No bot difficulty setting.
 - No beta under Recomp Launcher or in the Flatpak.
 - The download includes no game files. Players need their own Halo 3 disc image.
-- Don't tell players to change the `renderer` setting. The game uses Vulkan.
+- Vulkan is the normal renderer. Since v1.0.0-beta.9, Windows players can try Direct3D 12 or 11 under **Display > Renderer** in the launcher if Vulkan has trouble on their PC. It is experimental and the first start takes several minutes. The stable release only has Vulkan.
 
 ---
 
@@ -1001,11 +1003,10 @@ The bot can read attached `.log`, `.txt` and `.ini` files and screenshots.
 
 Use this to tell players which version fixes their problem.
 
-- **Beta (next release), being tested now** (players get it by choosing Beta in the launcher's Version box)
-  - Weapon lowering on D-pad down / Down arrow, a Quit item on the main menu, Game Controls' Controller and Keyboard & Mouse views.
-  - Anti-Aliasing and Aspect Ratio settings (Display).
-  - From Summer's port: no white flash when the window opens, no bloom flashes in level loads, sharper main menu logos, cutscene cuts clean at high refresh rates, rumble on its own thread (Bluetooth and 4-player stutter), smoother online co-op at high FPS, a graphics memory leak fixed, and a Linux bug after 25 days of uptime (false "controller disconnected", blank names) fixed.
-
+- **v0.20.4 (2026-12-10, current stable)**
+  - Anyone can choose the beta: **Beta** in the Version box on Windows, or the **Release | Beta** switch in the Linux AppImage. No access code.
+- **v0.20.3 (2026-12-09)**
+  - Fixed: bots not joining Custom Games with no internet connection.
 - **v0.20.2 (2026-12-09)**
   - Fixed: updating could reset your profile and settings. The updater added `portable.txt`. See section 5 for how to get the old profile back.
 - **v0.20.1 (2026-12-09)**
@@ -1072,8 +1073,40 @@ Use this to tell players which version fixes their problem.
   - First release with Halo 3 Online.
   - Automatic Port Forwarding.
 
-**Beta (Windows, invite only):**
+**1.0 beta (Windows, Linux and Mac, open to anyone):**
 
+- **v1.0.0-beta.14 (2026-12-21, current beta)**
+  - Fixed: Lockstep co-op dropping everyone to the lobby when Windows and Linux players play together. Only the Linux player needs the update.
+  - Fixed: Marketplace map packs with no HUD or missing scenery.
+  - Fixed: slow menus and a drifting camera while a Theater film is paused.
+  - Fixed: not signed in automatically when the online name differs from the profile name.
+  - Campaign Bots find their way much better. Guarding bots no longer run back and forth.
+  - Beta builds share logs by default. Turn it off in **Settings > Privacy**.
+  - Known issue: a solo mission can stay on the loading screen if Halo 3 Online goes away after you signed in. Press Esc to get out, then restart the game. v0.20.4 has it too.
+  - Known issue: a mid-mission save copied from another computer doesn't resume. Finished missions do carry over.
+- **v1.0.0-beta.13 (2026-12-21)**
+  - **Campaign Bots** (off by default), new decisions for multiplayer bots, and Blam Network files under **Start > Media**.
+- **v1.0.0-beta.12 (2026-12-19)**
+  - New options in **Settings > Graphics**, all off by default. They lower the frame rate.
+  - Fixed: weapons and models stretching into spikes after a map change.
+- **v1.0.0-beta.11 (2026-12-17)**
+  - Fixed: some shots passing through moving players.
+  - Import of Forge maps, game types and screenshots from Xbox 360 saves.
+- **v1.0.0-beta.10 (2026-12-17)**
+  - Fixed: a case of broken animation data. On Windows, **Settings > Network > HTTPS Provider (Beta) > OpenSSL** can help if signing in fails.
+- **v1.0.0-beta.9 (2026-12-17)**
+  - Direct3D 12 and 11 on Windows (experimental). Levels are read straight from the disc folder, which saves about 3 GB.
+  - Fixed: exit code 6 when closing the game.
+- **v1.0.0-beta.8 (2026-12-16)**
+  - **Predicted** campaign co-op (experimental, off by default). Better sign-in and achievement retries.
+- **v1.0.0-beta.1 to beta.7 (2026-12-15 and 16)**
+  - Mac downloads, **Bot Count** in Custom Games, messages and voice parties in the Guide, and **Guide Shortcut** (Back + Start) for Steam Deck.
+
+**0.21 beta (older, replaced by the 1.0 beta):**
+
+- **v0.21.0-beta.14 to beta.31 (2026-12-10 to 14)**
+  - Weapon lowering on D-pad down / Down arrow, a Quit item on the main menu, Game Controls' Controller and Keyboard & Mouse views, Anti-Aliasing and Aspect Ratio settings. All of these are in the 1.0 beta.
+  - Fixed: a white flash when the window opens, controller rumble stutter, a graphics memory leak, and a Linux bug after 25 days of uptime (false "controller disconnected", blank names).
 - **v0.21.0-beta.3 to beta.5 (2026-12-09)**
   - Title Update 2. Beta players only play with beta players. Old films might not play back exactly right.
   - beta.4 added **Import saves**, automatic carry-over of profile, sign-in and settings into a new copy, and gamertag matching that ignores capital letters.
