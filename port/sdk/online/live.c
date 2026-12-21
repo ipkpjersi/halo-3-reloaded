@@ -2430,7 +2430,7 @@ static int register_player_for(u64 xuid, const char *gamertag, const char *token
         handle_server_notice(resp);
         if (guide_ingame_wanted() && port_config_sharing_notice())
             guide_toast_post(GUIDE_TOAST_NOTICE, "Beta Logging On",
-                "Beta builds share game and match data to fix bugs.", "", "Settings > Privacy to turn off");
+                "Shares match data to help fix bugs.", "", "Settings > Privacy to turn off");
     }
     if (startup)
         lan_host_pages_free(startup, MOTD_RESPONSE_CAP);
