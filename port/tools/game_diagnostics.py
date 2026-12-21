@@ -610,7 +610,7 @@ def machines(report, matches):
             key, key_map = (token(a, b) if a or b else None), c
         elif name == "WORLD":
             key = None
-        elif name == "COOP" and a in (4, 5, 6) and key:
+        elif name == "COOP" and a in (4, 5, 6) and key and key_map != -1:  # -1 is the main menu
             row = matches[key].setdefault(report["session"], {
                 "platform": report["platform"], "cpu": report["cpu"], "version": report["version"],
                 "build": report["build"], "map": key_map, "first_out_of_sync_peers": []})
