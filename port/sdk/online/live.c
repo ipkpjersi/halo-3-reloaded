@@ -2426,8 +2426,12 @@ static int register_player_for(u64 xuid, const char *gamertag, const char *token
     const int registered = status >= 200 && status < 300;
     if (startup)
         motd_finish(startup, xuid, registered);
-    if (registered && token != 0 && token[0] != 0)
+    if (registered && token != 0 && token[0] != 0) {
         handle_server_notice(resp);
+        if (guide_ingame_wanted() && port_config_sharing_notice())
+            guide_toast_post(GUIDE_TOAST_NOTICE, "Beta Logging On",
+                "Shares match data to help fix bugs.", "", "Settings > Privacy to turn off");
+    }
     if (startup)
         lan_host_pages_free(startup, MOTD_RESPONSE_CAP);
     return registered ? 0 : -1;

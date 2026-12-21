@@ -390,8 +390,8 @@ Defaults are listed first. The `halo3.ini` key is given in brackets.
 
 **Privacy**
 
-- **Bot Training Telemetry** defaults to **Match Summary** from beta.9. To opt out, select **Settings > Privacy > Bot Training Telemetry > Off** before playing. Existing saved choices are respected.
-  - After eligible signed-in matches, summaries include match details, combat statistics, map positions and routes. Hosts also report bot navigation outcomes, including failed crossings, landing times and recovery attempts. The server links reports using a stable player hash and adds skill information. These reports help improve bot behaviour. **Full Recording** also shares match playback and requires a separate selection. High-resolution local diagnostic files stay on your PC.
+- **Beta builds share logs by default.** **Game Diagnostics** is set to **Share** and **Bot Training Telemetry** to **Full Recording**, and a message tells you the first time you sign in. To opt out, open **Settings > Privacy** and set either one to **Off**. Your choice is kept when you update. If you had already turned Bot Training Telemetry off since beta.9, both stay off. Stable builds keep Game Diagnostics off and send match summaries only, unless you choose otherwise.
+  - After eligible signed-in matches, summaries include match details, combat statistics, map positions and routes. Hosts also report bot navigation outcomes, including failed crossings, landing times and recovery attempts. The server links reports using a stable player hash and adds skill information. These reports help improve bot behaviour. **Full Recording** also shares match playback. **Game Diagnostics** shares numeric crash, hardware, timing, network and gameplay events, with no names, chat or voice.
 
 **Keyboard & Mouse**
 

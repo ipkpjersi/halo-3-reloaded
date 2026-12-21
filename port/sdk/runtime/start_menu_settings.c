@@ -181,10 +181,10 @@ static const port_setting_descriptor k_kbm_rows[] = {
 };
 static const port_setting_descriptor k_privacy_rows[] = {
     { PORT_SETTING_BOT_TELEMETRY, "Bot Training Telemetry",
-      "Match Summary (default) shares gameplay and bot stats linked by player hash for bot research. Off sends nothing. Full Recording adds playback, route graphs, bot decisions, shot, input, timing, audio underrun and connection diagnostics.",
+      "Match Summary shares gameplay and bot stats linked by player hash for bot research. Off sends nothing. Full Recording (beta default) adds playback, route graphs, bot decisions, shot, input, timing, audio underrun and connection diagnostics.",
       { "off", "summary", "full" }, { "Off", "Match Summary", "Full Recording" } },
     { PORT_SETTING_DIAGNOSTICS, "Game Diagnostics",
-      "Numeric crashes, hardware, timing, network and gameplay events. Local stays on this PC. Share sends reports online and can match a shared Full Recording. Restart to enable.",
+      "Numeric crashes, hardware, timing, network and gameplay events. Local stays on this PC. Share (beta default) sends reports online and can match a shared Full Recording. Restart to enable.",
       { "off", "local", "share" }, { "Off", "Local", "Share" } },
 };
 

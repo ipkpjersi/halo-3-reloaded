@@ -14,6 +14,7 @@
 
 struct s_bot_post {
     real_point3d point;
+    s_bot_place place;  // where that is on the AI's map
     short flags;  // the firing position's own flags (the AI's: open, partial, closed, mobile, wall lean, perch...)
     short zone;
 };
@@ -59,6 +60,9 @@ static void bot_posts_refresh(void)
                 continue;
             s_bot_post &post = g_posts[g_post_count++];
             ai_point_get_position(&position.point, &post.point);
+            post.place.point = position.point;
+            post.place.sector = position.sector;
+            post.place.world = post.point;
             post.flags = position.flags;
             post.zone = (short)z;
         }

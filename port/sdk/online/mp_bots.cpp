@@ -1210,6 +1210,7 @@ static float g_action_last_vitality[16]; // shield + health of each player at th
 
 #define BOT_VEH_ROUTE 32
 #include "mp_bots_task.inl"
+#include "mp_bots_post.inl"
 
 // Per-player (0..15) runtime AI brain state.
 // A button prompt the bot has seen (mp_bots_reflex.inl): what it is, when it was last in reach, when the bot can
@@ -1417,6 +1418,7 @@ struct s_bot_brain {
     long pickup_since_tick;
     real_point3d pickup_ignore_spot;  // one the bot could not get to: left alone
     long pickup_ignore_until_tick;
+    s_post_return post_return;
     bool flush_decided;               // has made up its mind about a grenade after the enemy who just got away
 
     // Tactics
@@ -11235,23 +11237,33 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
         push_cand(_intent_objective, sscore, brain.task_spot, _bot_mode_hold, true, false, false, false,
             carried != 0 || interaction, _bot_task_stand);
     }
-    if (!post && task.kind == _bot_task_escort && task.has_dest && !in_vehicle && !running_to_cover &&
-        task_dist > (task.directed ? 2.0f : 3.0f) && (!best_enemy_unit || best_enemy_dist > 6.0f)) {
+    // Use separate departure and arrival distances. Combat can still interrupt.
+    const bool escort_post = !post && task.kind == _bot_task_escort && task.has_dest;
+    const bool guard_post = task.kind == _bot_task_guard && (task.key == k_order_task_key || team_post(duty));
+    const float boundary = escort_post ? (task.directed ? 2.f : 3.f) : task.radius + 1.f;
+    const bool assigned_post = reasoning == 2 && (escort_post || guard_post) && !in_vehicle;
+    const bool return_now = post_return_update(brain.post_return, assigned_post ? task.kind : 0,
+        task.key, task.object_index, boundary, task_dist);
+    const bool outside_post = assigned_post ? return_now : task_dist > boundary;
+    if (escort_post && !in_vehicle && !running_to_cover &&
+        outside_post && (!best_enemy_unit || best_enemy_dist > 6.0f)) {
         // Close up even if a patrol hold is still active. A close fight or
         // forced retreat takes precedence over maintaining the formation.
         float urgency = task.directed && task_dist > 7.0f ? 1.8f : 0.0f;
         push_cand(_intent_objective, (task.weight >= 2 ? 7.0f : 5.4f) + urgency, task.pos, _bot_mode_roam,
             false, false, false, best_enemy_unit != 0, false, task.kind);
     }
-    if (task.kind == _bot_task_guard && (task.key == k_order_task_key || team_post(duty)) && !in_vehicle && !running_to_cover &&
-        task_dist > task.radius + 1.0f && (!best_enemy_unit || best_enemy_dist > 6.0f)) {
+    if (guard_post && !in_vehicle && !running_to_cover &&
+        outside_post && (!best_enemy_unit || best_enemy_dist > 6.0f)) {
         // Told to hold a place, and drawn away from it (a chase, a gun to pick up): back to it.
         float return_score = task_dist > 8.0f ? 7.6f : 6.4f;
         if (duty == _dir_help || duty == _dir_cutoff || duty == _dir_cover || duty == _dir_search) return_score += 0.8f;
         push_cand(_intent_objective, return_score, task.pos, _bot_mode_roam,
             false, false, false, best_enemy_unit != 0, false, task.kind);
     }
-    if (want_pickup) {
+    // Only gate movement bids. A pickup already within reach remains usable.
+    if (want_pickup && (!assigned_post || primary_empty ||
+        post_allows_detour(return_now, boundary, vec_dist(task.pos, pickup_pos)))) {
         if (primary_empty) {
             push_cand(_intent_pickup, 8.4f, pickup_pos, _bot_mode_roam, false, false, false, false, true, 1);
         } else if (pickup_detour) {

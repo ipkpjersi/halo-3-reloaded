@@ -162,6 +162,13 @@ if __name__ == "__main__":
         files, total, remote = run(args)
         status = (f"verified {files} files, {total} bytes, removed {remote['removed']}, "
                   f"remaining {remote['remaining']} files, {remote['bytes']} bytes, oldest {remote['oldest_sec']} s")
+        try:
+            from telemetry_retire import retire
+            sets, gone, freed = retire(args.archive)
+            if sets:
+                status += f"; retired {sets} reviewed sets, {gone} files, {freed} bytes"
+        except Exception as exc:  # the collection itself is safe. Say it and go on
+            status += f"; clean-up stopped {type(exc).__name__}: {exc}"
     except Exception as exc:
         status = f"failed {type(exc).__name__}: {exc}"
         raise

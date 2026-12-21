@@ -56,6 +56,7 @@
 #if !defined(_XBOX) || defined(__clang__)
 #include "cseries/cseries.h"
 #include "networking/network_time_access.h"
+#include "main/port_diagnostics.h"
 extern "C" void port_write_error(const char *text);
 #endif
 class c_network_session;
@@ -314,6 +315,7 @@ void c_network_message_handler::handle_parameters_request(
                             "port: simulation: first out of sync report peer=%ld channel=%ld determinism=%d network_ms=%lu\n",
                             peer_index, observer_channel, (int)after->out_of_sync, network_time_get());
                         port_write_error(text);
+                        PD_EVENT(PD_COOP, 5, peer_index, observer_channel, after->out_of_sync);
                     }
 #endif
                 }

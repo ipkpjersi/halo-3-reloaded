@@ -1,5 +1,8 @@
 #if !defined(_XBOX) || defined(__clang__)
 #include "main/port_diagnostics.h"
+#include "cache/cache_files.h"
+#include "memory/crc.h"
+#include "networking/logic/storage/network_http_request_hash.h"
 #endif
 // blamlibxbox/game.obj: from the records 0x807a0 0x8b4f8 0x8bfe0 0x905c8 0x98818 0xa3918 0xa39f0 0xa7860 0xa7940 0xaaca8 0xc1510 0xd5b10 0x1194d8 0x119b98 0x1b7088 0x1b7098 0x1b7160 0x1b7258 0x1b7318 0x1b7440 0x1b7538 0x1b76a8 0x1b77c8 0x1b7828 0x1b7880 0x1b7e40 0x1b8100 0x1b84f8 0x1b8578 0x1b8600 0x1b8708 0x1b8750 0x1b8a00 0x1b8b08 0x1b8c30 0x1b8ca0 0x1b8cf8 0x1b8d38 0x1b9010 0x1b9100 0x1b9180 0x1b9248 0x1b9358 0x1b9548 0x1b98b8 0x1b99d8 0x1b9b38 0x1b9be8 0x1b9c70 0x1b9d88 0x1b9e28 0x1b9e40 0x1e1b58 0x1e2300 0x31d7f8
 // @address 0x8c3f24 ?g_active_structure_bsp_mask@@3KA
@@ -901,6 +904,21 @@ void game_initialize_for_new_map(const game_options *options)
         PD_EVENT(PD_MISSION, options->map_id, options->campaign_insertion_point,
                  options->campaign_difficulty, options->initial_zone_set_index);
     PD_EVENT(PD_MAP, options->map_id, options->game_mode, options->simulation_type, options->game_tick_rate);
+    if (port_diag_enabled()) {
+        // Fingerprints of the map this machine loaded, its header and its data: co-op machines whose data differ
+        // go out of sync.
+        unsigned long digest_size = 0;
+        const void *digest = 0;
+        const long header_size = (long)sizeof(s_network_http_request_hash);
+        if (cache_file_try_and_get_map_digest(&digest_size, &digest) && (long)digest_size > header_size)
+            PD_EVENT(PD_COOP, 4, fast_checksum_buffer(-1, digest, header_size),
+                     fast_checksum_buffer(-1, (const char *)digest + header_size, (long)digest_size - header_size),
+                     options->map_id);
+        long machine_count = 0;
+        for (long machine_index = 0; machine_index < 16; machine_index++)
+            machine_count += (options->machine_valid_mask >> machine_index) & 1;
+        PD_EVENT(PD_COOP, 6, machine_count, 0, options->map_id);
+    }
 #endif
     game_globals_storage *globals = game_globals;
     memset(globals->cluster_pvs, 0, sizeof(globals->cluster_pvs));
