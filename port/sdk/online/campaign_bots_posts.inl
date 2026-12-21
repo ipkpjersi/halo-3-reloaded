@@ -111,6 +111,7 @@ struct s_bot_post_wish {
     float leash;              // how far from the anchor it may go for one
     bool has_squad;           // somebody to keep within reach of (the human leader)
     real_point3d squad;       // where they are
+    long squad_unit;
     float squad_far;          // further from them than this costs (it may still go, for a good enough post)
     float squad_limit;        // never further from them than this
     int flank;                // -1/1 to take opposite sides of the squad firing line
@@ -135,6 +136,12 @@ static long bot_post_choose(long user_index, s_bot_brain &brain, long my_unit, c
     s_bot_post_candidate list[k_candidates];
     int list_count = 0;
     const float reach = wish.leash + 6.0f;
+    // As the AI does: only posts it can walk to, by how far that walk is (near by is no use behind a wall); and with
+    // nobody to fight, ones the leader could walk to as easily.
+    static path_state from_me, from_leader;
+    const bool by_foot = bot_search_near(&from_me, my_unit, my_pos, reach, now);
+    const bool leader_by_foot = wish.has_squad && wish.mode == _bot_mode_hold &&
+        bot_search_near(&from_leader, wish.squad_unit, wish.squad, wish.squad_limit * 1.75f, now);
     for (long i = 0; i < g_post_count; i++) {
         const real_point3d &p = g_posts[i].point;
         float from_anchor = dist3(p, wish.anchor);
@@ -148,7 +155,8 @@ static long bot_post_choose(long user_index, s_bot_brain &brain, long my_unit, c
         // Within reach of the squad, but not in the leader's space (the AI's leader distance).
         if (wish.has_squad) {
             float from_squad = dist3(p, wish.squad);
-            if (from_squad > wish.squad_limit)
+            if (from_squad > wish.squad_limit ||
+                (leader_by_foot && bot_search_distance(&from_leader, g_posts[i].place) > wish.squad_limit * 1.75f))
                 continue;
             if (wish.flank && wish.has_focus) {
                 const float x = wish.focus.x - wish.squad.x, y = wish.focus.y - wish.squad.y;
@@ -165,6 +173,13 @@ static long bot_post_choose(long user_index, s_bot_brain &brain, long my_unit, c
         }
         // A walk to get there.
         float walk = dist3(p, my_pos);
+        if (by_foot) {
+            const float on_foot = bot_search_distance(&from_me, g_posts[i].place);
+            if (on_foot > reach * 1.25f)
+                continue;
+            if (on_foot > walk)
+                walk = on_foot;
+        }
         score += walk * (wish.mode == _bot_mode_recover ? 0.6f : 0.25f);
         if (wish.has_focus) {
             float d = dist3(p, wish.focus);
@@ -177,7 +192,7 @@ static long bot_post_choose(long user_index, s_bot_brain &brain, long my_unit, c
         }
         // The one it has: changing costs something.
         if (brain.post_valid && brain.post_index == i)
-            score -= 3.0f;
+            score -= 6.0f;
         // Room around it (a firing position only takes one).
         if (list_count == k_candidates) {
             int worst = 0;
