@@ -643,6 +643,9 @@ struct s_bot_brain {
     path_error_info path_error; // the links on its way, and which of them it was held up on
     real_point3d last_place;    // where it last stood on the AI's map
     bool last_place_valid;
+    long shot_tick;         // when it last had an enemy in sight and in reach
+    long post_arrive_tick;  // when it got to its post
+    bool post_sees;         // the enemy is in sight from there
     bool regrouping;        // on its way back to the leader, until it is there
     long airborne_until_tick, tuck_until_tick;
     float strafe_dir;
@@ -733,6 +736,9 @@ static void bot_brain_reset(s_bot_brain &brain, long user_index, long unit_index
     brain.route_more = brain.route_leg_new = brain.route_trail = false;
     brain.leader_walk = -1.0f;
     brain.leader_walk_tick = -1000;
+    brain.shot_tick = -1000;
+    brain.post_arrive_tick = now;
+    brain.post_sees = false;
     for (int i = 0; i < k_bot_goal_count; i++)
         brain.goal_skip_until[i] = now;
     brain.progress_pos = unit->object.position;
@@ -776,19 +782,6 @@ static bool bot_player_is_bot(const player_datum *player)
     return globals && player->machine_index == globals->local_machine_index && port_campaign_bot_user(player->user_index);
 }
 
-// The squad's leader: the first human player with a body.
-static long bot_leader_unit(void)
-{
-    c_player_in_game_iterator iterator;
-    iterator.begin();
-    while (iterator.next()) {
-        player_datum *player = iterator.get_datum();
-        if (player->unit_index != NONE && !bot_player_is_bot(player) && bot_unit_alive(bot_unit(player->unit_index)))
-            return player->unit_index;
-    }
-    return NONE;
-}
-
 // Whether someone on our side stands in the line of fire, nearer than the target.
 static bool bot_friend_in_line(long my_unit, const real_point3d &eye, const real_point3d &aim, float target_dist)
 {
@@ -826,8 +819,15 @@ static bool campaign_useful_equipment(int kind)
 }
 #include "campaign_bots_route.inl"
 #include "campaign_bots_world.inl"
+#include "campaign_bots_squad.inl"
 #include "campaign_bots_posts.inl"
 #include "campaign_bots_combat.inl"
+
+// The squad's leader: the person the bots stay with.
+static long bot_leader_unit(void)
+{
+    return bot_unit_alive(bot_unit(g_squad.leader)) ? g_squad.leader : (long)NONE;
+}
 
 // The nearest live enemy, seen or not: where a bot with nobody to stay with goes to find the fight.
 static bool bot_nearest_enemy(long my_unit_index, const unit_datum *me, real_point3d *position)
@@ -1127,6 +1127,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
     if (!brain.active || brain.unit_index != my_unit_index)
         bot_brain_reset(brain, user_index, my_unit_index, my_unit);
     bot_world_update(now);
+    bot_squad_update(now);
     if (g_trail_tick != now) {
         g_trail_tick = now;
         const long walker = bot_leader_unit();
@@ -1234,7 +1235,12 @@ static void bot_think(long user_index, long player_index, player_action *action)
     long leader = bot_leader_unit();
     unit_datum *leader_unit = (leader != my_unit_index) ? bot_unit(leader) : 0;
     const s_bot_sighting *near_sighting = bot_sighting_freshest(my_pos, 30.0f);
-    const bool fight_on = enemy != 0 || (near_sighting && now - near_sighting->tick < 150);
+    if (enemy && enemy_dist < use.reach)
+        brain.shot_tick = now;
+    // A person in a fight is a fight for all of them (each a moment later than the last to catch on).
+    const bool person_fights = leader_unit && now - g_squad.fight_tick < 150 && now - g_squad.fight_since >= 8 + user_index * 6 &&
+        dist3(my_pos, leader_unit->object.position) < 60.0f;
+    const bool fight_on = enemy != 0 || person_fights || (near_sighting && now - near_sighting->tick < 150);
     s_campaign_orders &orders = brain.orders;
     real_point3d objective = my_pos;
     const bool marked = campaign_objective(my_pos, &objective);
@@ -1244,19 +1250,24 @@ static void bot_think(long user_index, long player_index, player_action *action)
         return;
     }
     const int flank = campaign_flank(user_index, brain, now);
-    // Too far from the leader: back to them, all the way, before anything else is worth starting. Each bot stops a
-    // little further out than the last, so they do not end up in one heap.
+    // Too far from the leader for what the squad is doing (campaign_leash): to them, before anything else is worth
+    // starting. Each bot stops a little further out than the last, so they do not end up in one heap.
     const float leader_dist = leader_unit ? dist3(my_pos, leader_unit->object.position) : 0.0f;
     // Near means near on foot: the other side of a rock wall is not with them.
     if (leader_unit)
         bot_leader_walk_update(brain, user_index, my_unit_index, my_pos,
             campaign_mount(leader_unit) != NONE ? campaign_mount(leader_unit) : leader, leader_unit->object.position, now);
     const float leader_walk = brain.leader_walk > leader_dist ? brain.leader_walk : leader_dist;
-    if (!leader_unit || now < brain.goal_skip_until[_bot_goal_regroup] ||
-        (leader_dist < (fight_on ? 20.0f : 3.5f + 0.8f * (float)user_index) && leader_walk < (fight_on ? 30.0f : 8.0f)))
-        brain.regrouping = false;
-    else if (leader_dist > (fight_on ? 35.0f : 10.0f) || leader_walk > (fight_on ? 50.0f : 16.0f))
-        brain.regrouping = true;
+    // Of use where it is: someone to shoot at, on its way to where there is, or getting its shield back.
+    const bool of_use = now - brain.shot_tick < 75 || brain.mode == _bot_mode_recover || (brain.post_valid && brain.post_sees &&
+        now - brain.post_choose_tick < 150 && dist3(my_pos, brain.post_pos) > 1.2f);
+    const s_campaign_leash leash_for = campaign_leash(fight_on, person_fights, of_use, g_squad.leader_moving, user_index);
+    const bool regroup = leader_unit && now >= brain.goal_skip_until[_bot_goal_regroup] &&
+        campaign_regroup(brain.regrouping, leash_for, leader_dist, leader_walk, fight_on && of_use);
+    if (regroup && !brain.regrouping)
+        bot_log("campaign-bot: u%ld %s, %.1f from the leader (%.0f on foot)", user_index, !fight_on ? "catches up" :
+                (person_fights ? "rallies to their fight" : "falls back in with them"), leader_dist, brain.leader_walk);
+    brain.regrouping = regroup;
     const float recover_at = clampf(0.22f + 0.10f * character.patient - 0.08f * character.bold, 0.08f, 0.45f);
     const bool point_blank = enemy && enemy_dist < 3.0f;
     const bool desperate = arms.held_full <= 0.01f && (arms.other_index == NONE || arms.other_full <= 0.01f);
@@ -1338,11 +1349,15 @@ static void bot_think(long user_index, long player_index, player_action *action)
     // ---- 5. Its post
     // A post is looked for from where it is, around the fight; the squad is a pull, not a leash.
     const real_point3d anchor = my_pos;
-    const float squad_far = 25.0f + character.reach * 8.0f;
+    const float squad_limit = campaign_post_limit(brain.mode != _bot_mode_hold, person_fights);
+    const float squad_far = squad_limit * 0.75f + character.reach * 3.0f;
     bool has_focus = false;
     real_point3d focus = my_pos;
     if (enemy) {
         focus = enemy->object.position;
+        has_focus = true;
+    } else if (person_fights) {
+        focus = g_squad.fight_pos;
         has_focus = true;
     } else if (near_sighting) {
         focus = near_sighting->pos;
@@ -1354,6 +1369,20 @@ static void bot_think(long user_index, long player_index, player_action *action)
             has_focus = true;
         }
     }
+    // Up level with the leader, toward a fight it cannot see from here: not past them, nor nearer than its weapon wants.
+    float push_stop = use.ideal * 0.8f;
+    if (leader_unit && has_focus && dist3(leader_unit->object.position, focus) - 2.0f > push_stop)
+        push_stop = dist3(leader_unit->object.position, focus) - 2.0f;
+    const bool can_push = leader_unit && has_focus && !enemy && fight_on && brain.mode == _bot_mode_fight &&
+        now - brain.shot_tick > 60 && now >= brain.goal_skip_until[_bot_goal_close] && dist3(my_pos, focus) > push_stop + 1.0f;
+    // A post with nobody to shoot at from it is no post to fight from.
+    if (!brain.post_valid || dist3(my_pos, brain.post_pos) > 1.2f)
+        brain.post_arrive_tick = now;
+    else if (brain.mode == _bot_mode_fight && now - brain.post_arrive_tick > 75 && now - brain.shot_tick > 75) {
+        bot_log("campaign-bot: u%ld leaves post %ld: nobody in sight from it", user_index, brain.post_index);
+        bot_post_discard(brain, brain.post_pos, now, 300);
+        brain.post_valid = false;
+    }
     bool want_post = !in_vehicle && !boarding && !assist && !brain.regrouping && (brain.mode == _bot_mode_hold || brain.mode == _bot_mode_fight ||
         brain.mode == _bot_mode_recover);
     if (!want_post) {
@@ -1364,7 +1393,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
         // Re-picked when the fight moves (not when the squad does), or when the squad has left it far behind.
         bool focus_moved = brain.post_valid && has_focus && dist3(focus, brain.post_anchor) > 8.0f;
         bool left_behind = brain.post_valid && leader_unit &&
-            dist3(brain.post_pos, leader_unit->object.position) > squad_far + 12.0f;
+            dist3(brain.post_pos, leader_unit->object.position) > squad_limit + 4.0f;
         bool review = !brain.post_valid || now >= brain.post_review_tick || focus_moved || left_behind ||
             brain.post_mode != brain.mode || brain.post_hurt_count >= 2;
         if (review && now - brain.post_choose_tick >= 15) {
@@ -1380,8 +1409,9 @@ static void bot_think(long user_index, long player_index, player_action *action)
             wish.squad_unit = leader_unit ? leader : NONE;
             wish.squad_far = squad_far;
             // Never one so far from the leader that regrouping would call it back from there.
-            wish.squad_limit = brain.mode == _bot_mode_hold ? 8.0f : 30.0f;
-            wish.crowd = 3.0f;
+            wish.squad_limit = squad_limit;
+            wish.blind_limit = campaign_leash(fight_on, person_fights, false, g_squad.leader_moving, user_index).start - 1.0f;
+            wish.crowd = brain.mode == _bot_mode_hold ? 2.0f : 4.0f;
             wish.has_focus = has_focus;
             wish.focus = focus;
             float ideal = use.ideal * (1.0f + character.reach * 0.3f - character.bold * 0.2f);
@@ -1391,8 +1421,11 @@ static void bot_think(long user_index, long player_index, player_action *action)
             s_bot_threat threats[3];
             int threat_count = has_focus ? bot_threats_gather(brain, focus, now, threats, 3) : 0;
             int cover = _bot_cover_open;
+            bool sees = false;
             long chosen = bot_post_choose(user_index, brain, my_unit_index, my_pos, wish, threats, threat_count, now,
-                &cover);
+                &cover, &sees);
+            if (chosen != NONE && !sees && can_push)
+                chosen = NONE; // up to the fight, rather
             brain.post_choose_tick = now;
             brain.post_hurt_count = 0;
             brain.post_mode = brain.mode;
@@ -1413,6 +1446,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
                 brain.post_index = chosen;
                 brain.post_pos = g_posts[chosen].point;
                 brain.post_cover = cover;
+                brain.post_sees = sees;
                 brain.post_anchor = has_focus ? focus : my_pos;
             } else {
                 brain.post_valid = false;
@@ -1469,6 +1503,12 @@ static void bot_think(long user_index, long player_index, player_action *action)
             goal_unit = target;
             stop_at = use.ideal;
         }
+    }
+
+    if (goal_kind == _bot_goal_none && can_push) {
+        goal = focus;
+        goal_kind = _bot_goal_close;
+        stop_at = push_stop;
     }
 
     float move_dir = brain.yaw, move_speed = 0.0f;
@@ -2079,7 +2119,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
         if (brain.mode == _bot_mode_recover)
             duck = true;
         else if (brain.mode == _bot_mode_fight)
-            duck = reloading || brain.throw_pending ? false : (!ready || reloading || shield < 0.35f || heat > 0.85f);
+            duck = reloading || brain.throw_pending ? false : ((!ready && now - brain.shot_tick < 45) || reloading || shield < 0.35f || heat > 0.85f);
         else
             duck = brain.post_cover == _bot_cover_peek && character.patient + character.flair > 0.3f;
         if (reloading && brain.mode == _bot_mode_fight)
@@ -2125,9 +2165,10 @@ static void bot_think(long user_index, long player_index, player_action *action)
     float forward = 0.0f, left = 0.0f;
     bot_stick(brain.yaw, move_dir, move_speed, &forward, &left);
     if (now % 30 == 0)
-        bot_log("campaign-bot: u%ld at %.1f,%.1f,%.1f %s, %s, %.1f to go, %.1f from the leader (%.0f on foot), move %.1f, step %ld of %ld",
+        bot_log("campaign-bot: u%ld at %.1f,%.1f,%.1f %s, %s, %.1f to go, %.1f from the leader (%.0f on foot), move %.1f, step %ld of %ld, squad %s%s",
             user_index, my_pos.x, my_pos.y, my_pos.z, k_bot_mode_names[brain.mode], k_bot_goal_names[goal_kind],
-            dist3(my_pos, goal), leader_dist, brain.leader_walk, move_speed, brain.route_step, brain.route_count);
+            dist3(my_pos, goal), leader_dist, brain.leader_walk, move_speed, brain.route_step, brain.route_count,
+            person_fights ? "fights" : (g_squad.leader_moving ? "moves" : "still"), now - brain.shot_tick < 75 ? ", has a shot" : "");
     action->unit_valid = 1;
     action->unit_flags = (unsigned char)(my_unit->unit.unit_input_flags & 0xFu);
     // The action's yaw is 0..2pi, as the controller's is: the lockstep packs it for that range, and a value outside
@@ -2189,6 +2230,7 @@ extern "C" void port_campaign_bot_action(long user_index, long player_index, pla
         g_item_tick = -1000;
         g_posts_scenario = 0;
         bot_trail_clear();
+        bot_squad_clear();
     }
     if (brain.active && brain.last_tick == now) {
         // Once a tick: the frames in between give the same sticks and buttons again. Only those: the rest of the

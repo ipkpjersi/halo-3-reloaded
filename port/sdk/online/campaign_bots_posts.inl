@@ -68,6 +68,9 @@ static int bot_post_cover(long my_unit, const real_point3d &spot, const s_bot_th
 // Whether a squadmate stands on or has taken a spot (or is on its way to one close to it).
 static bool bot_post_taken(long user_index, long my_unit, const real_point3d &spot, float radius)
 {
+    for (int i = 0; i < g_squad.ally_count; i++)
+        if (dist3(g_squad.allies[i], spot) < 1.2f)
+            return true; // a marine stands there
     for (long other = 0; other < 4; other++) {
         if (other == user_index || !g_brains[other].active || !g_brains[other].post_valid ||
             g_brains[other].unit_index == NONE)
@@ -114,6 +117,7 @@ struct s_bot_post_wish {
     long squad_unit;
     float squad_far;          // further from them than this costs (it may still go, for a good enough post)
     float squad_limit;        // never further from them than this
+    float blind_limit;        // nor, in a fight, than this without the enemy in sight from there
     int flank;                // -1/1 to take opposite sides of the squad firing line
     float crowd;              // how near them it should not stand (their own space)
     bool has_focus;           // a fight to be at a distance from
@@ -129,18 +133,18 @@ struct s_bot_post_candidate {
 
 // Picks a post (or none). Returns its index in g_posts and its cover class, NONE when nothing suits.
 static long bot_post_choose(long user_index, s_bot_brain &brain, long my_unit, const real_point3d &my_pos,
-    const s_bot_post_wish &wish, const s_bot_threat *threats, int threat_count, long now, int *cover_out)
+    const s_bot_post_wish &wish, const s_bot_threat *threats, int threat_count, long now, int *cover_out, bool *sees_out)
 {
     // 1. A cheap score for every post in reach: the distances alone.
     enum { k_candidates = 14 };
     s_bot_post_candidate list[k_candidates];
     int list_count = 0;
     const float reach = wish.leash + 6.0f;
-    // As the AI does: only posts it can walk to, by how far that walk is (near by is no use behind a wall); and with
-    // nobody to fight, ones the leader could walk to as easily.
+    // As the AI does: only posts it can walk to, by how far that walk is (near by is no use behind a wall), and ones
+    // the leader could walk to as easily.
     static path_state from_me, from_leader;
     const bool by_foot = bot_search_near(&from_me, my_unit, my_pos, reach, now);
-    const bool leader_by_foot = wish.has_squad && wish.mode == _bot_mode_hold &&
+    const bool leader_by_foot = wish.has_squad &&
         bot_search_near(&from_leader, wish.squad_unit, wish.squad, wish.squad_limit * 1.75f, now);
     for (long i = 0; i < g_post_count; i++) {
         const real_point3d &p = g_posts[i].point;
@@ -163,7 +167,7 @@ static long bot_post_choose(long user_index, s_bot_brain &brain, long my_unit, c
                 const float length = sqrtf(x*x + y*y);
                 if (length > 3.0f) {
                     const float side = (x*(p.y - wish.squad.y) - y*(p.x - wish.squad.x)) / length;
-                    score += fabsf(side - wish.flank * 5.0f) * 0.9f;
+                    score += fabsf(side - wish.flank * 7.0f) * 0.9f;
                 }
             }
             if (from_squad > wish.squad_far)
@@ -171,6 +175,9 @@ static long bot_post_choose(long user_index, s_bot_brain &brain, long my_unit, c
             else if (from_squad < wish.crowd)
                 score += (wish.crowd - from_squad) * 2.0f;
         }
+        // With nobody to fight, with the marines too.
+        if (wish.mode == _bot_mode_hold && g_squad.ally_count)
+            score += clampf(dist3(p, g_squad.ally_middle) - 2.0f, 0.0f, 10.0f) * 0.35f;
         // A walk to get there.
         float walk = dist3(p, my_pos);
         if (by_foot) {
@@ -213,6 +220,7 @@ static long bot_post_choose(long user_index, s_bot_brain &brain, long my_unit, c
     long best = NONE;
     float best_score = 1e30f;
     int best_cover = _bot_cover_open;
+    bool best_sees = false;
     int tested = 0;
     for (int pass = 0; pass < list_count && tested < 8; pass++) {
         int pick = -1;
@@ -225,7 +233,7 @@ static long bot_post_choose(long user_index, s_bot_brain &brain, long my_unit, c
         float score = list[pick].score;
         list[pick].index = NONE;
         const real_point3d &p = g_posts[index].point;
-        if (bot_post_taken(user_index, my_unit, p, 2.5f) || bot_post_discarded(brain, p, now))
+        if (bot_post_taken(user_index, my_unit, p, wish.mode == _bot_mode_fight ? 4.0f : 2.0f) || bot_post_discarded(brain, p, now))
             continue;
         bool in_danger = false;
         for (int h = 0; h < g_hazard_count; h++)
@@ -249,8 +257,10 @@ static long bot_post_choose(long user_index, s_bot_brain &brain, long my_unit, c
                     score -= 10.0f + brain.character.patient * 2.0f;
                 else if (sees_main)
                     score -= 4.0f + brain.character.bold * 2.0f;
+                else if (wish.has_squad && dist3(p, wish.squad) > wish.blind_limit)
+                    continue; // no use to anyone there
                 else
-                    score += 6.0f; // no shot from there
+                    score += 12.0f; // no shot from there
                 score += others * 2.5f;
                 break;
             default:
@@ -267,8 +277,10 @@ static long bot_post_choose(long user_index, s_bot_brain &brain, long my_unit, c
             best_score = score;
             best = index;
             best_cover = cover;
+            best_sees = sees_main;
         }
     }
     *cover_out = best_cover;
+    *sees_out = best_sees;
     return best;
 }
