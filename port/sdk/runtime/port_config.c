@@ -79,8 +79,8 @@ static const char *const k_shadow_qualities[] = { "original", "soft", 0 };
 static const char *const k_ambient_occlusions[] = { "off", "medium", "high", 0 };
 static const char *const k_reflections[] = { "original", "512", "1024", 0 };
 static const char *const k_bot_backfill_modes[] = { "normal", "delay", "off", 0 };
-static const char *const k_diagnostic_modes[] = { "off", "local", "share", 0 };
-static const char *const k_bot_telemetry_modes[] = { "off", "summary", "full", 0 };
+static const char *const k_diagnostic_modes[] = { "auto", "off", "local", "share", 0 };
+static const char *const k_bot_telemetry_modes[] = { "auto", "off", "summary", "full", 0 };
 static const char *const k_kbm_presets[] = { "modern", "classic", 0 }; // port_kbm_preset's order
 static const char *const k_controller_aimings[] = { "original", "modern", 0 };
 static const char *const k_crosshair_positions[] = { "lowered", "centered", 0 };
@@ -193,10 +193,15 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
       "campaign squadmates when hosting (0 to 3, up to 2 on System Link or Halo 3 Online)" },
     { k_section_network, "custom_bots", "HALO3_CUSTOM_BOTS", k_kind_number, 1, 0, 15, 0, "0",
       "number of built-in bots to add to your Custom Games lobby when hosting (0 to 15)" },
-    { k_section_network, "diagnostics", "HALO3_DIAGNOSTICS", k_kind_choice, 1, 0, 0, k_diagnostic_modes, "off",
-      "diagnostics: off (default), local, or share numeric stability, performance and gameplay data (restart to enable)" },
-    { k_section_network, "bot_telemetry", "HALO3_BOT_TELEMETRY", k_kind_choice, 1, 0, 0, k_bot_telemetry_modes, "summary",
-      "bot research: summary (default, match stats linked by player hash), off, or full (playback, route graphs, bot decisions, shot, input, timing, audio underrun and connection diagnostics)" },
+    { k_section_network, "diagnostics", "HALO3_DIAGNOSTICS", k_kind_choice, 1, 0, 0, k_diagnostic_modes, "auto",
+      "diagnostics: auto (default: share on beta builds, off on stable builds), off, local, or share numeric stability,\n"
+      "performance and gameplay data (restart to enable)" },
+    { k_section_network, "bot_telemetry", "HALO3_BOT_TELEMETRY", k_kind_choice, 1, 0, 0, k_bot_telemetry_modes, "auto",
+      "bot research: auto (default: full on beta builds, summary on stable builds), off, summary (match stats linked by\n"
+      "player hash), or full (playback, route graphs, bot decisions, shot, input, timing, audio underrun and connection\n"
+      "diagnostics)" },
+    { k_section_network, "sharing_chosen", "", k_kind_flag, 1, 0, 0, 0, "0",
+      "1 once you have been told about, or have changed, the two sharing settings above" },
     { k_section_network, "upnp", "HALO3_UPNP", k_kind_flag, 1, 0, 0, 0, "1",
       "ask the router (UPnP IGD or NAT-PMP) to forward the online UDP port so peers connect directly: 1 on, 0 off" },
     { k_section_network, "lobby_friends", "HALO3_LOBBY_FRIENDS", k_kind_flag, 1, 0, 0, 0, "0",
@@ -287,7 +292,7 @@ static int exported(int setting)
            (setting < PORT_SETTING_VOLUME_MASTER || setting > PORT_SETTING_VOLUME_VOICE_CHAT) &&
            setting != PORT_SETTING_COOP_4P && setting != PORT_SETTING_BOT_BACKFILL &&
            setting != PORT_SETTING_CAMPAIGN_BOTS && setting != PORT_SETTING_CUSTOM_BOTS && setting != PORT_SETTING_BOT_TELEMETRY &&
-           setting != PORT_SETTING_DIAGNOSTICS &&
+           setting != PORT_SETTING_DIAGNOSTICS && setting != PORT_SETTING_SHARING_CHOSEN &&
            setting != PORT_SETTING_UPNP && setting != PORT_SETTING_LOBBY_FRIENDS &&
            setting != PORT_SETTING_CAMPAIGN_LEADER &&
            setting != PORT_SETTING_CAMPAIGN_PREDICTED &&
@@ -1204,6 +1209,29 @@ static void first_display_defaults(void)
     }
 }
 
+static int file_has(const char *text, config_size size, const char *words)
+{
+    const config_size length = length_of(words);
+    for (config_size at = 0; at + length <= size; at++)
+        if (__builtin_memcmp(text + at, words, length) == 0)
+            return 1;
+    return 0;
+}
+
+// halo3.ini lists every setting, so a file from before "auto" holds the old defaults as if they had been chosen.
+// Give those back to auto. Bot telemetry turned off when its default was on is a real refusal, and covers diagnostics.
+static void old_sharing_defaults(const char *text, config_size size)
+{
+    char *telemetry = g_config.value[PORT_SETTING_BOT_TELEMETRY];
+    char *diagnostics = g_config.value[PORT_SETTING_DIAGNOSTICS];
+    if (file_has(text, size, "sharing_chosen")) // written since "auto": every value in it is meant
+        return;
+    if (same(telemetry, "summary") || (same(telemetry, "off") && file_has(text, size, "off (default), summary")))
+        copy_string(telemetry, PORT_CONFIG_VALUE, "auto");
+    if (same(diagnostics, "off") || same(diagnostics, "auto"))
+        copy_string(diagnostics, PORT_CONFIG_VALUE, same(telemetry, "off") ? "off" : "auto");
+}
+
 static const char *load_or_create(void)
 {
     unsigned int size = 0;
@@ -1232,6 +1260,7 @@ static const char *load_or_create(void)
     if (error == CONFIG_ERROR_SUCCESS) {
         g_config.crlf = 0;
         parse(g_file, size);
+        old_sharing_defaults(g_file, size);
     }
     bindings_from_preset();
     if (error == CONFIG_ERROR_SUCCESS) return "read";
@@ -1260,6 +1289,8 @@ static void read_release_version(void)
 }
 
 PORT_MS_ABI const char *port_config_release_version(void) { return g_release_version; }
+
+static int beta_build(void) { return file_has(g_release_version, length_of(g_release_version), "-beta."); }
 
 void port_config_init(void)
 {
@@ -1420,6 +1451,16 @@ const char *port_config_default(int setting)
     return setting == PORT_SETTING_LAN && !g_config.active ? "0" : k_settings[setting].fallback;
 }
 
+static void resolve_auto(int setting, char out[PORT_CONFIG_VALUE])
+{
+    if (!same(out, "auto"))
+        return;
+    if (setting == PORT_SETTING_DIAGNOSTICS)
+        copy_string(out, PORT_CONFIG_VALUE, beta_build() ? "share" : "off");
+    else if (setting == PORT_SETTING_BOT_TELEMETRY)
+        copy_string(out, PORT_CONFIG_VALUE, beta_build() ? "full" : "summary");
+}
+
 // The setting's value now, in `out` (under the lock, or before port_config_init: from its variable alone).
 static void current(int setting, char out[PORT_CONFIG_VALUE])
 {
@@ -1427,9 +1468,11 @@ static void current(int setting, char out[PORT_CONFIG_VALUE])
         const char *v = variable_of(setting);
         if (v == 0 || !normalize_string(setting, v, out))
             copy_string(out, PORT_CONFIG_VALUE, k_settings[setting].fallback);
+        resolve_auto(setting, out);
         return;
     }
     copy_string(out, PORT_CONFIG_VALUE, g_config.locked[setting] ? g_config.launch[setting] : g_config.value[setting]);
+    resolve_auto(setting, out);
 }
 
 unsigned long port_config_value(int setting, char *out, unsigned long capacity)
@@ -1466,6 +1509,8 @@ int port_config_set(int setting, const char *value)
     int changed = 0;
     if (!g_config.locked[setting] && !same(g_config.value[setting], normal)) {
         copy_string(g_config.value[setting], PORT_CONFIG_VALUE, normal);
+        if ((setting == PORT_SETTING_BOT_TELEMETRY || setting == PORT_SETTING_DIAGNOSTICS) && !same(normal, "auto"))
+            copy_string(g_config.value[PORT_SETTING_SHARING_CHOSEN], PORT_CONFIG_VALUE, "1");
         if (setting == PORT_SETTING_BOT_TELEMETRY)
             __atomic_fetch_add(&g_config.telemetry_epoch, 1u, __ATOMIC_RELEASE);
         changed = 1;
@@ -1873,6 +1918,22 @@ PORT_MS_ABI int port_config_diagnostics(void)
     current(PORT_SETTING_DIAGNOSTICS, value);
     config_unlock();
     return same(value, "share") ? 2 : same(value, "local") ? 1 : 0;
+}
+
+int port_config_sharing_notice(void)
+{
+    if (!g_config.active || !beta_build())
+        return 0;
+    config_lock();
+    const int tell = !same(g_config.value[PORT_SETTING_SHARING_CHOSEN], "1") &&
+        ((!g_config.locked[PORT_SETTING_DIAGNOSTICS] && same(g_config.value[PORT_SETTING_DIAGNOSTICS], "auto")) ||
+         (!g_config.locked[PORT_SETTING_BOT_TELEMETRY] && same(g_config.value[PORT_SETTING_BOT_TELEMETRY], "auto")));
+    if (tell)
+        copy_string(g_config.value[PORT_SETTING_SHARING_CHOSEN], PORT_CONFIG_VALUE, "1");
+    config_unlock();
+    if (tell)
+        port_config_save();
+    return tell;
 }
 
 PORT_MS_ABI unsigned port_config_bot_telemetry_epoch(void)
