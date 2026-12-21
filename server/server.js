@@ -851,7 +851,7 @@ function routeLinkJoin(req, body) {
             throw new HttpError(409, 'used', 'That code has already been used.');
         Object.assign(link, { platform, tokenHash, number: String(crypto.randomInt(1000000)).padStart(6, '0') });
     }
-    return [200, { number: link.number, name: link.account.gamertag }];
+    return [200, { number: link.number, name: link.account.gamertag, xuid: link.account.xuid }];
 }
 
 function routeLinkAnswer(req, body) {
@@ -927,7 +927,7 @@ function leaveSessions(xuid) {
 
 const TRANSFERS = 2; // uploads and downloads at a time, per account
 const TRANSFER_IDLE_MS = +(process.env.TRANSFER_IDLE_MS || 60000); // one that stands still this long is closed
-const DAILY_DOWNLOADS = 100 * 1024 * 1024; // per account; settings are tiny and have as much again
+const DAILY_DOWNLOADS = 30 * 1024 * 1024; // per account; settings are tiny and have as much again
 const transfers = new Map(); // xuid -> how many now
 let downloads = { day: '', bytes: new Map() }; // today's: xuid -> bytes sent
 

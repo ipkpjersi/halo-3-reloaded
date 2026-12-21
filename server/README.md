@@ -90,7 +90,7 @@ Signed-in calls carry `Authorization: Bearer <sign-in>`. Bodies and replies are 
 | Call | Sends | Gets |
 |---|---|---|
 | `POST /account/v1/link/start` | signed in, `{platform?}` | `{code, seconds}` |
-| `POST /account/v1/link/join` | `{code, platform, tokenHash}` | `{number, name}`, 404 wrong or expired, 409 already used, 429 |
+| `POST /account/v1/link/join` | `{code, platform, tokenHash}` | `{number, name, xuid}`, 404 wrong or expired, 409 already used, 429 |
 | `POST /account/v1/link/answer` | signed in, `{number, approve}` | `{}`, 404 no such request |
 | `GET /account/v1/devices` | signed in | `{xuid, name, machines: [{id, platform, you, canRemove}], request?: {number, platform}}` |
 | `POST /account/v1/devices/remove` | signed in, `{id}` | `{}`, 403 not allowed |
@@ -121,8 +121,8 @@ The launcher carries a player's settings and campaign checkpoints between their 
   other is refused, so nothing is overwritten unseen.
 - All accounts together may use 1.5 GB (`SAVES_MAX_BYTES`). Past that, or when the disk is down to the reserve the
   report queue leaves (`BOT_DATA_DISK_RESERVE_MB`), checkpoints are refused. Settings still go through.
-- An account runs two transfers at a time and downloads up to 100 MB a day. Beyond either it gets 429 `slow_down`.
-  Settings have another 100 MB of their own after that. A transfer that stands still for 60 seconds is closed.
+- An account runs two transfers at a time and downloads up to 30 MB a day. Beyond either it gets 429 `slow_down`.
+  Settings have another 30 MB of their own after that. A transfer that stands still for 60 seconds is closed.
 
 ## Friends and game invites
 

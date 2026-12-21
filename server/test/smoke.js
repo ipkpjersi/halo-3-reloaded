@@ -278,7 +278,7 @@ async function linking(a, b) {
     [status, reply] = await linkJoin(code.toLowerCase(), mac);
     assert.strictEqual(status, 200);
     assert.match(reply.number, /^\d{6}$/);
-    assert.deepStrictEqual(reply, { number: reply.number, name: a.name });
+    assert.deepStrictEqual(reply, { number: reply.number, name: a.name, xuid: a.xuid });
     assert.deepStrictEqual(await linkJoin(code, mac), [200, reply], 'a repeated join');
     [status, reply] = await linkJoin(code, other);
     assert.deepStrictEqual([status, reply.error], [409, 'used']);
@@ -746,7 +746,7 @@ async function downloadLimits(a) {
     for (let i = 0; i < 40 && (answer = await download(a, 'checkpoints'))[0] === 200; i++)
         got += answer[1];
     assert.strictEqual(answer[0], 429);
-    assert.ok(got > 95 * 1024 * 1024 && got <= 100 * 1024 * 1024, got + ' bytes in a day');
+    assert.ok(got > 25 * 1024 * 1024 && got <= 30 * 1024 * 1024, got + ' bytes in a day');
     const counted = await month() - before;
     assert.ok(Math.abs(counted - got / 1048576) < 2, `${got} bytes sent, counted as ${counted} MB`);
     assert.deepStrictEqual(await download(a, 'settings'), [200, 500], 'settings still go through');
@@ -756,7 +756,7 @@ async function downloadLimits(a) {
     while (copies < 2000 && (answer = await download(a, 'settings'))[0] === 200)
         copies++;
     assert.strictEqual(answer[0], 429, 'but not for ever');
-    assert.ok(copies > 1500, copies + ' copies');
+    assert.ok(copies > 400, copies + ' copies');
 }
 
 // Two transfers at a time for an account, none that stands still, and the disk's reserve is left alone.
