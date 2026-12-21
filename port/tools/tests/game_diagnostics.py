@@ -659,6 +659,10 @@ def run(root):
     gone = defaultdict(dict)
     gd.machines(lost, gone)
     assert not gone
+    menu = machine("client", "1.0.0-beta.14", 9)
+    menu["timeline"][0]["raw"][2] = menu["timeline"][3]["raw"][3] = menu["timeline"][4]["raw"][3] = -1
+    gd.machines(menu, gone)
+    assert not gone  # the main menu is not a match
     previous = launch("crash", 2, "fault")
     crashed = gd.decode(previous.read_bytes())
     assert crashed["state"] == "fault" and crashed["stack_rvas"] == [1000]
