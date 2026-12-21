@@ -782,8 +782,13 @@ static __forceinline long notifications_kill_elapsed()
 
 // @rdata 0x82022e1c 4
 static const float k_kill_notification_rounding = 0.5f;
+#if !defined(_XBOX) || defined(__clang__)
+// Death from the Grave uses the May 14, 2007 multiplayer beta delay (build 10015).
+static const float k_kill_notification_airborne_time = 0.05f;
+#else
 // @rdata 0x820221b8 4
 static const float k_kill_notification_airborne_time = 0.95f;
+#endif
 #if !defined(_MSC_VER) || defined(__clang__)
 // Invalid dead-point sentinel owned by game_engine_notifications.obj; the PC link needs this
 // definition, while the Xbox build takes the bytes from the image splice (address tag above).
