@@ -103,6 +103,23 @@ Signed-in calls carry `Authorization: Bearer <sign-in>`. Bodies and replies are 
   lobby or a match. The refused machine gets 409 `other_machine` for registration, session and relay ticket calls.
   Session `stats` calls always go through, so a finished match counts.
 
+### Saves
+
+The launcher carries a player's settings and campaign checkpoints between their machines through the server.
+
+| Call | Sends | Gets |
+|---|---|---|
+| `GET /sync/v1` | signed in | `{items: {<item>: {version, age, size, deleted}}}` |
+| `GET /sync/v1/<item>` | signed in | the file, with header `X-Version` |
+| `PUT /sync/v1/<item>` | signed in, headers `X-Base-Version` (0 = none), `X-Changed-Seconds` and `Content-Length`, the file; empty = deleted | `{version}`, 409 `{version}` the server has a newer one, 413 too large, 507 server full |
+
+- Items are `settings` (up to 64 KB) and `checkpoints` (the rest of an account's 5 MB). The server never looks inside.
+- Files are kept in `DATA_DIR/saves/<xuid>/`, one for each item. The name holds the version and when it changed.
+- An upload names the version it started from. When two machines send at once, the first to finish is kept and the
+  other is refused, so nothing is overwritten unseen.
+- All accounts together may use 1.5 GB (`SAVES_MAX_BYTES`). Past that, checkpoints are refused. Settings still go
+  through.
+
 ## Friends and game invites
 
 Players add each other from the Guide's Friends page (by gamertag) or from a player's menu in a lobby; the other

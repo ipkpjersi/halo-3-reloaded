@@ -35,6 +35,7 @@ const fs = require('fs');
 const http = require('http');
 const net = require('net');
 const path = require('path');
+const { pipeline } = require('stream/promises');
 const zlib = require('zlib');
 const { promisify } = require('util');
 
@@ -493,6 +494,39 @@ function newXuid() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Saves: what the launcher carries from one machine of an account to the next. Each item is one file the server never
+// looks inside, DATA_DIR/saves/<xuid>/<item>.<version>.<when it changed, ms>.zip. Its name says all there is to know,
+// so one rename puts a new version in place. An empty file: the player's copy was deleted.
+const SAVES_DIR = path.join(DATA_DIR, 'saves');
+const SAVE_ITEMS = { settings: 64 * 1024, checkpoints: (5 * 1024 - 64) * 1024 }; // the most each may hold: 5 MB together
+const SAVES_MAX_BYTES = +(process.env.SAVES_MAX_BYTES || 1536 * 1024 * 1024); // everybody's
+const saves = new Map(); // xuid -> { item: { version, changed, size } }
+let savesBytes = 0; // stored, and room for the uploads arriving now
+const saveFile = (xuid, item, { version, changed }) => path.join(SAVES_DIR, xuid, `${item}.${version}.${changed}.zip`);
+const saveOf = (xuid, item) => (saves.get(xuid) || {})[item] || null;
+fs.mkdirSync(SAVES_DIR, { recursive: true, mode: 0o700 });
+for (const xuid of fs.readdirSync(SAVES_DIR)) {
+    const kept = {};
+    for (const name of fs.readdirSync(path.join(SAVES_DIR, xuid))) {
+        const file = path.join(SAVES_DIR, xuid, name);
+        if (/^[0-9a-f]{16}\.part$/.test(name))
+            fs.rmSync(file); // an upload cut short
+        const m = /^([a-z-]+)\.(\d+)\.(\d+)\.zip$/.exec(name);
+        if (!m)
+            continue;
+        const item = { version: +m[2], changed: +m[3], size: fs.statSync(file).size };
+        const other = kept[m[1]];
+        if (!other || other.version < item.version)
+            kept[m[1]] = item;
+        if (other) // a stop between putting a new version in place and deleting the one before
+            fs.rmSync(saveFile(xuid, m[1], other.version < item.version ? other : item));
+    }
+    saves.set(xuid, kept);
+    for (const item of Object.values(kept))
+        savesBytes += item.size;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // outgoing data this calendar month (kept across restarts), for MONTHLY_MB
 const USAGE_FILE = path.join(DATA_DIR, 'usage.json');
 const month = () => new Date().toISOString().slice(0, 7);
@@ -866,6 +900,121 @@ function leaveSessions(xuid) {
         if (s.hostXuid === xuid)
             deleteSession(sid, 'machine changed');
     }
+}
+
+// ---- saves (see SAVES_DIR)
+
+function routeSaves(req) {
+    const account = launcherAccount(req);
+    return [200, { items: Object.fromEntries(Object.entries(saves.get(account.xuid) || {}).map(([item, kept]) =>
+        [item, { version: kept.version, age: Math.max(0, Math.floor((now() - kept.changed) / 1000)), size: kept.size,
+            deleted: kept.size === 0 }])) }];
+}
+
+async function sendSave(req, res, item) {
+    const account = launcherAccount(req);
+    const kept = saveOf(account.xuid, item);
+    if (!kept)
+        throw new HttpError(404, 'not_found', 'Nothing is saved.');
+    // opened at once: a newer version may take its place while this one is being sent
+    const fd = fs.openSync(saveFile(account.xuid, item, kept), 'r');
+    res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': kept.size, 'X-Version': kept.version,
+        'Cache-Control': 'private, no-store' });
+    countOut(kept.size + 120);
+    await pipeline(fs.createReadStream('', { fd }), res).catch(() => {}); // the launcher went away
+}
+
+async function receiveSave(req, item) {
+    const account = launcherAccount(req);
+    const { xuid } = account;
+    const arrived = now();
+    const [base, ago] = ['x-base-version', 'x-changed-seconds'].map((name) => req.headers[name] || '');
+    if (!/^\d{1,15}$/.test(base) || !/^\d{1,15}$/.test(ago))
+        throw new HttpError(400, 'invalid', 'X-Base-Version and X-Changed-Seconds are required.');
+    if (req.headers['content-length'] === undefined) // never take a request without a body for a deletion
+        throw new HttpError(411, 'length_required', 'Content-Length is required.');
+    const size = +req.headers['content-length'];
+    const checkVersion = () => {
+        const version = (saveOf(xuid, item) || { version: 0 }).version;
+        if (version !== +base) {
+            const refusal = new HttpError(409, 'newer', 'The server has a newer version.');
+            refusal.body.version = version;
+            throw refusal;
+        }
+    };
+    checkVersion();
+    if (size > SAVE_ITEMS[item])
+        throw new HttpError(413, 'payload_too_large', 'Too large to keep.');
+    // Settings are tiny, and go through even when the server is full. So does anything smaller than it replaces.
+    const had = (saveOf(xuid, item) || { size: 0 }).size;
+    if (item !== 'settings' && size > had && savesBytes + size - had > SAVES_MAX_BYTES)
+        throw new HttpError(507, 'full', 'The server has no room for more saves.');
+
+    // Straight to disk as it arrives. Two uploads may arrive together: the first one finished counts.
+    const tmp = path.join(SAVES_DIR, xuid, crypto.randomBytes(8).toString('hex') + '.part');
+    let old, kept;
+    savesBytes += size;
+    try {
+        await fs.promises.mkdir(path.dirname(tmp), { recursive: true, mode: 0o700 });
+        const handle = await fs.promises.open(tmp, 'wx', 0o600);
+        try {
+            await handle.writeFile(req);
+            await handle.sync();
+        } finally {
+            await handle.close();
+        }
+        // from here to the new version in place, nothing else runs
+        if (byToken.get(req.signIn) !== account)
+            throw new HttpError(401, 'unauthorized', 'This machine was removed.');
+        checkVersion();
+        old = saveOf(xuid, item);
+        // Numbers follow the clock (ms): should an account's saves be deleted (deploy/account-machines.js), the next
+        // ones never repeat a number a machine still remembers.
+        const next = { version: Math.max(now(), old ? old.version + 1 : 0),
+            changed: Math.max(0, arrived - ago * 1000), size };
+        fs.renameSync(tmp, saveFile(xuid, item, next));
+        kept = next;
+        saves.set(xuid, { ...saves.get(xuid), [item]: kept });
+        savesBytes -= old ? old.size : 0;
+    } catch (e) {
+        throw ['ECONNRESET', 'ERR_STREAM_PREMATURE_CLOSE'].includes(e.code)
+            ? new HttpError(400, 'invalid', 'The upload was cut short.') : e;
+    } finally {
+        if (!kept) {
+            savesBytes -= size;
+            await fs.promises.rm(tmp, { force: true });
+        }
+    }
+    if (process.platform !== 'win32') {
+        const parent = await fs.promises.open(path.dirname(tmp), 'r');
+        try {
+            await parent.sync();
+        } finally {
+            await parent.close();
+        }
+    }
+    if (old)
+        await fs.promises.rm(saveFile(xuid, item, old), { force: true });
+    return [200, { version: kept.version }];
+}
+
+// GET and PUT /sync/v1/<item>, apart from the other calls: these bodies never wait in memory.
+async function serveSave(req, res, path0) {
+    const item = path0.slice('/sync/v1/'.length);
+    let status, body;
+    try {
+        if (!Object.hasOwn(SAVE_ITEMS, item) || (req.method !== 'GET' && req.method !== 'PUT'))
+            throw new HttpError(404, 'not_found', 'No such route.');
+        if (req.method === 'GET')
+            return await sendSave(req, res, item);
+        [status, body] = await receiveSave(req, item);
+    } catch (e) {
+        [status, body] = apiFailure(req, e);
+        // Take in what is still coming, so the launcher gets to read why it was refused
+        if (!req.complete && !req.destroyed && !(+req.headers['content-length'] > 2 * SAVE_ITEMS.checkpoints))
+            await new Promise((done) => req.on('end', done).on('close', done).resume());
+    }
+    apiReply(req, res, path0, status, body);
 }
 
 const NOTICE_FILE = path.join(DATA_DIR, 'notice.json');
@@ -3521,11 +3670,43 @@ async function handleApi(req, res, raw) {
         return routeDevices(req);
     if (m === 'POST' && p === '/account/v1/devices/remove')
         return routeDeviceRemove(req, body);
+    if (m === 'GET' && p === '/sync/v1')
+        return routeSaves(req);
     throw new HttpError(404, 'not_found', 'No such route.');
+}
+
+// what a call that failed answers: [status, body]
+function apiFailure(req, e) {
+    if (e instanceof HttpError)
+        return [e.status, e.body];
+    log('error', req.method, req.url, e.stack);
+    return [500, { error: 'server_error', detail: 'Server error.' }];
+}
+
+function apiReply(req, res, path0, status, body) {
+    const text = JSON.stringify(body);
+    const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) };
+    if (/^\/(?:xlive\/v1\/social|account|sync)\//.test(path0) || path0 === '/xlive/v1/invites/poll')
+        headers['Cache-Control'] = 'private, no-store';
+    if (path0 === '/status' || path0.startsWith('/web/')) {
+        // public, read-only numbers the website (halo3online.net) reads from the visitor's browser
+        headers['Access-Control-Allow-Origin'] = '*';
+        headers['Cache-Control'] = 'public, max-age=30';
+    }
+    res.writeHead(status, headers);
+    res.end(text);
+    countOut(text.length + 120);
+    if (VERBOSE)
+        log('api', req.clientIp, req.method, req.url, status);
 }
 
 const apiHandler = (req, res) => {
     const path0 = String(req.url || '').split('?')[0];
+    req.clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+    if (path0.startsWith('/sync/v1/')) {
+        serveSave(req, res, path0).catch((e) => log('error', req.method, path0, e.stack));
+        return;
+    }
     req.managerAction = MANAGER_ROUTE.exec(path0)?.[1];
     if (req.managerAction) {
         res.setHeader('Cache-Control', 'no-store');
@@ -3581,7 +3762,6 @@ const apiHandler = (req, res) => {
         }
     });
     req.on('end', async () => {
-        req.clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
         let status, body;
         try {
             if (req.managerAction) {
@@ -3601,29 +3781,9 @@ const apiHandler = (req, res) => {
             else
                 [status, body] = await handleApi(req, res, Buffer.concat(chunks).toString('utf8'));
         } catch (e) {
-            if (e instanceof HttpError) {
-                status = e.status;
-                body = e.body;
-            } else {
-                log('error', req.method, req.url, e.stack);
-                status = 500;
-                body = { error: 'server_error', detail: 'Server error.' };
-            }
+            [status, body] = apiFailure(req, e);
         }
-        const text = JSON.stringify(body);
-        const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) };
-        if (/^\/(?:xlive\/v1\/social|account|sync)\//.test(path0) || path0 === '/xlive/v1/invites/poll')
-            headers['Cache-Control'] = 'private, no-store';
-        if (path0 === '/status' || path0.startsWith('/web/')) {
-            // public, read-only numbers the website (halo3online.net) reads from the visitor's browser
-            headers['Access-Control-Allow-Origin'] = '*';
-            headers['Cache-Control'] = 'public, max-age=30';
-        }
-        res.writeHead(status, headers);
-        res.end(text);
-        countOut(text.length + 120);
-        if (VERBOSE)
-            log('api', req.clientIp, req.method, req.url, status);
+        apiReply(req, res, path0, status, body);
     });
 };
 const api = TLS_CERT

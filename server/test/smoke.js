@@ -493,6 +493,215 @@ async function linking(a, b) {
     }
 }
 
+// Saves: versions, two machines at once, restarts and both limits.
+async function saving(a, b) {
+    const pc = a.token, mac = machine('mac');
+    const folder = path.join(dir, 'data', 'saves', a.xuid);
+    const total = 6 * 1024 * 1024; // everybody's, for this test
+    const env = { PLAYER_TIMEOUT_MS: '1500', SAVES_MAX_BYTES: String(total) };
+    await restart(env);
+    await link(pc, mac);
+    const list = async (token = pc) => (await call('GET', '/sync/v1', undefined, token))[1].items;
+    const put = (token, item, base, bytes, ago = 0) => callRaw('PUT', '/sync/v1/' + item, bytes, token,
+        { 'X-Base-Version': String(base), 'X-Changed-Seconds': String(ago) });
+    const get = (token, item) => new Promise((resolve, reject) => {
+        http.get({ host: '127.0.0.1', port: API, path: '/sync/v1/' + item, headers: { Authorization: 'Bearer ' + token } }, (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => resolve({ status: res.statusCode, version: +res.headers['x-version'],
+                type: res.headers['content-type'], body: Buffer.concat(chunks) }));
+        }).on('error', reject);
+    });
+    const parts = () => fs.readdirSync(folder).filter((f) => f.endsWith('.part'));
+    const settled = async () => { // what a refused or broken upload left is cleared up a moment after its reply
+        for (let i = 0; i < 40 && parts().length; i++)
+            await new Promise((r) => setTimeout(r, 25));
+        assert.deepStrictEqual(parts(), []);
+    };
+
+    // nothing yet, and what is refused
+    assert.deepStrictEqual(await call('GET', '/sync/v1', undefined, pc), [200, { items: {} }]);
+    assert.strictEqual((await get(pc, 'settings')).status, 404);
+    for (const token of [undefined, 'bogus']) {
+        assert.strictEqual((await call('GET', '/sync/v1', undefined, token))[0], 401);
+        assert.strictEqual((await get(token, 'settings')).status, 401);
+        assert.strictEqual((await put(token, 'settings', 0, Buffer.from('x')))[0], 401);
+    }
+    for (const item of ['maps', 'constructor', '..%2Fsettings', 'settings/x'])
+        assert.strictEqual((await put(pc, item, 0, Buffer.from('x')))[0], 404, item);
+    for (const [base, ago] of [['', 0], ['-1', 0], ['x', 0], [0, ''], [0, '-5'], [0, '1.5']])
+        assert.strictEqual((await put(pc, 'settings', base, Buffer.from('x'), ago))[0], 400);
+    assert.strictEqual((await callRaw('PUT', '/sync/v1/settings', Buffer.from('x'), pc))[0], 400);
+    assert.strictEqual(await new Promise((resolve, reject) => { // no length: not a deletion
+        const req = http.request({ host: '127.0.0.1', port: API, method: 'PUT', path: '/sync/v1/settings', headers: {
+            Authorization: 'Bearer ' + pc, 'X-Base-Version': '0', 'X-Changed-Seconds': '0', 'Transfer-Encoding': 'chunked' } },
+        (res) => { res.resume(); resolve(res.statusCode); });
+        req.on('error', reject);
+        req.end();
+    }), 411);
+    assert.strictEqual((await put(pc, 'settings', 5, Buffer.from('x')))[0], 409);
+    assert.deepStrictEqual(await list(), {});
+
+    // one machine sends, the other picks it up and sends its own back
+    const one = crypto.randomBytes(900), two = crypto.randomBytes(950);
+    let [status, reply] = await put(pc, 'settings', 0, one, 3600);
+    assert.strictEqual(status, 200);
+    const v1 = reply.version;
+    assert.ok(Number.isSafeInteger(v1) && v1 > 0);
+    let items = await list(mac.token);
+    assert.ok(items.settings.age >= 3600 && items.settings.age < 3605, 'when it changed, not when it was sent');
+    assert.deepStrictEqual(items, { settings: { version: v1, age: items.settings.age, size: 900, deleted: false } });
+    let got = await get(mac.token, 'settings');
+    assert.deepStrictEqual([got.status, got.version, got.type], [200, v1, 'application/zip']);
+    assert.ok(got.body.equals(one));
+    [status, reply] = await put(mac.token, 'settings', v1, two);
+    assert.strictEqual(status, 200);
+    const v2 = reply.version;
+    assert.ok(v2 > v1);
+    assert.strictEqual(fs.readdirSync(folder).length, 1, 'the version before is gone');
+    // the first machine has not seen that yet: refused, and nothing changes
+    for (const base of [v1, 0, v2 + 1]) {
+        [status, reply] = await put(pc, 'settings', base, one);
+        assert.deepStrictEqual([status, reply.error, reply.version], [409, 'newer', v2]);
+    }
+    assert.ok((await get(pc, 'settings')).body.equals(two));
+    // another account sees none of it
+    assert.deepStrictEqual(await list(b.token), {});
+    assert.strictEqual((await get(b.token, 'settings')).status, 404);
+
+    // both send at once, started from the same version: one is kept whole and the other is told
+    let base = 0;
+    for (let round = 0; round < 6; round++) {
+        const sent = [crypto.randomBytes(300000 + round), crypto.randomBytes(300100 + round)];
+        const answers = await Promise.all([put(pc, 'checkpoints', base, sent[0]), put(mac.token, 'checkpoints', base, sent[1])]);
+        assert.deepStrictEqual(answers.map((x) => x[0]).sort(), [200, 409]);
+        const won = answers.findIndex((x) => x[0] === 200);
+        base = answers[won][1].version;
+        assert.strictEqual(answers[1 - won][1].version, base);
+        got = await get(pc, 'checkpoints');
+        assert.ok(got.version === base && got.body.equals(sent[won]));
+        // the one refused starts again from the version it was told, and is kept too
+        [status, reply] = await put(won ? pc : mac.token, 'checkpoints', base, sent[1 - won]);
+        assert.strictEqual(status, 200);
+        base = reply.version;
+    }
+    await settled();
+
+    // an upload cut short changes nothing
+    const checkpoints = (await get(pc, 'checkpoints')).body;
+    await new Promise((resolve) => {
+        const req = http.request({ host: '127.0.0.1', port: API, method: 'PUT', path: '/sync/v1/checkpoints', headers: {
+            Authorization: 'Bearer ' + pc, 'X-Base-Version': base, 'X-Changed-Seconds': 0, 'Content-Length': 2000000 } });
+        req.on('error', resolve).on('close', resolve);
+        req.write(crypto.randomBytes(500000));
+        setTimeout(() => req.destroy(), 150);
+    });
+    await settled();
+    assert.strictEqual((await list()).checkpoints.version, base);
+
+    // a machine removed in the middle of its upload: not kept
+    const slow = await new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port: API, method: 'PUT', path: '/sync/v1/checkpoints', headers: {
+            Authorization: 'Bearer ' + mac.token, 'X-Base-Version': base, 'X-Changed-Seconds': 0, 'Content-Length': 20 } },
+        (res) => { res.resume(); resolve(res.statusCode); });
+        req.on('error', reject);
+        req.write(Buffer.alloc(10));
+        setTimeout(() => removeDevice(pc, mac.id).then(() => req.end(Buffer.alloc(10))), 100);
+    });
+    assert.strictEqual(slow, 401);
+    assert.strictEqual((await get(mac.token, 'checkpoints')).status, 401);
+    assert.strictEqual((await list()).checkpoints.version, base);
+    await link(pc, mac);
+
+    // a restart keeps everything, and clears up what a power cut leaves: half an upload, and a version already replaced
+    items = await list();
+    await restart(env, undefined, () => {
+        fs.writeFileSync(path.join(folder, '0123456789abcdef.part'), 'half');
+        fs.writeFileSync(path.join(folder, `settings.${v1}.1.zip`), one);
+        fs.writeFileSync(path.join(folder, `checkpoints.${base - 1}.1.zip`), one);
+    });
+    const after = await list(mac.token);
+    for (const item of ['settings', 'checkpoints'])
+        assert.deepStrictEqual({ ...after[item], age: 0 }, { ...items[item], age: 0 });
+    assert.ok((await get(pc, 'settings')).body.equals(two) && (await get(pc, 'checkpoints')).body.equals(checkpoints));
+    assert.strictEqual(fs.readdirSync(folder).length, 2);
+
+    // deleted: an empty body, a version like any other
+    [status, reply] = await put(pc, 'checkpoints', base, Buffer.alloc(0));
+    assert.strictEqual(status, 200);
+    base = reply.version;
+    assert.deepStrictEqual((await list(mac.token)).checkpoints, { version: base, age: 0, size: 0, deleted: true });
+    got = await get(mac.token, 'checkpoints');
+    assert.deepStrictEqual([got.status, got.version, got.body.length], [200, base, 0]);
+
+    // 5 MB for an account: the most both items can hold together, and not a byte more
+    const most = { settings: 64 * 1024, checkpoints: (5 * 1024 - 64) * 1024 };
+    for (const [item, size] of Object.entries(most)) {
+        [status, reply] = await put(pc, item, (await list())[item].version, Buffer.alloc(size + 1));
+        assert.deepStrictEqual([status, reply.error], [413, 'payload_too_large']);
+    }
+    assert.strictEqual((await put(pc, 'checkpoints', base, Buffer.alloc(6 * 1024 * 1024)))[0], 413);
+    const biggest = crypto.randomBytes(most.checkpoints);
+    [status, reply] = await put(pc, 'checkpoints', base, biggest);
+    assert.strictEqual(status, 200);
+    base = reply.version;
+    assert.ok((await get(mac.token, 'checkpoints')).body.equals(biggest));
+
+    // everybody's limit: no new checkpoints, but settings still go through, and so does anything that takes less room
+    const room = total - most.checkpoints - 950;
+    assert.strictEqual((await put(b.token, 'checkpoints', 0, Buffer.alloc(room + 1)))[0], 507);
+    [status, reply] = await put(b.token, 'checkpoints', 0, Buffer.alloc(room));
+    assert.strictEqual(status, 200);
+    const theirs = reply.version;
+    [status, reply] = await put(b.token, 'checkpoints', theirs, Buffer.alloc(room + 1));
+    assert.deepStrictEqual([status, reply.error], [507, 'full']);
+    assert.strictEqual((await put(b.token, 'settings', 0, one))[0], 200);
+    [status, reply] = await put(pc, 'settings', v2, Buffer.alloc(most.settings, 1));
+    assert.strictEqual(status, 200);
+    [status, reply] = await put(pc, 'checkpoints', base, biggest.subarray(1));
+    assert.strictEqual(status, 200, 'smaller than the one it replaces');
+    base = reply.version;
+    await restart(env); // counted again from the disk
+    assert.strictEqual((await put(b.token, 'checkpoints', theirs, Buffer.alloc(room + 1)))[0], 507);
+    [status, reply] = await put(pc, 'checkpoints', base, Buffer.alloc(0));
+    assert.strictEqual(status, 200);
+    assert.strictEqual((await put(b.token, 'checkpoints', theirs, Buffer.alloc(room + 1)))[0], 200, 'there is room again');
+    // uploads arriving together cannot pass the limit between them
+    const rush = await Promise.all([put(pc, 'checkpoints', reply.version, Buffer.alloc(3 * 1024 * 1024)),
+        put(b.token, 'checkpoints', (await list(b.token)).checkpoints.version, Buffer.alloc(4 * 1024 * 1024))]);
+    assert.deepStrictEqual(rush.map((x) => x[0]).sort(), [200, 507]);
+
+    // the relay answers while a big upload arrives
+    const sock = dgram.createSocket('udp4');
+    await new Promise((r) => sock.bind(0, '127.0.0.1', r));
+    await call('POST', '/xlive/v1/players', { xuid: b.xuid, machineId: b.machineId, macAddress: b.macHex, newInstance: true }, b.token);
+    const ticket = Buffer.from((await call('POST', '/xlive/v1/relay/ticket', {}, b.token))[1].ticket, 'latin1');
+    const register = Buffer.concat([header(1, b.mac), Buffer.from(b.xuid, 'hex'), Buffer.alloc(8), Buffer.from([0, ticket.length]), ticket]);
+    let sending = true, slowest = 0;
+    const mine = (await list()).checkpoints.version, ours = (await list(b.token)).checkpoints.version;
+    await put(b.token, 'checkpoints', ours, Buffer.alloc(0));
+    const upload = put(pc, 'checkpoints', mine, biggest).finally(() => (sending = false));
+    while (sending) {
+        const asked = Date.now();
+        await relayRequest(sock, register, 2);
+        slowest = Math.max(slowest, Date.now() - asked);
+    }
+    assert.strictEqual((await upload)[0], 200);
+    assert.ok(slowest < 500, `the relay waited ${slowest} ms`);
+    sock.close();
+
+    // the owner's tool deletes an account's saves; the next ones do not repeat a number a machine may remember
+    const last = (await list()).settings.version;
+    await restart(env, undefined, () => assert.match(machinesTool(a.name, 'delete-saves'), /Saves deleted/));
+    assert.deepStrictEqual(await list(), {});
+    assert.ok((await list(b.token)).settings, "another account's saves stay");
+    [status, reply] = await put(mac.token, 'settings', last, one);
+    assert.deepStrictEqual([status, reply.version], [409, 0]);
+    [status, reply] = await put(mac.token, 'settings', 0, one);
+    assert.strictEqual(status, 200);
+    assert.ok(reply.version > last);
+}
+
 async function main() {
     await new Promise((r) => setTimeout(r, 600));
     const a = console_('Alpha One', 1), b = console_('Bravo Two', 2);
@@ -2138,6 +2347,7 @@ async function main() {
     }
 
     await linking(a, b);
+    await saving(a, b);
 
     console.log('smoke test passed');
 }
