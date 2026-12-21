@@ -17,6 +17,7 @@ static const wchar_t *install_error(int code, const InstallResult *result) {
         return L"Cannot write to the install folder. Check permissions and free space.";
     if (!strcmp(result->issue, "busy")) return L"Another update or repair is running. Close other launchers and retry.";
     if (!strcmp(result->issue, "rollback")) return L"Restore incomplete. Keep the update backups and run Repair game files.";
+    if (!strcmp(result->issue, "held")) return L"Windows would not open the download. Antivirus may be checking it. Try again later.";
     if (!strcmp(result->issue, "checksum")) return L"Download failed verification. Try again later.";
     if (!strcmp(result->issue, "package")) return L"The release is missing a Windows package or checksum.";
     if (!strcmp(result->issue, "download")) return L"Download failed. Check the connection and free disk space.";

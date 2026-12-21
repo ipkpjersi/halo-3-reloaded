@@ -1,4 +1,6 @@
 """Updates a test install from a release on loopback, and breaks it in every way that must leave the old copy alone."""
+import contextlib
+import ctypes
 import hashlib
 import http.server
 import io
@@ -49,9 +51,10 @@ class Server(http.server.BaseHTTPRequestHandler):
         s.requests.append(self.path)
         name = self.path.rsplit("/", 1)[-1]
         if self.path == "/release":
+            sizes = {n: s.stated.get(n, len(b)) for n, b in s.assets.items()}
             url = f"http://127.0.0.1:{s.server_port}/go/"
             body = json.dumps(dict(tag_name=s.tag, draft=False, prerelease=False, body=s.notes, assets=[
-                dict(name=n, size=len(b), browser_download_url=url + n) for n, b in s.assets.items()])).encode()
+                dict(name=n, size=size, browser_download_url=url + n) for n, size in sizes.items()])).encode()
         elif self.path.startswith("/go/"):  # as GitHub does: the address forwards to where the file is
             self.send_response(302)
             self.send_header("Location", "/file/" + name)
@@ -110,6 +113,7 @@ class WindowsUpdate(unittest.TestCase):
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
         self.server.daemon_threads = True
         self.server.tag, self.server.notes, self.server.requests = NEW, "- one\n- two", []
+        self.server.stated = {}
         self.server.cut, self.server.no_length, self.server.release = None, False, threading.Event()
         self.publish(pack(self.new))
         threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
@@ -124,20 +128,27 @@ class WindowsUpdate(unittest.TestCase):
     def snapshot(self):
         return {str(p.relative_to(self.root)).replace("\\", "/"): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
 
-    def run_updater(self, *extra, version=OLD, api=None):
+    def run_updater(self, *extra, version=OLD, api=None, **options):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("HALO3_", "RECOMPLAUNCHER"))}
         env["HALO3_UPDATE_API_URL"] = api or f"http://127.0.0.1:{self.server.server_port}/release"
+        env.update(options)
         done = subprocess.run([str(self.updater), "-InstallDir", str(self.root), "-CurrentVersion", version, *extra],
                               env=env, timeout=60, capture_output=True)
         return done.returncode, done.stdout.decode("utf-8")
 
-    def refused(self, issue, code=12, *extra):
-        got, said = self.run_updater("-Report", "-Force", *extra)
+    def blocked(self):
+        done = subprocess.run([str(self.updater), "-InstallDir", str(self.root), "-Blocked"], timeout=20, capture_output=True)
+        self.assertEqual(done.returncode, 1 if done.stdout else 0)
+        return done.stdout.decode()
+
+    def refused(self, issue, code=12, *extra, **options):
+        got, said = self.run_updater("-Report", "-Force", *extra, **options)
         self.assertEqual(got, code, said)
         if issue:
             self.assertIn("ISSUE " + issue, said)
         self.assertEqual(self.snapshot(), self.before)
         self.assertFalse(list(self.root.glob(".halo3-update*")))
+        self.assertNotIn("BLOCKED", said)  # the old copy is whole, and can be played
         return said
 
     def updated(self, said=""):
@@ -158,7 +169,7 @@ class WindowsUpdate(unittest.TestCase):
         steps = [said.index(s) for s in ("LATEST", "PROGRESS 0 Downloading", "PROGRESS 90", "PROGRESS 92", "INSTALLING", "PROGRESS 96")]
         self.assertEqual(steps, sorted(steps))
         left = self.updated()
-        self.assertEqual(left, {"portable.txt": b"portable", "Halo3.exe.old": self.old["Halo3.exe"]})
+        self.assertEqual(left, {"portable.txt": b"", "Halo3.exe.old": self.old["Halo3.exe"]})
         # The copy is current now, and the next release replaces it again.
         self.assertEqual(self.run_updater("-Report", version=NEW)[0], 0)
         self.new = program_files("v1.4.0")
@@ -200,11 +211,18 @@ class WindowsUpdate(unittest.TestCase):
         self.assertEqual((self.root / "Halo3.exe.old").read_bytes(), updater.read_bytes())
         self.updated()
 
+    def test_no_swap_in_one_step(self):
+        # As on a drive or a Windows that refuses it: the update then does it in two.
+        code, said = self.run_updater("-Report", TEST_FAIL_MOVE="1")
+        self.assertEqual(code, 10, said)
+        self.assertEqual((self.root / "Halo3.exe.old").read_bytes(), self.old["Halo3.exe"])
+        self.updated()
+
     def test_offline(self):
         dead = "http://127.0.0.1:1/release"
         started = time.monotonic()
         self.assertEqual(self.run_updater("-Report", api=dead), (11, "ISSUE feed\n"))
-        self.assertEqual(self.run_updater(api=dead), (0, ""))
+        self.assertEqual(self.run_updater(api=dead), (0, ""))  # and the game may start
         self.assertEqual(self.run_updater("-Report", api="http://no-such-host.invalid/release")[0], 11)
         self.assertLess(time.monotonic() - started, 12)
         self.assertEqual(self.snapshot(), self.before)
@@ -229,7 +247,7 @@ class WindowsUpdate(unittest.TestCase):
     def test_cancel_stalled_download(self):
         self.server.cut = "stall"
         started = time.monotonic()
-        said = self.refused(None, 14, "-CancelOnProgress")
+        said = self.refused(None, 14, "-CancelAt", "PROGRESS")
         self.assertNotIn("INSTALLING", said)
         self.assertLess(time.monotonic() - started, 5)
 
@@ -263,18 +281,21 @@ class WindowsUpdate(unittest.TestCase):
         self.publish(pack(program_files("v1.2.9")))
         self.refused("version")
 
-    def test_file_in_use(self):
-        import ctypes
+    @contextlib.contextmanager
+    def held(self, name, access, share, how):
         create = ctypes.windll.kernel32.CreateFileW
         create.restype = ctypes.c_void_p
+        handle = create(str(self.root / name), access, share, None, how, 0, None)
+        self.assertNotEqual(handle, ctypes.c_void_p(-1).value)
+        try:
+            yield
+        finally:
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+    def test_file_in_use(self):
         for name in ("bin/halo3.exe", "SHADER_ABI", "VERSION"):
-            with self.subTest(name):
-                held = create(str(self.root / name), 0x80000000, 1, None, 3, 0, None)  # shared for reading only
-                self.assertNotEqual(held, ctypes.c_void_p(-1).value)
-                try:
-                    self.refused("replace")
-                finally:
-                    ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(held))
+            with self.subTest(name), self.held(name, 0x80000000, 1, 3):  # shared for reading only
+                self.refused("replace")
         self.assertEqual(self.run_updater("-Report")[0], 10)
         self.updated()
 
@@ -298,6 +319,160 @@ class WindowsUpdate(unittest.TestCase):
         self.assertEqual(code, 10, said)
         self.assertNotIn("/file/" + ZIP, self.server.requests)
         self.assertEqual(self.updated(), {"Uninstall.exe": b"new uninstaller", "Halo3.exe.old": self.old["Halo3.exe"]})
+
+    def test_changed_after_download(self):
+        self.refused("checksum", 12, "-TamperAt", "PROGRESS 90")
+        file, other = self.root.parent / "file", self.root.parent / "other"
+        file.write_bytes(b"checked")
+        other.write_bytes(b"swapped in")
+        digest = hashlib.sha256(b"checked").hexdigest()
+        hold = lambda want: subprocess.run([str(self.updater), "-Hold", str(file), want, str(other)], timeout=20).returncode
+        self.assertEqual(hold("0" * 64), 1)
+        # A virus scanner has it: for longer than is worth waiting, and then for a moment.
+        with self.held(file, 0x80000000, 0, 3):
+            self.assertEqual(hold(digest), 5)
+        with self.held(file, 0x80000000, 0, 3):
+            scan = subprocess.Popen([str(self.updater), "-Hold", str(file), digest, str(other)])
+            time.sleep(1)
+            self.assertIsNone(scan.poll())
+        self.assertEqual(scan.wait(20), 0)
+        self.assertEqual(file.read_bytes(), b"swapped in")  # only once it was let go
+
+    def test_marker_and_cancel_in_unpacking(self):
+        zipped = self.root.parent / "package.zip"
+        zipped.write_bytes(pack(self.new))
+        for cancelled in (0, 1):
+            to = self.root.parent / f"stage{cancelled}"
+            to.mkdir()
+            code = subprocess.run([str(self.updater), "-Unpack", str(zipped), str(to), str(cancelled)], timeout=20).returncode
+            self.assertEqual(code, cancelled)
+            self.assertFalse((to / "portable.txt").exists())
+            self.assertEqual(any(to.iterdir()), not cancelled)
+        said = self.refused(None, 14, "-CancelAt", "PROGRESS 92")
+        self.assertNotIn("INSTALLING", said)
+
+    def test_scanner_holds_a_program_file(self):
+        held = self.held("SHADER_ABI", 0x80000000, 1, 3)
+        with held:
+            env = dict(os.environ, HALO3_UPDATE_API_URL=f"http://127.0.0.1:{self.server.server_port}/release")
+            run = subprocess.Popen([str(self.updater), "-InstallDir", str(self.root), "-CurrentVersion", OLD, "-Report"],
+                                   env=env, stdout=subprocess.DEVNULL)
+            for _ in range(100):
+                if (self.root / "Halo3.exe.old").exists():
+                    break
+                time.sleep(0.05)
+            time.sleep(0.5)
+        self.assertEqual(run.wait(30), 10)
+        self.updated()
+
+    def test_folder_not_read_to_its_end(self):
+        self.refused("unpack", TEST_FAIL_SCAN="mine.txt")
+
+    def test_sizes(self):
+        self.server.stated = {ZIP: len(self.server.assets[ZIP]) - 1}
+        self.refused("download")
+        self.server.no_length = True  # it does not say so, and just keeps coming
+        self.refused("download")
+        self.server.stated = {ZIP: 0}  # not stated at all: the general limit holds
+        self.publish(pack({**self.new, "bin/zeros.bin": bytes(80 << 20)}))  # a few kB that would fill the disk
+        self.refused("unpack")
+        blob = bytearray(pack(self.new))
+        entry = blob.index(b"PK\x01\x02")
+        blob[entry + 24:entry + 28] = b"\xff" * 4  # the first file says that it is 4 GB
+        self.publish(bytes(blob).replace(b"portable.txt", b"SHADER_ABI\0\0"))  # and that it is one of ours
+        self.refused("unpack")
+        self.publish(pack(self.new))
+        self.assertEqual(self.run_updater("-Report")[0], 10)
+        self.updated()
+
+    def test_another_launcher_is_updating(self):
+        with self.held(".halo3-update.lock", 0xC0000000, 0, 4):
+            code, said = self.run_updater()
+            self.assertEqual(code, 0)
+            self.assertIn("launcher is updating", said)
+            code, said = self.run_updater(api="http://127.0.0.1:1/release")  # also when there was nothing to install
+            self.assertIn("launcher is updating", said)
+            self.assertIn("ISSUE busy", self.run_updater("-Report")[1])
+
+    def test_cannot_put_back(self):
+        code, said = self.run_updater(TEST_FAIL_FROM_MOVE="5")
+        self.assertEqual(code, 0)
+        self.assertIn("update stopped halfway", said)
+        self.assertTrue(list(self.root.glob(".halo3-update-*/backup/*")))  # the old files are kept
+        self.assertTrue((self.root / "Halo3.exe").exists())                # and a launcher that can repair the rest
+        self.server.tag = OLD
+        self.publish(pack(self.old))
+        self.assertIn("update stopped halfway", self.blocked())  # and so says every later start
+        code, said = self.run_updater("-Report", "-Repair")
+        self.assertEqual(code, 10, said)
+        self.assertNotIn("BLOCKED", said)
+        self.assertFalse((self.root / ".halo3-update.unfinished").exists())
+        for name, data in self.old.items():
+            self.assertEqual((self.root / name).read_bytes(), data, name)
+
+    def power_cuts(self):
+        """Stops the update at every rename in turn. A launcher must be there each time, and a repair must work."""
+        whole, at, blocks = self.root, 0, []
+        while True:
+            at += 1
+            self.root = whole.parent / f"cut {at}"
+            shutil.copytree(whole, self.root)
+            self.server.tag = NEW
+            self.publish_all(self.new)
+            code, said = self.run_updater("-Report", TEST_DIE_AT_MOVE=str(at))
+            if code == 10:
+                break
+            self.assertEqual(code, 77, said)
+            self.assertEqual((self.root / "portable.txt").exists(), (whole / "portable.txt").exists())
+            launcher = (self.root / "Halo3.exe").read_bytes()
+            left = self.old if launcher == self.old["Halo3.exe"] else self.new
+            self.assertEqual(launcher, left["Halo3.exe"])
+            # The next start, before anything is repaired: only a whole set of files may be played.
+            whole_set = all((self.root / name).exists() and (self.root / name).read_bytes() == data for name, data in left.items())
+            blocks.append(bool(self.blocked()))
+            self.assertEqual(blocks[-1], not whole_set, at)
+            self.server.tag = OLD if left is self.old else NEW
+            self.publish_all(left)
+            code, said = self.run_updater("-Report", "-Repair", version=self.server.tag)
+            self.assertIn(code, (10, 21), said)
+            for name, data in left.items():
+                self.assertEqual((self.root / name).read_bytes(), data, (at, name))
+            self.assertEqual(self.blocked(), "")
+            self.assertFalse((self.root / ".halo3-update.unfinished").exists())
+        self.root = whole
+        self.assertGreater(sum(blocks), 3)
+        return at
+
+    def publish_all(self, files):
+        self.publish(pack(files))
+
+    def test_power_cut(self):
+        self.assertGreater(self.power_cuts(), 7)
+
+    def test_power_cut_installed(self):
+        (self.root / "portable.txt").unlink()
+        (self.root / "Uninstall.exe").write_bytes(b"old uninstaller")
+        written, setup = self.root.parent / "setup-files", self.updater.read_bytes()
+        for name, data in self.new.items():
+            (written / name).parent.mkdir(parents=True, exist_ok=True)
+            (written / name).write_bytes(data)
+
+        def publish_all(files):
+            self.publish(pack(files))
+            self.server.assets.update({SETUP: setup, SETUP + ".sha256": hashlib.sha256(setup).hexdigest().encode()})
+
+        self.publish_all = publish_all
+        self.assertGreater(self.power_cuts(), 7)
+
+    def test_setup_cut_off(self):
+        # Setup writes VERSION before the bin folder, so that VERSION alone would say that all is well.
+        (self.root / "VERSION").write_bytes(self.new["VERSION"])
+        self.assertEqual(self.blocked(), "")
+        (self.root / ".halo3-update.unfinished").touch()
+        self.assertIn("update stopped halfway", self.blocked())
+        for name, data in self.new.items():  # installed again by hand
+            (self.root / name).write_bytes(data)
+        self.assertEqual(self.blocked(), "")
 
     def test_going_back(self):
         self.new = program_files("v1.1.0")

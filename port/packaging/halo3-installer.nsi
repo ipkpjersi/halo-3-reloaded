@@ -128,6 +128,7 @@ Section "Uninstall"
   ; Remove installed program binaries (user saves/data in %LOCALAPPDATA%\halo3 are preserved)
   Delete "$INSTDIR\Halo3.exe"
   Delete "$INSTDIR\Halo3.exe.old"
+  Delete "$INSTDIR\.halo3-update.unfinished"
   Delete "$INSTDIR\recomplauncher.json"
   Delete "$INSTDIR\VERSION"
   Delete "$INSTDIR\SHADER_ABI"

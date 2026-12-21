@@ -1872,13 +1872,15 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
         SendMessageW(g_ui.edit_profile, EM_SETLIMITTEXT, GAMERTAG_MAX, 0);
     }
 
-    int updater_ok = version_matches_launcher(g_cfg.local_version);
+    int unfinished = update_unfinished();
+    int updater_ok = version_matches_launcher(g_cfg.local_version) && !unfinished;
     g_ui.can_update = updater_ok && updates_itself() && g_cfg.local_version[0] && wcscmp(g_cfg.local_version, L"unknown") != 0;
 
     g_ui.ready_to_play = check_setup_ready(NULL, 0);
     g_ui.dlc_loaded = check_odst_dlc_installed();
     wchar_t note[192] = {0};
     if (!game_binary_present()) wcscpy(note, L"The game program is missing. Choose Repair game files below.");
+    else if (unfinished) wcscpy(note, L"An update stopped halfway. Choose Repair game files below.");
     else if (!updater_ok) wcscpy(note, L"The updater or version file is damaged. Choose Repair game files below.");
     else if (g_cfg.just_updated) format_wide(note, 192, L"Halo 3 Reloaded was updated to %ls.", g_cfg.local_version);
     ui_set_status(0, 0, L"", note);

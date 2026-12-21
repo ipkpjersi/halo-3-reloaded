@@ -2361,6 +2361,12 @@ static DWORD prepare_shaders(const char *what) {
 }
 
 static int launch_game(void) {
+    const wchar_t *blocked = update_blocks_start();
+    if (blocked) {
+        if (g_cfg.headless) fprintf(stderr, "Halo 3: %ls\n", blocked);
+        else launcher_error(blocked, L"Halo 3 - Update");
+        return 1;
+    }
     prepare_packages();
     if (prepare_direct_packs()) return 1;
     int abi = g_cfg.custom_shader_pack ? 0 : shader_pack_abi(g_cfg.shader_pack);
@@ -2700,7 +2706,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
 
     // Hold Shift on launch to reopen launcher even when "Skip launcher" is checked
     if (!g_cfg.headless && ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 || !game_binary_present() ||
-                            !version_matches_launcher(g_cfg.local_version))) {
+                            !version_matches_launcher(g_cfg.local_version) || update_unfinished())) {
         g_cfg.force_setup = 1;
     }
 

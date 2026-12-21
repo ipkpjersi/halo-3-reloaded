@@ -35,6 +35,8 @@
 #define UPDATE_CHUNK     65536u
 #define UPDATE_URL_CAP   2048
 #define UPDATE_NOTES_CAP 6000
+#define UPDATE_FILE_CAP    (512u << 20)   // one file of a package, unpacked
+#define UPDATE_PACKAGE_CAP (512LL << 20)  // for a release that does not say how big it is. Real ones are 20 to 30 MB
 
 typedef struct {
     int force, report, check_only, repair, beta;
@@ -170,10 +172,7 @@ static int sha256_finish(Sha256 *h, char hex[65]) {
     return ok;
 }
 
-static int sha256_file(const wchar_t *path, char hex[65]) {
-    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                           FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-    if (f == INVALID_HANDLE_VALUE) return 0;
+static int sha256_handle(HANDLE f, char hex[65]) {
     Sha256 h;
     unsigned char *chunk = malloc(UPDATE_CHUNK);
     DWORD got = 0;
@@ -185,8 +184,53 @@ static int sha256_file(const wchar_t *path, char hex[65]) {
         else sha256_close(&h);
     }
     free(chunk);
+    return ok;
+}
+
+static int sha256_file(const wchar_t *path, char hex[65]) {
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    int ok = sha256_handle(f, hex);
     CloseHandle(f);
     return ok;
+}
+
+static void close_held(HANDLE *held) {
+    if (*held != INVALID_HANDLE_VALUE) CloseHandle(*held);
+    *held = INVALID_HANDLE_VALUE;
+}
+
+// Virus scanners open new files for a moment, and nobody else can use them until they are done.
+static int held_by_another(DWORD error) {
+    return error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION || error == ERROR_ACCESS_DENIED;
+}
+
+// Checks a finished download. While the handle it gives is open nobody can write to the file, move it or put
+// another in its place, so what is used later is what was checked here. The file on the disk is what counts, not
+// what came over the wire. u->stage says what was wrong.
+static HANDLE hold_checked(Updater *u, const wchar_t *path, const char *want) {
+    char hash[65];
+    HANDLE f;
+    u->stage = "held";
+    for (int tries = 0;; ++tries) {
+        f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+        if (f != INVALID_HANDLE_VALUE || tries == 25 || !held_by_another(GetLastError()) || update_cancelled(u)) break;
+        Sleep(200);
+    }
+    if (f == INVALID_HANDLE_VALUE) return f;
+    u->stage = "checksum";
+    if (!sha256_handle(f, hash) || strcmp(hash, want)) close_held(&f);
+    return f;
+}
+
+// Renames a file or folder of the install, for up to 2 seconds if something has it open.
+static int move_item(const wchar_t *from, const wchar_t *to, DWORD flags) {
+    for (int tries = 0;; ++tries) {
+        if (MoveFileExW(from, to, flags)) return 1;
+        if (tries == 10 || !held_by_another(GetLastError())) return 0;
+        Sleep(200);
+    }
 }
 
 // The whole package, or NULL. From malloc.
@@ -274,6 +318,8 @@ static int copy_missing(const wchar_t *from, const wchar_t *to, const wchar_t *s
             if (item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ok = file_exists(dst) || copy_missing(src, dst, NULL);
             else if (!path_exists(dst)) ok = CopyFileW(src, dst, TRUE);
         } while (ok && FindNextFileW(scan, &item));
+        // Only this means that was everything. What was missed would be lost with the old folder.
+        if (ok && GetLastError() != ERROR_NO_MORE_FILES) ok = 0;
         FindClose(scan);
     }
     free(src);
@@ -481,6 +527,7 @@ static int download_file(Updater *u, const wchar_t *url, const wchar_t *path, lo
     int ok = http_open(&h, url, L"application/octet-stream", 1, u->cancel, GetTickCount64() + UPDATE_IDLE_MS) &&
              h.status == 200 && hashing;
     if (ok && h.length > 0) total = h.length;
+    if (ok && cap && h.length > cap) ok = 0;
     if (ok && label) update_say(u, "PROGRESS 0 %s", label);
     while (ok) {
         DWORD got;
@@ -1210,15 +1257,16 @@ static unsigned crc32_of(const unsigned char *data, size_t size) {
 static unsigned zip16(const unsigned char *p) { return (unsigned)(p[0] | p[1] << 8); }
 static unsigned zip32(const unsigned char *p) { return zip16(p) | zip16(p + 2) << 16; }
 
-// The only things an update puts beside Halo3.exe. VERSION goes last: it says the rest is there.
+// The only things an update replaces. VERSION goes last: it says the rest is there. The portable.txt in the zip
+// is for new copies: it keeps a copy's data beside it, so an update that added or lost it would seem to start the
+// player over, with a new profile and default settings.
 static const wchar_t *const k_program_items[] = { L"Halo3.exe", L"bin", L"SHADER_ABI", L"BUILD_MANIFEST.txt",
-    L"recomplauncher.json", L"portable.txt", L"Uninstall.exe", L"VERSION" };
+    L"recomplauncher.json", L"Uninstall.exe", L"VERSION" };
 enum { PROGRAM_ITEMS = sizeof(k_program_items) / sizeof(*k_program_items) };
 
 // Whether a file in the package is one of those, at a path that stays inside the folder.
 static int program_path(const char *name) {
-    static const char *const files[] = { "Halo3.exe", "SHADER_ABI", "BUILD_MANIFEST.txt", "recomplauncher.json",
-        "portable.txt", "VERSION" };
+    static const char *const files[] = { "Halo3.exe", "SHADER_ABI", "BUILD_MANIFEST.txt", "recomplauncher.json", "VERSION" };
     for (size_t i = 0; i < sizeof(files) / sizeof(*files); ++i) if (!strcmp(name, files[i])) return 1;
     if (strncmp(name, "bin/", 4)) return 0;
     for (const char *part = name + 4;;) {
@@ -1232,7 +1280,7 @@ static int program_path(const char *name) {
 }
 
 // Unpacks the program files of the zip into `to`.
-static int unpack_zip(const wchar_t *zip, const wchar_t *to) {
+static int unpack_zip(Updater *u, const wchar_t *zip, const wchar_t *to) {
     size_t size = 0;
     unsigned char *data = read_package(zip, &size);
     if (!data) return 0;
@@ -1244,8 +1292,9 @@ static int unpack_zip(const wchar_t *zip, const wchar_t *to) {
     }
     unsigned entries = ok ? zip16(data + tail + 10) : 0;
     size_t at = ok ? zip32(data + tail + 16) : 0;
+    unsigned long long room = 16ull * size + (64u << 20);  // real packages unpack to about 2.5 times their size
     for (unsigned i = 0; ok && i < entries; ++i) {
-        ok = at <= size && size - at >= 46 && zip32(data + at) == 0x02014B50;
+        ok = !update_cancelled(u) && at <= size && size - at >= 46 && zip32(data + at) == 0x02014B50;
         if (!ok) break;
         const unsigned char *e = data + at;
         unsigned flags = zip16(e + 8), method = zip16(e + 10), crc = zip32(e + 16), name_size = zip16(e + 28);
@@ -1271,7 +1320,8 @@ static int unpack_zip(const wchar_t *zip, const wchar_t *to) {
              zip32(data + local) == 0x04034B50;
         if (!ok) break;
         size_t body = local + 30 + zip16(data + local + 26) + zip16(data + local + 28);
-        ok = body <= size && size - body >= packed && full <= (512u << 20) && (method || packed == full);
+        ok = body <= size && size - body >= packed && full <= UPDATE_FILE_CAP && full <= room && (method || packed == full);
+        room -= ok ? full : 0;
         unsigned char *file = ok ? malloc(full + 1) : NULL;
         ok = file != NULL;
         if (ok) {
@@ -1339,7 +1389,7 @@ static int check_program_files(Updater *u, const wchar_t *root, int recover) {
         }
         char *name = line + 66;
         if (n < 67 || strspn(line, "0123456789abcdef") != 64 || line[64] != ' ' || line[65] != ' ' || count == FILES ||
-            strstr(name, "..") || !program_path(name) || !strcmp(name, "portable.txt")) goto done;
+            strstr(name, "..") || !program_path(name)) goto done;
         line[64] = 0;
         for (int i = 0; i < count; ++i) if (!_stricmp(seen[i], name)) goto done;
         seen[count++] = name;
@@ -1407,6 +1457,8 @@ done:
 // ---- moving to Halo Reloaded ---------------------------------------------------------------------------
 
 static wchar_t reloaded_app_dir[PATH_CAP];  // %LOCALAPPDATA%\Programs\Halo Reloaded\launcher; tests set another
+static wchar_t reloaded_url[UPDATE_URL_CAP] =  // tests set another
+    L"https://github.com/madebyjordan/halo-reloaded-launcher/releases/download/halo-reloaded/HaloReloaded-Setup.exe";
 
 static int launcher_version_ok(const char *text, char version[24]) {
     int part;
@@ -1427,7 +1479,8 @@ static int launcher_version_ok(const char *text, char version[24]) {
 }
 
 // Runs Halo Reloaded on a short errand and waits for its answer. It is told where this copy keeps its data.
-static int reloaded_errand(const wchar_t *exe, const wchar_t *arguments) {
+// `held` keeps a downloaded copy as it was checked, and is let go once that copy runs.
+static int reloaded_errand(const wchar_t *exe, const wchar_t *arguments, HANDLE *held) {
     wchar_t cmd[CMD_CAP], dir[PATH_CAP], data[PATH_CAP];
     if (!format_wide(cmd, CMD_CAP, L"\"%ls\" %ls", exe, arguments) || !format_wide(dir, PATH_CAP, L"%ls", exe)) return 0;
     wchar_t *slash = wcsrchr(dir, L'\\');
@@ -1441,6 +1494,7 @@ static int reloaded_errand(const wchar_t *exe, const wchar_t *arguments) {
     BOOL started = CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, dir, &si, &pi);
     SetEnvironmentVariableW(L"HALO3_DATA", had && had < PATH_CAP ? data : NULL);
     if (!started) return 0;
+    if (held) close_held(held);
     DWORD code = 1;
     int ok = WaitForSingleObject(pi.hProcess, 90000) == WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess, &code) && !code;
     CloseHandle(pi.hThread);
@@ -1449,12 +1503,11 @@ static int reloaded_errand(const wchar_t *exe, const wchar_t *arguments) {
 }
 
 // Downloads Halo Reloaded to `path`. Its little ".update" file says which version, how big and which bytes.
-static int download_reloaded(Updater *u, const wchar_t *path, char version[24]) {
-    static const wchar_t url[] = L"https://github.com/madebyjordan/halo-reloaded-launcher/releases/download/halo-reloaded/HaloReloaded-Setup.exe";
+static HANDLE download_reloaded(Updater *u, const wchar_t *path, char version[24]) {
     wchar_t pointer[UPDATE_URL_CAP];
     char label[64], hash[65], want[65];
     int size, n;
-    format_wide(pointer, UPDATE_URL_CAP, L"%ls.update", url);
+    format_wide(pointer, UPDATE_URL_CAP, L"%ls.update", reloaded_url);
     char *text = get_page_within(pointer, L"*/*", 1, NULL, u->cancel, 20000);
     int ok = text && strlen(text) <= 256 && (n = launcher_version_ok(text, version)) != 0 && text[n] == ' ' && text[n + 1] != '0';
     if (ok) {
@@ -1467,12 +1520,11 @@ static int download_reloaded(Updater *u, const wchar_t *path, char version[24]) 
         }
     }
     free(text);
-    if (!ok || update_cancelled(u)) return 0;
+    if (!ok || update_cancelled(u)) return INVALID_HANDLE_VALUE;
     update_say(u, "LATEST %s", version);
     snprintf(label, sizeof(label), "Downloading Halo Reloaded %s", version);
-    if (!download_file(u, url, path, size, size, 92, label, hash) || strcmp(hash, want)) return 0;
-    WIN32_FILE_ATTRIBUTE_DATA info;
-    return GetFileAttributesExW(path, GetFileExInfoStandard, &info) && !info.nFileSizeHigh && info.nFileSizeLow == (DWORD)size;
+    if (!download_file(u, reloaded_url, path, size, size, 92, label, hash) || strcmp(hash, want)) return INVALID_HANDLE_VALUE;
+    return hold_checked(u, path, want);
 }
 
 static int upgrade_to_reloaded(Updater *u) {
@@ -1492,24 +1544,58 @@ static int upgrade_to_reloaded(Updater *u) {
     free(marker);
     free(receipt);
     int ok = 1;
+    HANDLE held = INVALID_HANDLE_VALUE;
     if (!installed) {
         DWORD len = GetTempPathW(PATH_CAP, folder);
         ok = len && len < PATH_CAP && format_wide(temp, PATH_CAP, L"%lsHaloReloaded-%lx%llx.exe", folder,
                                                   GetCurrentProcessId(), GetTickCount64());
         if (ok) wcscpy(bundle, temp);
-        ok = ok && download_reloaded(u, bundle, version) && !update_cancelled(u) &&
-             format_wide(arguments, PATH_CAP, L"--check-package %hs", version) && reloaded_errand(bundle, arguments);
+        if (ok) held = download_reloaded(u, bundle, version);
+        ok = held != INVALID_HANDLE_VALUE && !update_cancelled(u) &&
+             format_wide(arguments, PATH_CAP, L"--check-package %hs", version) && reloaded_errand(bundle, arguments, NULL);
     }
     if (ok && !update_cancelled(u)) {
         update_say(u, "INSTALLING");
         update_say(u, "PROGRESS 96 Linking existing games and profiles");
-        ok = format_wide(arguments, PATH_CAP + 64, L"--upgrade-from halo3 \"%ls\"", entry) && reloaded_errand(bundle, arguments);
+        ok = format_wide(arguments, PATH_CAP + 64, L"--upgrade-from halo3 \"%ls\"", entry) && reloaded_errand(bundle, arguments, &held);
     }
+    close_held(&held);
     if (temp[0]) DeleteFileW(temp);
     return u->cancelled ? 14 : ok ? 23 : 12;
 }
 
 // ---- installing ----------------------------------------------------------------------------------------
+
+// Beside the game from the moment files are replaced until they are all in place, or all back. VERSION alone does
+// not tell: Setup writes it before the bin folder.
+#define UPDATE_MARK L".halo3-update.unfinished"
+
+// Whether an update stopped halfway, be it at a power cut. The mark can also be left by one that was as good as
+// done, or be out of date after a new install over it, so the files have the last word.
+static int update_unfinished(void) {
+    wchar_t path[PATH_CAP];
+    if (externally_managed() || !join_path(path, PATH_CAP, g_cfg.here_dir, UPDATE_MARK) || !path_exists(path)) return 0;
+    Updater *quiet = calloc(1, sizeof(*quiet));
+    int whole = quiet && check_program_files(quiet, g_cfg.here_dir, 0);
+    free(quiet);
+    return !whole;
+}
+
+// Why the game must not be started from the files as they are now, or NULL.
+static const wchar_t *update_blocks_start(void) {
+    wchar_t path[PATH_CAP];
+    if (externally_managed()) return NULL;
+    if (!join_path(path, PATH_CAP, g_cfg.here_dir, L".halo3-update.lock")) return NULL;
+    HANDLE lock = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                              OPEN_EXISTING, 0, NULL);
+    if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);  // left by a crash or a power cut: nobody holds it
+    else if (GetLastError() == ERROR_SHARING_VIOLATION)
+        return L"Another launcher is updating Halo 3. Try again when it has finished.";
+    if (update_unfinished())
+        return reloaded_play ? L"An update stopped halfway. Open Halo Reloaded to repair Halo 3."
+                             : L"An update stopped halfway. Open Halo 3 again and choose Repair game files.";
+    return NULL;
+}
 
 // One update or repair at a time. The file goes away with the handle.
 static HANDLE open_update_lock(Updater *u) {
@@ -1543,7 +1629,7 @@ static int asset_allowed(const Release *r, const char *url, wchar_t wide[UPDATE_
 }
 
 // Windows Setup, which shows nothing of its own with /S. It wants /D last and without quotes.
-static int run_setup(const wchar_t *setup) {
+static int run_setup(const wchar_t *setup, HANDLE *held) {
     wchar_t cmd[CMD_CAP];
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -1551,11 +1637,23 @@ static int run_setup(const wchar_t *setup) {
     si.cb = sizeof(si);
     if (!format_wide(cmd, CMD_CAP, L"\"%ls\" /S /D=%ls", setup, g_cfg.here_dir) ||
         !CreateProcessW(setup, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return 0;
+    close_held(held);
     DWORD code = 1;
     int ok = WaitForSingleObject(pi.hProcess, INFINITE) == WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess, &code) && !code;
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return ok;
+}
+
+// Puts the launcher `fresh` at `path` and keeps the one that is there as `old`. Windows lets a running program be
+// renamed but not deleted. The old one gets its second name first and the new one then takes its place in one step,
+// so that a power cut at any moment finds a launcher. Where that is refused, two renames do it.
+static int swap_launcher(const wchar_t *path, const wchar_t *fresh, const wchar_t *old, const wchar_t *spare) {
+    if (CreateHardLinkW(old, path, NULL)) {
+        if (MoveFileExW(fresh, path, MOVEFILE_REPLACE_EXISTING)) return 1;
+        if (!DeleteFileW(old)) return move_item(path, spare, 0) && move_item(fresh, path, 0);
+    }
+    return move_item(path, old, 0) && move_item(fresh, path, 0);
 }
 
 // Downloads `r` beside the game, checks it, and swaps it in. Whatever goes wrong, the old files go back.
@@ -1566,7 +1664,8 @@ static int install_release(Updater *u, const Release *r) {
     char hash[65], want[65] = "", *sum = NULL;
     BuildVersion have, now;
     int moved[PROGRAM_ITEMS] = {0}, placed[PROGRAM_ITEMS] = {0};
-    int asset = pick_package(u, r), need_manifest = 0, verify = 0, stuck = 0, result = 12;
+    int asset = pick_package(u, r), need_manifest = 0, verify = 0, stuck = 0, begun = 0, result = 12;
+    HANDLE held = INVALID_HANDLE_VALUE;
 
     if (asset < 0) {
         update_say(u, "ISSUE package");
@@ -1606,19 +1705,18 @@ static int install_release(Updater *u, const Release *r) {
     }
     memcpy(want, digest, 64);
     _strlwr(want);
+    long long size = r->asset[asset].size;
     if (!asset_allowed(r, r->asset[asset].url, url) ||
-        !download_file(u, url, package, r->asset[asset].size, 0, 88, "Downloading", hash)) goto failed;
+        !download_file(u, url, package, size, size > 0 && size < UPDATE_PACKAGE_CAP ? size : UPDATE_PACKAGE_CAP, 88,
+                       "Downloading", hash)) goto failed;
     update_say(u, "PROGRESS 90 Checking the download");
-    // The file on the disk is what counts, not what came over the wire.
-    if (strcmp(hash, want) || !sha256_file(package, hash) || strcmp(hash, want)) {
-        u->stage = "checksum";
-        goto failed;
-    }
+    u->stage = "checksum";
+    if (strcmp(hash, want) || (held = hold_checked(u, package, want)) == INVALID_HANDLE_VALUE) goto failed;
 
     u->stage = "unpack";
     if (asset != ASSET_SETUP) {
         update_say(u, "PROGRESS 92 Unpacking");
-        if (!unpack_zip(package, stage) || !join_path(path, PATH_CAP, stage, L"Halo3.exe") || !file_exists(path) ||
+        if (!unpack_zip(u, package, stage) || !join_path(path, PATH_CAP, stage, L"Halo3.exe") || !file_exists(path) ||
             !join_path(path, PATH_CAP, stage, L"bin\\halo3.exe") || !file_exists(path)) goto failed;
         // The package must be the build that was announced, or a later one of the same line.
         if (!read_version_file(stage, text, &now) || strcmp(now.line, r->version.line) || version_replaces(&now, &r->version) ||
@@ -1632,14 +1730,16 @@ static int install_release(Updater *u, const Release *r) {
             u->stage = NULL;
             goto failed;
         }
-        // The zip carries portable.txt, which keeps a copy's data beside it. A copy without it uses the installed
-        // folders and goes on doing so, or the update would start it over with a new profile and default settings.
-        if (join_path(path, PATH_CAP, stage, L"portable.txt") &&
-            (u->repair || !join_path(other, PATH_CAP, here, L"portable.txt") || !file_exists(other))) DeleteFileW(path);
     }
     // Files the new version does not bring stay, but an old manifest must never stand in for a new one.
     if (!join_path(path, PATH_CAP, here, L"bin") || !join_path(other, PATH_CAP, stage, L"bin") ||
         (dir_exists(path) && !copy_missing(path, other, L"files.sha256"))) goto failed;
+    // Setup cannot write over the launcher that is running, but it can write over a copy of it. The copy, and that
+    // of the uninstaller, are there for the player if Setup never gets that far.
+    static const wchar_t *const spare[] = { L"Halo3.exe", L"Uninstall.exe" };
+    for (int i = 0; asset == ASSET_SETUP && i < 2; ++i)
+        if (!join_path(path, PATH_CAP, here, spare[i]) || !join_path(other, PATH_CAP, stage, spare[i]) ||
+            (file_exists(path) && !CopyFileW(path, other, TRUE))) goto failed;
     // The last moment the update can be cancelled: after this, files are replaced.
     if (update_cancelled(u)) goto failed;
     u->cancel = NULL;
@@ -1647,27 +1747,43 @@ static int install_release(Updater *u, const Release *r) {
     u->stage = "replace";
     update_say(u, "INSTALLING");
     update_say(u, "PROGRESS 96 Installing");
-    // Windows lets a running program be renamed but not deleted, so the old launcher stays until next time.
+    // The old launcher may be the one that is running, so it stays until next time.
     wchar_t old[PATH_CAP];
     if (!join_path(old, PATH_CAP, here, L"Halo3.exe.old") || (file_exists(old) && !remove_tree(old))) goto failed;
-    for (int i = 0; i < PROGRAM_ITEMS; ++i) {
+    if (!join_path(path, PATH_CAP, here, UPDATE_MARK)) goto failed;
+    if (!path_exists(path)) {
+        if (!write_new_file(path, "", 0)) goto failed;
+        begun = 1;
+    }
+    // The launcher goes first: whatever interrupts the rest, there is one here to repair it.
+    wchar_t spare_launcher[PATH_CAP];
+    if (!join_path(path, PATH_CAP, here, k_program_items[0]) || !join_path(other, PATH_CAP, stage, k_program_items[0]) ||
+        !join_path(spare_launcher, PATH_CAP, backup, k_program_items[0])) goto failed;
+    placed[0] = 1;
+    if (path_exists(path)) {
+        int swapped = swap_launcher(path, other, old, spare_launcher);
+        moved[0] = path_exists(old);
+        placed[0] = swapped || moved[0];
+        if (!swapped) goto failed;
+    } else if (path_exists(other) && !move_item(other, path, 0)) goto failed;
+    for (int i = 1; i < PROGRAM_ITEMS; ++i) {
         int coming = join_path(other, PATH_CAP, stage, k_program_items[i]) && path_exists(other);
         // Setup writes everything itself, and everything it writes has to be able to go back.
-        if (!coming && (asset != ASSET_SETUP || !wcscmp(k_program_items[i], L"portable.txt"))) continue;
+        if (!coming && asset != ASSET_SETUP) continue;
         if (!join_path(path, PATH_CAP, here, k_program_items[i])) goto failed;
         if (path_exists(path)) {
-            if (!join_path(other, PATH_CAP, backup, k_program_items[i]) || !MoveFileExW(path, i ? other : old, 0)) goto failed;
+            if (!join_path(other, PATH_CAP, backup, k_program_items[i]) || !move_item(path, other, 0)) goto failed;
             moved[i] = 1;
         }
         placed[i] = 1;
     }
-    for (int i = 0; i < PROGRAM_ITEMS; ++i) {
+    for (int i = 1; i < PROGRAM_ITEMS; ++i) {
         if (!join_path(other, PATH_CAP, stage, k_program_items[i]) || !path_exists(other)) continue;
-        if (!join_path(path, PATH_CAP, here, k_program_items[i]) || !MoveFileExW(other, path, 0)) goto failed;
+        if (!join_path(path, PATH_CAP, here, k_program_items[i]) || !move_item(other, path, 0)) goto failed;
     }
     if (asset == ASSET_SETUP) {
         u->stage = "installer";
-        if (!run_setup(package) || !read_version_file(here, text, &now) || strcmp(now.line, r->version.line) ||
+        if (!run_setup(package, &held) || !read_version_file(here, text, &now) || strcmp(now.line, r->version.line) ||
             version_replaces(&now, &r->version) || !join_path(path, PATH_CAP, here, L"Halo3.exe") || !file_exists(path) ||
             !join_path(path, PATH_CAP, here, L"bin\\halo3.exe") || !file_exists(path)) goto failed;
         verify = need_manifest || (join_path(path, PATH_CAP, here, L"bin\\files.sha256") && file_exists(path));
@@ -1682,16 +1798,20 @@ failed:
     else if (u->stage) update_say(u, "ISSUE %s", u->stage);
     for (int i = 0; i < PROGRAM_ITEMS; ++i) {
         if (!placed[i] && !moved[i]) continue;
-        int back = join_path(path, PATH_CAP, here, k_program_items[i]) && remove_tree(path);
-        if (moved[i]) back = back && join_path(other, PATH_CAP, backup, k_program_items[i]) && MoveFileExW(i ? other : old, path, 0);
+        // The old launcher takes the new one's place in one step, so that one of them is always there.
+        int swap = !i && moved[0];
+        int back = join_path(path, PATH_CAP, here, k_program_items[i]) && (swap || remove_tree(path));
+        if (moved[i]) back = back && join_path(other, PATH_CAP, backup, k_program_items[i]) &&
+                             move_item(i ? other : old, path, swap ? MOVEFILE_REPLACE_EXISTING : 0);
         if (!back) stuck = 1;
     }
     if (stuck) {
         update_say(u, "ISSUE rollback");
         result = 12;
-    }
+    } else if (begun && join_path(path, PATH_CAP, here, UPDATE_MARK)) DeleteFileW(path);  // as it was before
 done:
     free(sum);
+    close_held(&held);
     if (!stuck) remove_tree(dir);  // otherwise the backups in it are all there is
     return result;
 }
@@ -1804,6 +1924,8 @@ static int run_updater(int force, int report, int check_only, int repair, const 
                      own ? NULL : L"https://api.github.com/repos/%ls/releases?per_page=20", repo, NULL);
         HANDLE lock = INVALID_HANDLE_VALUE;
         code = u->api_url[0] ? update_worker(u, &lock) : 11;
+        wchar_t mark[PATH_CAP];
+        if ((code == 10 || code == 21) && join_path(mark, PATH_CAP, g_cfg.here_dir, UPDATE_MARK)) DeleteFileW(mark);
         if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
     }
     if (!report && code >= 11 && code <= 14) code = 0;
