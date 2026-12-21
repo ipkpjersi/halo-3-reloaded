@@ -181,6 +181,7 @@ if (require.main === module && process.argv[2] === 'motd-manager') {
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const ACCOUNTS_FILE = path.join(DATA_DIR, 'accounts.json');
 const KEY_FILE = path.join(DATA_DIR, 'ticket.key');
+const PID_FILE = path.join(DATA_DIR, 'server.pid'); // tells deploy/account-machines.js that the server is running
 
 let ticketKey;
 try {
@@ -463,6 +464,11 @@ for (const signal of ['SIGTERM', 'SIGINT'])
             clearTimeout(betaUseTimer);
             writeBetaUseFile();
         }
+        if (saveTimer) {
+            clearTimeout(saveTimer);
+            writeAccountsFile();
+        }
+        fs.rmSync(PID_FILE, { force: true });
         process.exit(0);
     });
 
@@ -505,10 +511,13 @@ let savesBytes = 0; // stored, and room for the uploads arriving now
 const saveFile = (xuid, item, { version, changed }) => path.join(SAVES_DIR, xuid, `${item}.${version}.${changed}.zip`);
 const saveOf = (xuid, item) => (saves.get(xuid) || {})[item] || null;
 fs.mkdirSync(SAVES_DIR, { recursive: true, mode: 0o700 });
-for (const xuid of fs.readdirSync(SAVES_DIR)) {
+function loadSaves(xuid) {
     const kept = {};
-    for (const name of fs.readdirSync(path.join(SAVES_DIR, xuid))) {
+    for (const entry of fs.readdirSync(path.join(SAVES_DIR, xuid), { withFileTypes: true })) {
+        const { name } = entry;
         const file = path.join(SAVES_DIR, xuid, name);
+        if (!entry.isFile())
+            continue;
         if (/^[0-9a-f]{16}\.part$/.test(name))
             fs.rmSync(file); // an upload cut short
         const m = /^([a-z-]+)\.(\d+)\.(\d+)\.zip$/.exec(name);
@@ -524,6 +533,13 @@ for (const xuid of fs.readdirSync(SAVES_DIR)) {
     saves.set(xuid, kept);
     for (const item of Object.values(kept))
         savesBytes += item.size;
+}
+for (const xuid of fs.readdirSync(SAVES_DIR).filter((name) => /^[0-9A-F]{16}$/i.test(name))) {
+    try {
+        loadSaves(xuid);
+    } catch (e) {
+        log('saves not read:', xuid, e.code || e.message);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -771,6 +787,7 @@ function routeAccounts(req, body) {
 // approves or cancels (link/answer). Codes wait in memory: a restart only means starting again.
 const LINK_MS = +(process.env.LINK_MS || 5 * 60000);
 const LINK_WRONG_CODES = 10; // an hour, per address
+const MAX_MACHINES = 10; // per account, with the first
 const LINK_LETTERS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // the launcher's: none that look alike
 // code -> { account, by: the sign-in that asked for it, expires } and, once joined, { number, platform, tokenHash },
 // and, once answered, { approved }
@@ -848,6 +865,10 @@ function routeLinkAnswer(req, body) {
         throw new HttpError(404, 'not_found', 'No such request.');
     if (!answered) {
         if (approve) {
+            if (machinesOf(account).length >= MAX_MACHINES)
+                throw new HttpError(409, 'too_many_machines', 'This account has as many machines as it can. Remove one first.');
+            if (!requestAllowed('link ' + account.xuid)) // 20 an hour
+                throw new HttpError(429, 'slow_down', 'Too many machines linked. Wait an hour and try again.');
             const machine = { id: crypto.randomBytes(8).toString('hex'), platform: link.platform, tokenHash: link.tokenHash };
             setDevices(account, [...(account.devices || []), machine]);
             byToken.set(machine.tokenHash, account);
@@ -904,6 +925,12 @@ function leaveSessions(xuid) {
 
 // ---- saves (see SAVES_DIR)
 
+const TRANSFERS = 2; // uploads and downloads at a time, per account
+const TRANSFER_IDLE_MS = +(process.env.TRANSFER_IDLE_MS || 60000); // one that stands still this long is closed
+const DAILY_DOWNLOADS = 100 * 1024 * 1024; // per account; settings are tiny and go through after it too
+const transfers = new Map(); // xuid -> how many now
+let downloads = { day: '', bytes: new Map() }; // today's: xuid -> bytes sent
+
 function routeSaves(req) {
     const account = launcherAccount(req);
     return [200, { items: Object.fromEntries(Object.entries(saves.get(account.xuid) || {}).map(([item, kept]) =>
@@ -911,21 +938,28 @@ function routeSaves(req) {
             deleted: kept.size === 0 }])) }];
 }
 
-async function sendSave(req, res, item) {
-    const account = launcherAccount(req);
+async function sendSave(req, res, account, item) {
     const kept = saveOf(account.xuid, item);
     if (!kept)
         throw new HttpError(404, 'not_found', 'Nothing is saved.');
+    const day = new Date().toISOString().slice(0, 10);
+    if (downloads.day !== day)
+        downloads = { day, bytes: new Map() };
+    const today = downloads.bytes;
+    if (item !== 'settings' && (today.get(account.xuid) || 0) + kept.size > DAILY_DOWNLOADS)
+        throw new HttpError(429, 'slow_down', 'Too many downloads today. Try again tomorrow.');
     // opened at once: a newer version may take its place while this one is being sent
     const fd = fs.openSync(saveFile(account.xuid, item, kept), 'r');
     res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': kept.size, 'X-Version': kept.version,
         'Cache-Control': 'private, no-store' });
-    countOut(kept.size + 120);
+    const { socket } = req, before = socket.bytesWritten;
     await pipeline(fs.createReadStream('', { fd }), res).catch(() => {}); // the launcher went away
+    const sent = socket.bytesWritten - before; // not the whole file, when it did
+    countOut(sent);
+    today.set(account.xuid, (today.get(account.xuid) || 0) + sent);
 }
 
-async function receiveSave(req, item) {
-    const account = launcherAccount(req);
+async function receiveSave(req, account, item) {
     const { xuid } = account;
     const arrived = now();
     const [base, ago] = ['x-base-version', 'x-changed-seconds'].map((name) => req.headers[name] || '');
@@ -934,6 +968,7 @@ async function receiveSave(req, item) {
     if (req.headers['content-length'] === undefined) // never take a request without a body for a deletion
         throw new HttpError(411, 'length_required', 'Content-Length is required.');
     const size = +req.headers['content-length'];
+    const disk = await fs.promises.statfs(SAVES_DIR);
     const checkVersion = () => {
         const version = (saveOf(xuid, item) || { version: 0 }).version;
         if (version !== +base) {
@@ -947,7 +982,8 @@ async function receiveSave(req, item) {
         throw new HttpError(413, 'payload_too_large', 'Too large to keep.');
     // Settings are tiny, and go through even when the server is full. So does anything smaller than it replaces.
     const had = (saveOf(xuid, item) || { size: 0 }).size;
-    if (item !== 'settings' && size > had && savesBytes + size - had > SAVES_MAX_BYTES)
+    if (item !== 'settings' && ((size > had && savesBytes + size - had > SAVES_MAX_BYTES) ||
+        (size && disk.bavail * disk.bsize - size < BOT_DATA_DISK_RESERVE)))
         throw new HttpError(507, 'full', 'The server has no room for more saves.');
 
     // Straight to disk as it arrives. Two uploads may arrive together: the first one finished counts.
@@ -1002,12 +1038,23 @@ async function receiveSave(req, item) {
 async function serveSave(req, res, path0) {
     const item = path0.slice('/sync/v1/'.length);
     let status, body;
+    req.socket.setTimeout(TRANSFER_IDLE_MS); // Node closes it then; the next request on it sets its own
     try {
         if (!Object.hasOwn(SAVE_ITEMS, item) || (req.method !== 'GET' && req.method !== 'PUT'))
             throw new HttpError(404, 'not_found', 'No such route.');
-        if (req.method === 'GET')
-            return await sendSave(req, res, item);
-        [status, body] = await receiveSave(req, item);
+        const account = launcherAccount(req);
+        const running = transfers.get(account.xuid) || 0;
+        if (running >= TRANSFERS)
+            throw new HttpError(429, 'slow_down', 'Two transfers are already running. Try again in a moment.');
+        transfers.set(account.xuid, running + 1);
+        try {
+            if (req.method === 'GET')
+                return await sendSave(req, res, account, item);
+            [status, body] = await receiveSave(req, account, item);
+        } finally {
+            const left = transfers.get(account.xuid) - 1;
+            left ? transfers.set(account.xuid, left) : transfers.delete(account.xuid);
+        }
     } catch (e) {
         [status, body] = apiFailure(req, e);
         // Take in what is still coming, so the launcher gets to read why it was refused
@@ -5060,7 +5107,10 @@ setInterval(() => {
     }
 }, 10000).unref();
 
-api.listen(API_PORT, API_HOST, () => log(`api on ${TLS_CERT ? 'https' : 'http'}://${API_HOST}:${API_PORT}`));
+api.listen(API_PORT, API_HOST, () => {
+    fs.writeFile(PID_FILE, String(process.pid), (e) => e && log('server.pid not written:', e.message));
+    log(`api on ${TLS_CERT ? 'https' : 'http'}://${API_HOST}:${API_PORT}`);
+});
 relay.bind(RELAY_PORT, () => log(`relay on udp ${RELAY_PORT}`));
 storage.listen(STORAGE_PORT, () => log(`title storage on tcp ${STORAGE_PORT} from ${STORAGE_DIR}`));
 for (const s of [api, storage])

@@ -702,6 +702,162 @@ async function saving(a, b) {
     assert.ok(reply.version > last);
 }
 
+// What a save call answers, with nothing read back: opened as raw connections, to leave them hanging or hang up.
+const saveHeaders = (method, token, more = '') => `${method} /sync/v1/checkpoints HTTP/1.1\r\nHost: x\r\n` +
+    `Authorization: Bearer ${token}\r\n${more}\r\n`;
+function open(text) {
+    return new Promise((resolve, reject) => {
+        const s = net.connect(API, '127.0.0.1', () => s.write(text, () => resolve(s)));
+        s.on('error', reject).pause();
+    });
+}
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const putSave = (c, item, base, bytes) => callRaw('PUT', '/sync/v1/' + item, bytes, c.token,
+    { 'X-Base-Version': String(base), 'X-Changed-Seconds': '0' });
+const savesOf = async (c) => (await call('GET', '/sync/v1', undefined, c.token))[1].items;
+const versionOf = async (c, item) => ((await savesOf(c))[item] || { version: 0 }).version;
+const download = (c, item) => new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port: API,
+    path: '/sync/v1/' + item, headers: { Authorization: 'Bearer ' + c.token } }, (res) => {
+    let size = 0;
+    res.on('data', (d) => (size += d.length)).on('end', () => resolve([res.statusCode, size]));
+}).on('error', reject));
+
+// Downloads count for what was sent, and an account has a daily allowance of them.
+async function downloadLimits(a) {
+    await restart();
+    const size = 4 * 1024 * 1024;
+    assert.strictEqual((await putSave(a, 'checkpoints', await versionOf(a, 'checkpoints'), Buffer.alloc(size)))[0], 200);
+    assert.strictEqual((await putSave(a, 'settings', await versionOf(a, 'settings'), Buffer.alloc(500)))[0], 200);
+    const month = async () => (await call('GET', '/status'))[1].dataThisMonthMB;
+    let before = await month();
+    for (let i = 0; i < 40; i++)
+        (await open(saveHeaders('GET', a.token))).destroy();
+    await pause(200);
+    const hungUp = await month() - before;
+    assert.ok(hungUp < 40, `40 downloads of 4 MB that hung up at once counted as ${hungUp} MB`);
+
+    await restart(); // the allowance starts again
+    before = await month();
+    let got = 0, answer;
+    for (let i = 0; i < 40 && (answer = await download(a, 'checkpoints'))[0] === 200; i++)
+        got += answer[1];
+    assert.strictEqual(answer[0], 429);
+    assert.ok(got > 95 * 1024 * 1024 && got <= 100 * 1024 * 1024, got + ' bytes in a day');
+    const counted = await month() - before;
+    assert.ok(Math.abs(counted - got / 1048576) < 2, `${got} bytes sent, counted as ${counted} MB`);
+    assert.deepStrictEqual(await download(a, 'settings'), [200, 500], 'settings still go through');
+}
+
+// Two transfers at a time for an account, none that stands still, and the disk's reserve is left alone.
+async function transferLimits(a, b) {
+    const env = { TRANSFER_IDLE_MS: '700' };
+    await restart(env);
+    const base = await versionOf(a, 'checkpoints');
+    const other = Buffer.alloc(1000);
+    for (const text of [saveHeaders('PUT', a.token, `X-Base-Version: ${base}\r\nX-Changed-Seconds: 0\r\nContent-Length: 4000000\r\n`),
+        saveHeaders('GET', a.token)]) {
+        const stuck = [await open(text), await open(text)]; // sends nothing more, or reads nothing
+        await pause(200);
+        for (const refused of [await download(a, 'settings'), await putSave(a, 'settings', 1, other)])
+            assert.strictEqual(refused[0], 429, text.slice(0, 3));
+        const theirs = await versionOf(b, 'settings');
+        assert.strictEqual((await putSave(b, 'settings', theirs, other))[0], 200, 'another account is not held up');
+        await pause(1500);
+        assert.strictEqual((await download(a, 'settings'))[0], 200, 'closed after standing still: ' + text.slice(0, 3));
+        stuck.forEach((s) => s.destroy());
+    }
+    const folder = path.join(dir, 'data', 'saves', a.xuid);
+    assert.deepStrictEqual(fs.readdirSync(folder).filter((f) => f.endsWith('.part')), []);
+
+    // less disk free than the queue of reports leaves: no checkpoints of any size, but settings and deletions
+    await restart({ BOT_DATA_DISK_RESERVE_MB: String(2 ** 40) });
+    const [status, reply] = await putSave(a, 'checkpoints', base, other);
+    assert.deepStrictEqual([status, reply.error], [507, 'full']);
+    assert.strictEqual((await putSave(a, 'settings', await versionOf(a, 'settings'), other))[0], 200);
+    assert.strictEqual((await putSave(a, 'checkpoints', base, Buffer.alloc(0)))[0], 200);
+}
+
+// Things in data/saves that are not saves: the server starts, and everybody's saves are there.
+async function straySaves(a, b) {
+    const root = path.join(dir, 'data', 'saves');
+    const strays = [path.join(root, 'notes.txt'), path.join(root, '0009000000000001')];
+    const folders = [path.join(root, 'lost+found', 'x'), path.join(root, a.xuid, '0123456789abcdef.part'),
+        path.join(root, a.xuid, 'settings.99999999999999.1.zip')];
+    const before = [await savesOf(a), await savesOf(b)];
+    assert.ok(before.every((items) => items.settings));
+    await restart({}, undefined, () => {
+        strays.forEach((f) => fs.writeFileSync(f, 'x'));
+        folders.forEach((f) => fs.mkdirSync(f, { recursive: true }));
+    });
+    const versions = (list) => list.map((items) => Object.entries(items).map(([k, v]) => [k, v.version]).sort());
+    assert.deepStrictEqual(versions([await savesOf(a), await savesOf(b)]), versions(before));
+    for (const f of [...strays, ...folders])
+        assert.ok(fs.existsSync(f), 'left alone: ' + f);
+}
+
+// Ten machines for an account, and twenty approvals an hour. Removing is never limited.
+async function machineLimits(b) {
+    await restart();
+    const linked = [];
+    for (let i = 0; i < 9; i++)
+        await link(b.token, linked[i] = machine('linux'));
+    const ask = async (m) => (await linkJoin((await linkStart(b.token))[1].code, m))[1].number;
+    const extra = machine('mac');
+    let number = await ask(extra);
+    const file = JSON.stringify(accountsFile());
+    let [status, reply] = await linkAnswer(b.token, number, true);
+    assert.deepStrictEqual([status, reply.error], [409, 'too_many_machines']);
+    assert.strictEqual(JSON.stringify(accountsFile()), file, 'nothing written');
+    assert.strictEqual((await devices(extra.token))[0], 401);
+    await removeDevice(b.token, linked.pop().id);
+    assert.strictEqual((await linkAnswer(b.token, number, true))[0], 200, 'the same request, once there is room');
+    for (const m of (await devices(b.token))[1].machines.slice(1))
+        assert.strictEqual((await removeDevice(b.token, m.id))[0], 200);
+    for (let i = 10; i < 20; i++) {
+        const m = machine('linux');
+        await link(b.token, m);
+        assert.strictEqual((await removeDevice(b.token, m.id))[0], 200);
+    }
+    number = await ask(extra);
+    [status, reply] = await linkAnswer(b.token, number, true);
+    assert.deepStrictEqual([status, reply.error], [429, 'slow_down']);
+    assert.strictEqual((await devices(b.token))[1].machines.length, 1);
+    assert.strictEqual((await linkAnswer(b.token, number, false))[0], 200, 'cancelling still works');
+}
+
+// The owner's tool changes nothing while the server runs.
+async function toolWhileRunning(b) {
+    await restart();
+    const m = machine('mac');
+    await link(b.token, m);
+    assert.match(machinesTool(b.xuid), /mac/, 'looking is fine');
+    const file = JSON.stringify(accountsFile());
+    assert.throws(() => machinesTool(b.xuid, 'remove', m.id), /server is running/);
+    assert.throws(() => machinesTool(b.xuid, 'delete-saves'), /server is running/);
+    assert.strictEqual(JSON.stringify(accountsFile()), file);
+    assert.ok((await savesOf(b)).settings);
+    await restart({}, undefined, () => {
+        const theirs = path.join(dir, 'data', 'accounts.json.tmp'); // the server's temporary file, not the tool's
+        fs.writeFileSync(theirs, 'x');
+        machinesTool(b.xuid, 'remove', m.id);
+        assert.strictEqual(fs.readFileSync(theirs, 'utf8'), 'x');
+    });
+    assert.strictEqual((await devices(m.token))[0], 401);
+}
+
+// An account made just before an ordinary restart is kept (Windows has no such signal: there it is only ever killed).
+async function lastAccount() {
+    if (process.platform === 'win32')
+        return;
+    await restart();
+    const [, made] = await call('POST', '/xlive/v1/accounts', { gamertag: 'Just In Time' });
+    const stopped = new Promise((r) => server.once('exit', r));
+    server.kill('SIGTERM');
+    await stopped;
+    assert.ok(accountsFile().some((x) => x.xuid === made.xuid));
+    assert.ok(!fs.existsSync(path.join(dir, 'data', 'server.pid')));
+}
+
 async function main() {
     await new Promise((r) => setTimeout(r, 600));
     const a = console_('Alpha One', 1), b = console_('Bravo Two', 2);
@@ -2348,6 +2504,12 @@ async function main() {
 
     await linking(a, b);
     await saving(a, b);
+    await downloadLimits(a);
+    await transferLimits(a, b);
+    await straySaves(a, b);
+    await machineLimits(b);
+    await toolWhileRunning(b);
+    await lastAccount();
 
     console.log('smoke test passed');
 }

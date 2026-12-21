@@ -97,6 +97,8 @@ Signed-in calls carry `Authorization: Bearer <sign-in>`. Bodies and replies are 
 
 - A code lasts five minutes, works once, and is lost when the server restarts. Ten wrong codes an hour are allowed
   from each address.
+- An account has at most ten machines, counting the first (409 `too_many_machines` when approving), and at most
+  twenty approvals an hour (429 `slow_down`). Removing is never limited.
 - A machine can remove any machine linked after it. For the rest, stop the server and use
   `deploy/account-machines.js`, which also deletes an account's saves.
 - One machine of an account plays online at a time. Starting the game on another takes over, unless the first is in a
@@ -117,8 +119,10 @@ The launcher carries a player's settings and campaign checkpoints between their 
 - Files are kept in `DATA_DIR/saves/<xuid>/`, one for each item. The name holds the version and when it changed.
 - An upload names the version it started from. When two machines send at once, the first to finish is kept and the
   other is refused, so nothing is overwritten unseen.
-- All accounts together may use 1.5 GB (`SAVES_MAX_BYTES`). Past that, checkpoints are refused. Settings still go
-  through.
+- All accounts together may use 1.5 GB (`SAVES_MAX_BYTES`). Past that, or when the disk is down to the reserve the
+  report queue leaves (`BOT_DATA_DISK_RESERVE_MB`), checkpoints are refused. Settings still go through.
+- An account runs two transfers at a time and downloads up to 100 MB a day. Beyond either it gets 429 `slow_down`.
+  Settings still download after the daily limit. A transfer that stands still for 60 seconds is closed.
 
 ## Friends and game invites
 

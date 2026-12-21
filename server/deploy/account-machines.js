@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // List the machines an account is linked to, remove any of them, or delete the account's saves. Players remove
-// machines themselves in the launcher, but only ones linked after their own: this is for the rest. Run it while the
-// server is stopped, because the server writes these files itself.
+// machines themselves in the launcher, but only ones linked after their own: this is for the rest. It changes nothing
+// while the server is running, because the server writes these files itself.
 //
 // usage: sudo systemctl stop halo3-server
 //        sudo -u halo3 node account-machines.js /opt/halo3-server/data "<gamertag or xuid>" [remove <id> | delete-saves]
@@ -16,6 +16,10 @@ if (!dataDir || !who || extra.length || !(command === undefined || (command === 
     console.error('usage: node account-machines.js <data dir> "<gamertag or xuid>" [remove <id> | delete-saves]');
     process.exit(2);
 }
+if (command && serverRunning()) {
+    console.error('The server is running. Stop it first. Nothing changed.');
+    process.exit(1);
+}
 const file = path.join(dataDir, 'accounts.json');
 const accounts = JSON.parse(fs.readFileSync(file, 'utf8'));
 const account = accounts.find((a) => a.xuid === who.toUpperCase()) ||
@@ -23,6 +27,15 @@ const account = accounts.find((a) => a.xuid === who.toUpperCase()) ||
 if (!account) {
     console.error(`No account called "${who}".`);
     process.exit(1);
+}
+
+function serverRunning() {
+    try {
+        process.kill(+fs.readFileSync(path.join(dataDir, 'server.pid'), 'utf8'), 0); // 0: only asks if it is there
+        return true;
+    } catch (e) {
+        return e.code === 'EPERM'; // there, but another user's; otherwise no file, or no such process
+    }
 }
 
 if (command === 'remove') {
@@ -41,7 +54,7 @@ if (command === 'remove') {
     }
     account.devices = id === 'first' ? devices.slice(1) : devices.filter((d) => d.id !== id);
     fs.copyFileSync(file, `${file}.before-remove-${Date.now()}`);
-    const tmp = `${file}.tmp`;
+    const tmp = `${file}.machines.tmp`; // not the server's own
     fs.writeFileSync(tmp, JSON.stringify(accounts, null, 1), { mode: 0o600 });
     fs.renameSync(tmp, file);
     console.log(`Removed ${id}.`);
