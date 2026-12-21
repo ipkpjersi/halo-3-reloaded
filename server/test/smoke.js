@@ -387,8 +387,16 @@ async function linking(a, b) {
 
     // One machine plays online at a time.
     await restart(env);
-    const register = (token, fresh, machineId = 'FA00020000000001') => call('POST', '/xlive/v1/players',
-        { xuid: a.xuid, machineId, macAddress: '020000000001', ...(fresh ? { newInstance: true } : {}) }, token);
+    const send = (token, newInstance, machineId = 'FA00020000000001') => call('POST', '/xlive/v1/players',
+        { xuid: a.xuid, machineId, macAddress: '020000000001', ...(newInstance ? { newInstance } : {}) }, token);
+    const signIn = (token) => call('POST', '/xlive/v1/accounts', { gamertag: a.name }, token);
+    // fresh: a real start of the game signs in first. retry: a refused game sends newInstance again on its own.
+    const register = async (token, fresh, machineId) => {
+        if (fresh)
+            await signIn(token);
+        return send(token, fresh, machineId);
+    };
+    const retry = (token) => send(token, true);
     const sid = 'AB00000000000001', session = `${T}/sessions/${sid}`;
     const host = { sessionId: sid, flags: 8, publicSlots: 8, privateSlots: 0, xnaddr: b64(36, 7), xnkey: b64(16, 9) };
     const refused = async (token) => {
@@ -430,6 +438,41 @@ async function linking(a, b) {
     assert.strictEqual((await register(mac.token, true))[0], 409);
     await theirPlayers('leave', { xuids: [a.xuid] });
     assert.strictEqual((await register(mac.token, true))[0], 200);
+    // the lobby above refused a start: its retry cannot take the account from an idle machine, only a new start can
+    assert.strictEqual((await register(pc, true))[0], 200);
+    assert.strictEqual((await call('POST', `${T}/sessions`, host, pc))[0], 200);
+    assert.strictEqual((await register(mac.token, true))[0], 409);
+    assert.strictEqual((await call('DELETE', session, undefined, pc))[0], 200);
+    for (let i = 0; i < 3; i++) {
+        [status, reply] = await retry(mac.token);
+        assert.deepStrictEqual([status, reply.error], [409, 'other_machine'], 'a retry takes nothing over');
+    }
+    assert.strictEqual((await register(pc, false))[0], 200, 'the machine that is online keeps the account');
+    assert.strictEqual((await register(mac.token, true))[0], 200, 'a new start takes over');
+    // the machine it was taken from: its retries do not take it back either
+    assert.strictEqual((await retry(pc))[0], 409);
+    assert.strictEqual((await register(mac.token, false))[0], 200);
+    // a retry gets in once the account is free
+    await new Promise((r) => setTimeout(r, 1600));
+    assert.strictEqual((await retry(pc))[0], 200);
+    // signing in twice is still one takeover
+    await signIn(mac.token);
+    assert.strictEqual((await register(mac.token, true))[0], 200);
+    assert.strictEqual((await register(pc, true))[0], 200);
+    assert.strictEqual((await retry(mac.token))[0], 409);
+    // the server restarts between the two calls: refused while the other machine is online, then in, by itself or by
+    // starting again
+    for (const again of [
+        async () => { await new Promise((r) => setTimeout(r, 1600)); return retry(mac.token); },
+        () => register(mac.token, true),
+    ]) {
+        await signIn(mac.token);
+        await restart(env);
+        assert.strictEqual((await register(pc, false))[0], 200);
+        assert.strictEqual((await retry(mac.token))[0], 409);
+        assert.strictEqual((await again())[0], 200);
+    }
+
     // the first machine's finished match still counts, though the other one is online by now
     const stats = { xuid: a.xuid, views: [{ viewId: 3, properties: [{ id: '10000010', value: 1 }] }] };
     const played = async () => (await call('POST', `${T}/stats/read`,

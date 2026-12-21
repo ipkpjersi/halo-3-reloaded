@@ -642,6 +642,10 @@ function launcherAccount(req) {
 // One machine of an account plays online at a time: while the sign-in that registered the player is online, the
 // account's other sign-ins are refused. routePlayers says when another machine takes over.
 const heldElsewhere = (req, xuid) => !!online(xuid) && players.get(xuid).signIn !== req.signIn;
+// Sign-ins that may take their account over. The game signs in (POST /accounts) at every start, and its next newInstance
+// uses that up: a game that was refused sends newInstance again a minute later, and that is not a new start. In memory:
+// after a restart of the server a game waits until the account is free, or is started again.
+const mayTakeOver = new Set();
 const otherMachine = () => new HttpError(409, 'other_machine', 'This account is online on another machine.');
 function authPlaying(req) {
     const account = authAccount(req);
@@ -741,6 +745,7 @@ function routeAccounts(req, body) {
         throw new HttpError(401, 'unauthorized', 'Your sign-in was not recognised.');
     const wanted = typeof body.gamertag === 'string' ? body.gamertag.trim() : '';
     if (presented) {
+        mayTakeOver.add(req.signIn);
         // A name given by the server's owner (deploy/rename-account.js) stays: the game keeps sending the old one,
         // and gets the new one back, which it then saves and uses.
         if (presented.nameLocked)
@@ -906,6 +911,7 @@ function routeDeviceRemove(req, body) {
         const removed = machines[at];
         setDevices(account, account.devices.filter((x) => x !== removed));
         byToken.delete(removed.tokenHash);
+        mayTakeOver.delete(removed.tokenHash);
         if ((players.get(account.xuid) || {}).signIn === removed.tokenHash) {
             leaveSessions(account.xuid);
             players.delete(account.xuid);
@@ -1421,7 +1427,8 @@ function routePlayers(req, body) {
         if (!account || account.xuid !== xuid)
             throw new HttpError(401, 'unauthorized', 'Sign in again.');
         // Starting the game on another machine takes the account over, unless it is in a lobby or a match.
-        if (heldElsewhere(req, xuid) && (body.newInstance !== true || sessionsOf(xuid).size))
+        const starting = body.newInstance === true && mayTakeOver.delete(req.signIn);
+        if (heldElsewhere(req, xuid) && (!starting || sessionsOf(xuid).size))
             throw otherMachine();
         if (players.has(xuid) && players.get(xuid).signIn !== req.signIn)
             leaveSessions(xuid); // what the machine before this one left behind

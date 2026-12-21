@@ -102,7 +102,8 @@ Signed-in calls carry `Authorization: Bearer <sign-in>`. Bodies and replies are 
 - A machine can remove any machine linked after it. For the rest, stop the server and use
   `deploy/account-machines.js`, which also deletes an account's saves.
 - One machine of an account plays online at a time. Starting the game on another takes over, unless the first is in a
-  lobby or a match. The refused machine gets 409 `other_machine` for registration, session and relay ticket calls.
+  lobby or a match. Each `POST /accounts`, which the game sends at every start, allows one takeover, and the next
+  `newInstance` uses it: a refused game that tries again by itself takes nothing. The refused machine gets 409 `other_machine` for registration, session and relay ticket calls.
   Session `stats` calls always go through, so a finished match counts.
 
 ### Saves
