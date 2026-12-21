@@ -877,7 +877,7 @@ typedef struct {
 
 static DWORD WINAPI update_check_proc(LPVOID param) {
     UpdateLook *look = param;
-    int code = run_update_script(look->manual, 1, 1, NULL, g_cfg.local_version, NULL, update_check_said, &look->found);
+    int code = run_updater(look->manual, 1, 1, 0, g_cfg.local_version, NULL, update_check_said, &look->found);
     if (!code && !look->found.current[0]) code = 15;
     if (!PostMessageW(look->window, WM_APP_CHECKED, (WPARAM)code, (LPARAM)look)) {
         free(look->found.notes);
@@ -984,20 +984,13 @@ static void choose_version(int beta) {
 // a thread of its own, and the window shows how far it is.
 static DWORD WINAPI update_install_proc(LPVOID param) {
     (void)param;
-    wchar_t name[64];
-    format_wide(name, 64, L"Local\\Halo3UpdateCancel-%lu", GetCurrentProcessId());
-    wchar_t script[PATH_CAP], version[128] = {0};
-    int code = 17;
-    if (!repair_mode || write_repair_script(script, version)) {
-        code = run_update_script(1, 1, 0, repair_mode ? script : NULL, repair_mode ? version : g_cfg.local_version,
-                                 g_ui.update_cancel ? name : NULL, update_install_said, &install_result);
-        if (repair_mode) {
-            DeleteFileW(script);
-            if (code == 10 || code == 21) {
-                if (!updater_matches_launcher(version)) code = 15;
-                else health_check_feed(version);
-            }
-        }
+    wchar_t version[128];
+    if (!repair_mode) wcscpy(version, g_cfg.local_version);
+    else embedded_version(version);
+    int code = run_updater(1, 1, 0, repair_mode != REPAIR_NONE, version, g_ui.update_cancel, update_install_said, &install_result);
+    if (repair_mode && (code == 10 || code == 21)) {
+        if (!version_matches_launcher(version)) code = 15;
+        else health_check_feed(version);
     }
     PostMessageW(g_ui.hwnd, WM_APP_UPDATED, (WPARAM)code, 0);
     return 0;
@@ -1007,12 +1000,11 @@ static void start_update_install(void) {
     if (g_ui.busy || (!g_ui.upgrade_reloaded && !repair_mode && !g_ui.update_version[0])) return;
     end_name_edit(0);
     ZeroMemory(&install_result, sizeof(install_result));
-    wchar_t name[64], stage[128];
-    format_wide(name, 64, L"Local\\Halo3UpdateCancel-%lu", GetCurrentProcessId());
+    wchar_t stage[128];
     if (g_ui.upgrade_reloaded) wcscpy(stage, L"Upgrading to Halo Reloaded");
     else if (repair_mode) wcscpy(stage, L"Repair game files");
     else format_wide(stage, 128, L"Updating to %ls", g_ui.update_version);
-    g_ui.update_cancel = CreateEventW(NULL, TRUE, FALSE, name);
+    g_ui.update_cancel = CreateEventW(NULL, TRUE, FALSE, NULL);
     g_ui.notes_open = 0;
     g_ui.busy = 1;
     g_ui.updating = UPDATE_STARTING;
@@ -1507,7 +1499,6 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                                                     : L"You're up to date on the Release channel.") :
                           wp == 13 ? L"This is a test build, so it does not update itself." :
                           wp == 15 ? L"The updater did not verify this copy. Choose Repair game files." :
-                          wp == 16 ? L"PowerShell could not start. Check application restrictions." :
                           wp == 12 ? L"The release is missing Windows files. Try again later." :
                           wp == 11 ? L"Could not check for an update. Is this PC connected to the internet?" :
                                      L"The update check did not work. Try again later.";
@@ -1563,7 +1554,7 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     read_small_text_file(path, g_cfg.shader_abi, 64);
                 if (join_path(path, PATH_CAP, g_cfg.here_dir, L"VERSION"))
                     read_small_text_file(path, g_cfg.local_version, 128);
-                g_ui.can_update = updater_path(path) && updater_matches_launcher(g_cfg.local_version);
+                g_ui.can_update = updates_itself() && version_matches_launcher(g_cfg.local_version);
                 start_setup_worker();
             } else {
                 repair_mode = REPAIR_NONE;
@@ -1881,9 +1872,8 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
         SendMessageW(g_ui.edit_profile, EM_SETLIMITTEXT, GAMERTAG_MAX, 0);
     }
 
-    wchar_t updater[PATH_CAP];
-    int updater_ok = updater_matches_launcher(g_cfg.local_version);
-    g_ui.can_update = updater_ok && updater_path(updater) && g_cfg.local_version[0] && wcscmp(g_cfg.local_version, L"unknown") != 0;
+    int updater_ok = version_matches_launcher(g_cfg.local_version);
+    g_ui.can_update = updater_ok && updates_itself() && g_cfg.local_version[0] && wcscmp(g_cfg.local_version, L"unknown") != 0;
 
     g_ui.ready_to_play = check_setup_ready(NULL, 0);
     g_ui.dlc_loaded = check_odst_dlc_installed();

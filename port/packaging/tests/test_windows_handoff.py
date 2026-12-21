@@ -1,4 +1,4 @@
-"""Run the Windows upgrade worker and handoff script in an offline portable install."""
+"""Run the Windows upgrade worker and handoff in an offline portable install."""
 import os
 from pathlib import Path
 import shutil
@@ -6,6 +6,8 @@ import subprocess
 import tempfile
 import unittest
 import uuid
+
+import windows_updater
 
 
 PACKAGING = Path(__file__).resolve().parents[1]
@@ -22,18 +24,8 @@ class WindowsHandoff(unittest.TestCase):
         (cls.root / "portable.txt").touch()
         cls.driver = cls.root / "Halo3.exe"
         subprocess.run(["gcc", "-std=gnu11", "-DHALO3_RELEASE_BUILD", "-Wall", "-Wextra",
-                        str(PACKAGING / "tests/launcher_handoff_windows.c"), "-o", str(cls.driver),
-                        "-lgdi32", "-lshell32", "-lcomdlg32", "-lole32", "-ladvapi32"], check=True)
-
-        # Keep the real report and handoff code. Omit all network and game update
-        # functions and resolve the installed launcher only inside the fixture.
-        script = (PACKAGING / "update-windows.ps1").read_text(encoding="utf-8")
-        script = (script[:script.index("function ConvertFrom-LauncherPointer")] +
-                  script[script.index("function New-LauncherStartInfo"):script.index("function Get-BuildVersion")])
-        local = "[Environment]::GetFolderPath('LocalApplicationData')"
-        if script.count(local) != 1:
-            raise ValueError("Expected one launcher install path")
-        (cls.root / "bin/update.ps1").write_text(script.replace(local, "$InstallDir"), encoding="utf-8")
+                        str(PACKAGING / "tests/launcher_handoff_windows.c"), "-o", str(cls.driver)] + windows_updater.LIBS, check=True)
+        (cls.root / "bin/update.ps1").touch()
         app = cls.root / "Programs/Halo Reloaded/launcher"
         app.mkdir(parents=True)
         os.link(cls.driver, app / "HaloReloaded.exe")

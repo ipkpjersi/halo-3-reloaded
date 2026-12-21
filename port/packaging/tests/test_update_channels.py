@@ -10,11 +10,12 @@ import tempfile
 import threading
 import unittest
 
+import windows_updater
+
 
 PACKAGING = Path(__file__).resolve().parents[1]
 GIT_BASH = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe"
 BASH = str(GIT_BASH) if os.name == "nt" and GIT_BASH.exists() else shutil.which("bash")
-POWERSHELL = shutil.which("powershell.exe") or shutil.which("pwsh")
 
 
 def release(tag, *, draft=False, complete=True):
@@ -69,10 +70,13 @@ class Channels(unittest.TestCase):
         self.assertIn(expect, result.stdout)
         self.assertTrue(set(self.server.requests) <= {"/stable", "/list"})
 
-    @unittest.skipUnless(POWERSHELL, "PowerShell required")
+    @unittest.skipUnless(windows_updater.CAN_BUILD, "Windows with MinGW required")
     def test_windows(self):
-        cmd = [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-               "-File", str(PACKAGING / "update-windows.ps1"), "-InstallDir", str(self.root),
+        built = tempfile.TemporaryDirectory()
+        self.addCleanup(built.cleanup)
+        (self.root / "bin").mkdir()
+        (self.root / "bin/update.ps1").touch()
+        cmd = [str(windows_updater.build(built.name)), "-InstallDir", str(self.root),
                "-Report", "-CheckOnly", "-CurrentVersion", "v0.20.4"]
         self.check(cmd, 0, "CURRENT v0.20.4")
         self.assertEqual(self.server.requests, ["/stable"])
@@ -97,7 +101,7 @@ class Channels(unittest.TestCase):
         self.check(cmd, 20, "LATEST v0.21.4")
         self.server.pages["/stable"] = {"tag_name": "oops"}
         self.check(cmd, 11)
-        self.assertFalse(list(self.root.iterdir()))
+        self.assertEqual([p.name for p in self.root.rglob("*")], ["bin", "update.ps1"])
 
     @unittest.skipUnless(os.name == "nt" and shutil.which("windres") and shutil.which("gcc"),
                          "Windows with MinGW required")
@@ -114,7 +118,7 @@ class Channels(unittest.TestCase):
         subprocess.run(["windres", "test.rc", "test.o"], cwd=root, check=True)
         subprocess.run(["gcc", "-std=gnu11", "-DHALO3_RELEASE_BUILD", "-Wall", "-Wextra",
                         str(PACKAGING / "tests/launcher_health_windows.c"), "test.o",
-                        "-o", "Halo3.exe", "-lgdi32", "-lshell32", "-lcomdlg32", "-lole32", "-ladvapi32"],
+                        "-o", "Halo3.exe"] + windows_updater.LIBS,
                        cwd=root, check=True)
         files = {"Halo3.exe": (root / "Halo3.exe").read_bytes(), "VERSION": version + b"\n",
                  "bin/update.ps1": updater}

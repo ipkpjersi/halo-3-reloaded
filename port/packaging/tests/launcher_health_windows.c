@@ -1,5 +1,5 @@
 // Driver for test_update_channels.py. Run only inside the synthetic install.
-// Exercise the real Win32 resources, worker, pipe protocol and support report.
+// Exercise the real Win32 resources, worker, updater and support report.
 #include "../launcher_windows.c"
 #include <assert.h>
 
@@ -8,7 +8,7 @@ int main(void) {
     assert(GetEnvironmentVariableW(L"HALO3_UPDATE_API_URL", NULL, 0));
     assert(GetEnvironmentVariableW(L"HALO3_UPDATE_BETA_API_URL", NULL, 0));
     InitializeCriticalSection(&g_ui.lock);
-    assert(!updater_matches_launcher(g_cfg.local_version));
+    assert(!version_matches_launcher(g_cfg.local_version));
     assert(follows_beta()); // no VERSION or channel preference
     health_start();
     assert(health.data_writable && health.interrupted);
@@ -18,7 +18,7 @@ int main(void) {
     assert(PeekMessageW(&result, NULL, WM_APP_UPDATED, WM_APP_UPDATED, PM_REMOVE));
     assert(result.wParam == 10);
     health_programs_done((int)result.wParam);
-    assert(updater_matches_launcher(health.version));
+    assert(version_matches_launcher(health.version));
     assert(health.feed_code == 20 && !wcscmp(g_ui.update_version, L"v0.21.0-beta.24"));
     wchar_t report[2048];
     health_report(report);

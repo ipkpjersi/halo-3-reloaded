@@ -16,7 +16,7 @@ class DiscLocation(unittest.TestCase):
         cls.driver = Path(tmp.name) / "test.exe"
         subprocess.run(["gcc", "-std=gnu11", "-municode", "-DHALO3_RELEASE_BUILD", "-Wall", "-Wextra",
                         str(Path(__file__).with_name("launcher_disc_windows.c")), "-o", str(cls.driver),
-                        "-lgdi32", "-lshell32", "-lcomdlg32", "-lole32", "-ladvapi32"], check=True)
+                        "-lgdi32", "-lshell32", "-lcomdlg32", "-lole32", "-ladvapi32", "-lwinhttp", "-lbcrypt"], check=True)
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

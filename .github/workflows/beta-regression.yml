@@ -54,6 +54,8 @@ jobs:
           python -B port/packaging/tests/test_import_360.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B port/packaging/tests/test_windows_disc.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B port/packaging/tests/test_windows_update.py
       - name: Check precision rounds and moving player contacts
         run: |
           clang++ -std=c++17 -O1 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -DHALO3_64BIT -Iinclude -isystem port/sdk/include -idirafter port/sdk/xbox-api/include port/tools/tests/hit_registration.cpp -o hit_registration.exe

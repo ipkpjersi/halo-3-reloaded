@@ -13,33 +13,29 @@ int main(int argc, char **argv) {
         if (!GetModuleFileNameW(NULL, self, PATH_CAP)) return 1;
         STARTUPINFOW si = {0};
         si.cb = sizeof(si);
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdOutput = si.hStdError = GetStdHandle(STD_OUTPUT_HANDLE);
         PROCESS_INFORMATION pi;
-        if (!CreateProcessW(self, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return 1;
+        if (!CreateProcessW(self, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return 1;
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--upgraded")) {
-        // Hold the inherited writer until the old launcher requests WM_CLOSE.
+        // The new window stays open until the old launcher requests WM_CLOSE.
         // Bound the wait so even a regressed launcher can finish the test.
         HANDLE done = OpenEventW(SYNCHRONIZE, FALSE, closed);
         HANDLE ack = OpenEventW(EVENT_MODIFY_STATE, FALSE, confirmed);
-        if (GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_PIPE ||
-            WaitForSingleObject(done, 4000) != WAIT_OBJECT_0) return 1;
+        if (WaitForSingleObject(done, 4000) != WAIT_OBJECT_0) return 1;
         return SetEvent(ack) ? 0 : 1;
     }
     if (argc != 1 || !init_defaults() || !g_cfg.portable_mode) return 1;
+    if (!join_path(reloaded_app_dir, PATH_CAP, g_cfg.here_dir, L"Programs\\Halo Reloaded\\launcher")) return 1;
     HANDLE done = CreateEventW(NULL, TRUE, FALSE, closed);
     HANDLE ack = CreateEventW(NULL, TRUE, FALSE, confirmed);
     if (!done || !ack) return 1;
     InitializeCriticalSection(&g_ui.lock);
     g_ui.busy = g_ui.upgrade_reloaded = g_ui.launch_after_ui = 1;
     if (getenv("TEST_CANCEL")) {
-        wchar_t name[64];
-        format_wide(name, 64, L"Local\\Halo3UpdateCancel-%lu", GetCurrentProcessId());
-        g_ui.update_cancel = CreateEventW(NULL, TRUE, TRUE, name);
+        g_ui.update_cancel = CreateEventW(NULL, TRUE, TRUE, NULL);
     }
     update_install_proc(NULL);
     MSG result;

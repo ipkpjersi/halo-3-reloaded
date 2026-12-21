@@ -13,8 +13,7 @@ static wchar_t last_update_failure[256];
 static const wchar_t *install_error(int code, const InstallResult *result) {
     if (code == 14) return L"Cancelled before installation.";
     if (code == 15) return L"Updater or version mismatch. Choose Repair game files.";
-    if (code == 16) return L"Windows could not start PowerShell. Check application restrictions.";
-    if (code == 17 || !strcmp(result->issue, "write"))
+    if (!strcmp(result->issue, "write"))
         return L"Cannot write to the install folder. Check permissions and free space.";
     if (!strcmp(result->issue, "busy")) return L"Another update or repair is running. Close other launchers and retry.";
     if (!strcmp(result->issue, "rollback")) return L"Restore incomplete. Keep the update backups and run Repair game files.";
@@ -29,7 +28,7 @@ static const wchar_t *install_error(int code, const InstallResult *result) {
     if (!strcmp(result->issue, "beta")) return L"Could not verify the Beta feed. Try Check for update later.";
     if (code == 11) return L"Could not reach the release or download its files. Check your connection.";
     if (code == 13) return L"This build has no supported release tag.";
-    if (code != 12) return L"The updater stopped unexpectedly. Check PowerShell and application restrictions.";
+    if (code != 12) return L"The updater stopped unexpectedly. Try again.";
     return L"Could not install program files. Close the game and other launchers, then retry.";
 }
 
@@ -95,7 +94,7 @@ static void health_check_feed(const wchar_t *version) {
     ui_set_status(0, 0, NULL, L"Checking the selected update channel...");
     health.checked = 1;
     UpdateFound *found = &health.found;
-    int code = run_update_script(1, 1, 1, NULL, version, NULL, update_check_said, found);
+    int code = run_updater(1, 1, 1, 0, version, NULL, update_check_said, found);
     if ((!code && !found->current[0]) || (code == 20 && !found->version[0])) code = 15;
     health.feed_code = code;
     if (code == 20) format_wide(health.feed, 256, L"%ls available. Choose Update available to install.", found->version);
