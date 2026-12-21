@@ -102,7 +102,23 @@ The operator's Windows task runs at sign-in and every 15 minutes with the intera
 
 The sender serialises transfers, rotates legacy summary logs, accepts new immutable summaries and drains completed recording pairs and diagnostics. Fresh sidecars settle for ten seconds. It waits an hour for an unpaired recording or metadata file. The collector stages batches, flushes the local files, requests write-through moves on Windows, rereads SHA-256 at the final paths and verifies a durable receipt before acknowledging. The sender rechecks the source hashes, unlinks acknowledged files, syncs their directories and returns removal and backlog counts. A lost acknowledgement leaves a safe retry. A conflict, damaged receipt, insufficient space or unverifiable transfer stops the batch. Previously verified files can be received again. New or incomplete files can remain until a later run.
 
-The operator archive is the working copy. Preserve its receipts and protect local access and backups. The collector reserves 5 GiB locally and rotates its status log at 1 MiB. Its remit is the telemetry spool. Separate service records, player accounts, logs and existing backups are outside that scope. A zero backlog is a point-in-time observation.
+The operator archive is the working copy. The collector also removes sets that have been reviewed and replaced, as described below. Preserve its receipts and protect local access and backups. The collector reserves 5 GiB locally and rotates its status log at 1 MiB. Its remit is the telemetry spool. Separate service records, player accounts, logs and existing backups are outside that scope. A zero backlog is a point-in-time observation.
+
+## Removing replaced data
+
+The archive holds two sets for the beta releases and two for the stable releases: the newest one, and the one before it to compare with. A set is everything one version sent. A version with fewer than 20 recordings stays but does not count as one of the two.
+
+```powershell
+python -B telemetry_retire.py D:\data\halo3-telemetry
+python -B telemetry_retire.py D:\data\halo3-telemetry --reviewed 1.0.0-beta.12 --note "what was found, and what was changed"
+python -B telemetry_retire.py D:\data\halo3-telemetry --apply
+```
+
+1. Review the newest set against the one before it, and make the changes it calls for.
+2. Mark the version with `--reviewed`. This covers every release before it on the same channel. `review` in the list means old, but not marked yet.
+3. The next collection removes marked sets that are no longer one of the two. `--apply` does it at once. Data that arrives late from a removed version goes the same way.
+
+The totals of each removed set stay in `history/<version>.json`, without player hashes, and the notes in `history/reviewed.json`. Recordings, summaries, diagnostics and their receipts are deleted, not moved. Development builds and versions without a recording go once they are older than the oldest beta set kept. An interrupted removal is completed by the next run.
 
 ## Reproducible checks
 
@@ -111,6 +127,7 @@ From the repository root, run the following serially.
 ```powershell
 python -B port/tools/tests/game_diagnostics.py --server
 python -B port/tools/tests/telemetry_collect.py
+python -B port/tools/tests/telemetry_retire.py
 python -B port/tools/tests/hit_evidence.py
 python -B port/tools/tests/bot_reconstruction.py
 ```
