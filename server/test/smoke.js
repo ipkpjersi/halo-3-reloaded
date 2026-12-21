@@ -196,8 +196,20 @@ function header(type, mac) {
     return b;
 }
 
+// The server answers: a busy machine may need longer than usual to start it.
+async function started() {
+    for (const from = Date.now(); ; await new Promise((r) => setTimeout(r, 50))) {
+        try {
+            return await call('GET', '/status');
+        } catch (e) {
+            if (Date.now() - from > 20000)
+                throw e;
+        }
+    }
+}
+
 async function main() {
-    await new Promise((r) => setTimeout(r, 600));
+    await started();
     const a = console_('Alpha One', 1), b = console_('Bravo Two', 2);
 
     // sign-in: create, taken, invalid, resume
@@ -786,7 +798,7 @@ async function main() {
         fs.writeFileSync(f, JSON.stringify(list));
     }
     server = start();
-    await new Promise((r) => setTimeout(r, 600));
+    await started();
     [st, body] = await call('POST', '/xlive/v1/accounts', { gamertag: c.name }, c.token);
     assert.deepStrictEqual([st, body.xuid, body.gamertag], [200, c.xuid, 'Lost To A Bot'], 'the game sends the old name back');
     [st, body] = await call('POST', '/xlive/v1/accounts', { gamertag: 'Something Nicer' }, c.token);
