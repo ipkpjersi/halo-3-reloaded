@@ -60,6 +60,7 @@ struct game_state_header;
 
 extern "C" void game_state_allocate_buffer(void);
 extern "C" bool game_state_saved_game_header_valid(const game_state_header *header);
+bool game_state_header_valid(s_game_state_header *header);
 extern "C" void game_state_update_hash(unsigned char clear_header, void *address);
 extern "C" bool game_state_saved_game_matches_session(const game_state_header *header);
 extern "C" int game_state_compute_hash_async(void);
