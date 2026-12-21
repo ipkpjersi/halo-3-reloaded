@@ -89,6 +89,16 @@ void c_gui_list_widget::post_initialize()
 {
     this->c_gui_widget::post_initialize();
 }
+#if !defined(_XBOX) || defined(__clang__)
+// The scroll arrows' "no additional items" animation (hidden_125) has one keyframe, so it never finishes: an arrow
+// hidden at an end of the list stayed hidden after scrolling away, until the next step towards that end.
+static void list_indicator_end_no_additional_items(c_gui_bitmap_widget *indicator, bool has_more)
+{
+    if (indicator != 0 && has_more)
+        indicator->get_animated_state()->animation_state_flags &= ~(1ui64 << _animation_state_indicator_activated_no_additional_items);
+}
+#endif
+
 // @address 0x4fb6d8 ?update@c_gui_list_widget@@UAAXK@Z
 void c_gui_list_widget::update(unsigned long current_milliseconds)
 {
@@ -111,6 +121,10 @@ void c_gui_list_widget::update(unsigned long current_milliseconds)
     if (this->m_more_items_following_indicator != 0 && (this->m_last_scroll_direction == 1 || this->m_last_scroll_direction == 3)) {
         ((c_gui_widget *)this->m_more_items_following_indicator)->start_animation_at_time((e_animation_state)(20 + !has_following), (unsigned long)-1, false);
     }
+#if !defined(_XBOX) || defined(__clang__)
+    list_indicator_end_no_additional_items(this->m_more_items_preceeding_indicator, has_previous);
+    list_indicator_end_no_additional_items(this->m_more_items_following_indicator, has_following);
+#endif
     this->m_last_scroll_direction = 0;
     if (this->m_is_submenu_that_needs_disposal) {
         c_gui_list_widget *submenu = gui_widget_get_parent_list_widget(this);
