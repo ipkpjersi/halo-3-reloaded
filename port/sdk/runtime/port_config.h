@@ -78,8 +78,9 @@ enum port_setting {
     PORT_SETTING_BOT_BACKFILL,  // [network] bot_backfill   HALO3_BOT_BACKFILL   normal | delay | off             (live)
     PORT_SETTING_CAMPAIGN_BOTS, // [network] campaign_bots 0..3 (live)
     PORT_SETTING_CUSTOM_BOTS,   // [network] custom_bots    HALO3_CUSTOM_BOTS    0..15                            (live)
-    PORT_SETTING_DIAGNOSTICS, // [network] diagnostics HALO3_DIAGNOSTICS off | local | share (restart to enable)
-    PORT_SETTING_BOT_TELEMETRY, // [network] bot_telemetry  HALO3_BOT_TELEMETRY  off | summary | full             (live)
+    PORT_SETTING_DIAGNOSTICS, // [network] diagnostics HALO3_DIAGNOSTICS auto | off | local | share (restart to enable)
+    PORT_SETTING_BOT_TELEMETRY, // [network] bot_telemetry  HALO3_BOT_TELEMETRY  auto | off | summary | full      (live)
+    PORT_SETTING_SHARING_CHOSEN, // [network] sharing_chosen 0 | 1: the player has seen or changed the two above
     PORT_SETTING_UPNP,          // [network] upnp           HALO3_UPNP           1 | 0                            (live)
     PORT_SETTING_LOBBY_FRIENDS, // [network] lobby_friends  HALO3_LOBBY_FRIENDS  0 | 1                            (live)
     PORT_SETTING_CAMPAIGN_LEADER, // [network] campaign_prefer_leader HALO3_CAMPAIGN_PREFER_LEADER 0 | 1      (live)
@@ -208,9 +209,11 @@ PORT_MS_ABI int port_config_campaign_bots(void);
 PORT_MS_ABI int port_config_custom_bots(void); // 0..15 bots in Custom Games lobbies
 PORT_MS_ABI int port_config_custom_bots_locked(void);
 PORT_MS_ABI void port_config_set_custom_bots(int count);
+// auto (the default) shares everything on a beta build. Stable builds keep diagnostics off and send match summaries.
 PORT_MS_ABI int port_config_diagnostics(void);
 PORT_MS_ABI unsigned port_config_bot_telemetry_epoch(void);
-PORT_MS_ABI int port_config_bot_telemetry(void); // 0 off, 1 summary (default), 2 full recording
+PORT_MS_ABI int port_config_bot_telemetry(void); // 0 off, 1 summary, 2 full recording
+int port_config_sharing_notice(void); // 1 once: a beta build is sharing by default and the player has not been told
 // [audio] bot_voice_commands: 1 when the host's bots take spoken squad commands from the microphone (default 0).
 PORT_MS_ABI int port_config_bot_voice(void);
 PORT_MS_ABI int port_config_bot_voice_feedback(void);

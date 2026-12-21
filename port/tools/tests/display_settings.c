@@ -175,6 +175,63 @@ static int check_context_settings(void)
     return 0;
 }
 
+static void restart_with(const char *version, const char *text)
+{
+    launch_name = "HALO3_RELEASE_VERSION";
+    launch_value = version;
+    if (text) strcpy(ini, text);
+    memset(&g_config, 0, sizeof(g_config));
+    port_config_init();
+}
+
+// Beta builds share unless the player says no. A stable build reading the same file does not.
+static int check_sharing_defaults(void)
+{
+    static const char beta[] = "v1.0.0-beta.14", stable[] = "v1.0.0";
+    char saved[CONFIG_TEXT_MAX];
+    strcpy(saved, ini);
+
+    restart_with(beta, "[network]\n");
+    CHECK(port_config_diagnostics() == 2 && port_config_bot_telemetry() == 2);
+    CHECK(port_config_sharing_notice() && !port_config_sharing_notice());
+    restart_with(beta, 0);
+    CHECK(port_config_diagnostics() == 2 && port_config_bot_telemetry() == 2 && !port_config_sharing_notice());
+    restart_with(stable, 0);
+    CHECK(port_config_diagnostics() == 0 && port_config_bot_telemetry() == 1 && !port_config_sharing_notice());
+    restart_with("", 0);
+    CHECK(port_config_diagnostics() == 0 && port_config_bot_telemetry() == 1);
+
+    // Turning either off holds across restarts and Reset PC Defaults.
+    restart_with(beta, "[network]\n");
+    CHECK(port_config_set(PORT_SETTING_DIAGNOSTICS, "off") == 1 && !port_config_save());
+    restart_with(beta, 0);
+    CHECK(port_config_diagnostics() == 0 && port_config_bot_telemetry() == 2);
+    CHECK(port_config_set(PORT_SETTING_BOT_TELEMETRY, "off") == 1 && !port_config_save());
+    port_settings_reset_defaults();
+    restart_with(beta, 0);
+    CHECK(port_config_diagnostics() == 0 && port_config_bot_telemetry() == 0 && !port_config_sharing_notice());
+
+    // Files from earlier builds: their written defaults follow the build, their choices stay.
+    restart_with(beta, "[network]\n; summary (default, match stats)\nbot_telemetry = summary\ndiagnostics = off\n");
+    CHECK(port_config_diagnostics() == 2 && port_config_bot_telemetry() == 2 && port_config_sharing_notice());
+    restart_with(beta, "[network]\n; bots: off (default), summary (~15 KB)\nbot_telemetry = off\n");
+    CHECK(port_config_diagnostics() == 2 && port_config_bot_telemetry() == 2 && port_config_sharing_notice());
+    restart_with(beta, "[network]\n; summary (default, match stats)\nbot_telemetry = off\ndiagnostics = off\n");
+    CHECK(port_config_diagnostics() == 0 && port_config_bot_telemetry() == 0 && !port_config_sharing_notice());
+    restart_with(beta, "[network]\nbot_telemetry = full\ndiagnostics = local\n");
+    CHECK(port_config_diagnostics() == 1 && port_config_bot_telemetry() == 2 && !port_config_sharing_notice());
+
+    // Typed into a current file before the notice: kept.
+    restart_with(beta, "[network]\nbot_telemetry = summary\ndiagnostics = off\nsharing_chosen = 0\n");
+    CHECK(port_config_diagnostics() == 0 && port_config_bot_telemetry() == 1 && !port_config_sharing_notice());
+
+    launch_name = launch_value = NULL;
+    strcpy(ini, saved);
+    memset(&g_config, 0, sizeof(g_config));
+    port_config_init();
+    return 0;
+}
+
 static int check_graphics_quality_settings(void)
 {
     int count = 0, graphics = -1;
@@ -281,5 +338,6 @@ int main(void)
     CHECK(port_settings_read(display, scale, 0, 0, 0, &row) && !strcmp(row.detail, "1x (Original)"));
     CHECK(!check_graphics_quality_settings());
     CHECK(!check_binding_edits());
+    CHECK(!check_sharing_defaults());
     return check_context_settings();
 }
