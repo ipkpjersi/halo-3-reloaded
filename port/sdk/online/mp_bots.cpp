@@ -7011,6 +7011,7 @@ static void tele_event(long tick, long player_abs, const char *what, long a, lon
 #define BOT_MAX_HAZARDS 12
 struct s_bot_hazard {
     real_point3d pos;      // where it will be in about a third of a second
+    real_vector3d vel;
     float radius;          // how far to get from it
     long object_index;
 };
@@ -7102,6 +7103,9 @@ static void update_hazards(long now_tick)
             pos.y += v.j * 0.33f;
         }
         s_bot_hazard &h = g_hazards_live[g_hazard_count_live++];
+        h.vel = v;
+        if (obj->parent_object_index != NONE)
+            h.vel.i = h.vel.j = h.vel.k = 0.0f;
         h.pos = pos;
         h.radius = clampf(def->ai_radius, 1.6f, 3.2f);
         h.object_index = ((long)(unsigned short)hdr->identifier << 16) | (i & 0xFFFF);
@@ -7110,7 +7114,9 @@ static void update_hazards(long now_tick)
 
 // The explosive this bot most needs to get away from, if fairly perceived via FOV+LOS or short-range bounce/hiss audio.
 // Never telepathically dodges silent grenades thrown behind the bot's back or through solid walls!
-static const s_bot_hazard *find_threatening_hazard(const real_point3d &my_pos, const real_point3d &my_eye, float my_yaw)
+// `behind`: how many ticks ago this was. One that will have gone by since then is no danger to it.
+static const s_bot_hazard *find_threatening_hazard(const real_point3d &my_pos, const real_point3d &my_eye, float my_yaw,
+    long behind)
 {
     const s_bot_hazard *worst = 0;
     float worst_margin = 0.0f;
@@ -7119,7 +7125,10 @@ static const s_bot_hazard *find_threatening_hazard(const real_point3d &my_pos, c
         if (fabsf(h.pos.z - my_pos.z) > 1.6f)
             continue;
         float d2d = vec_dist_2d(my_pos, h.pos);
-        float margin = h.radius - d2d;
+        const float later = (float)behind / 30.0f;
+        const real_point3d by_now = { h.pos.x + h.vel.i * later, h.pos.y + h.vel.j * later, h.pos.z };
+        const float d_then = vec_dist_2d(my_pos, by_now);
+        float margin = h.radius - (d_then > d2d ? d_then : d2d);
         if (margin <= worst_margin)
             continue;
         real_vector3d to_h = { h.pos.x - my_eye.x, h.pos.y - my_eye.y, (h.pos.z + 0.12f) - my_eye.z };
@@ -9878,8 +9887,9 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
     } else {
         if (brain.target_player_index != NONE) {
             lost_target_now = true;
-            sense_late((int)player_absolute_index, _late_lost,
-                now_tick - g_sense_faces[player_absolute_index & 15][brain.target_player_index & 15].last, now_tick);
+            if (g_obj_players[brain.target_player_index & 15].alive)
+                sense_late((int)player_absolute_index, _late_lost,
+                    now_tick - g_sense_faces[player_absolute_index & 15][brain.target_player_index & 15].last, now_tick);
             // Lost them: a look at the tracker is the first thing a player does.
             if (brain.radar_next_read_tick > now_tick + 5)
                 brain.radar_next_read_tick = now_tick + 5;
@@ -13195,7 +13205,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
     // A grenade landing next to the bot comes before everything else: once the bot has had a moment to notice it,
     // it runs (and jumps) clear, whatever else it was doing. It can keep aiming and shooting while it does.
     const s_bot_hazard *hazard = (in_vehicle || bot_ab_off(player_absolute_index, _bot_ab_dodge))
-        ? 0 : find_threatening_hazard(my_pos, my_eye, brain.yaw);
+        ? 0 : find_threatening_hazard(my_pos, my_eye, brain.yaw, g_view[player_absolute_index & 15].behind);
     bool dodging = false;
     if (hazard) {
         if (brain.hazard_object != hazard->object_index) {

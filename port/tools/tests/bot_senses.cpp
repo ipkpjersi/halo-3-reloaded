@@ -76,8 +76,12 @@ static void faces()
         assert(look(f, 5, false, now) == _sense_supposed);
     for (long now = 99; now < 120; now++)
         assert(look(f, 5, true, now) == _sense_seen && f.since == 85);
+    // Down behind a crate for nearly as long as it takes to miss him: still the same sighting.
+    for (long now = 120; now < 129; now++)
+        assert(look(f, 5, false, now) == _sense_supposed);
+    assert(look(f, 5, true, 129) == _sense_seen && f.since == 85);
     // A different body is a different man.
-    assert(look(f, 6, true, 120) == _sense_unseen && f.fresh);
+    assert(look(f, 6, true, 130) == _sense_unseen && f.fresh);
 }
 
 static void glimpses()

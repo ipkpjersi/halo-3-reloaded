@@ -29,8 +29,11 @@ static int sense_face(s_sense_face &f, long unit, bool in_view, const real_point
     const long passed = now - f.tick;
     f.in_view = passed >= 32 ? 0 : f.in_view << passed;
     f.tick = now;
+    if (behind < 0) behind = 0;
+    if (behind > 30) behind = 30;
+    const unsigned long lately = (2UL << behind) - 1;
     if (in_view) {
-        if ((f.in_view & 0x1E) == 0) { // (a railing in the way for a moment is not a new sighting)
+        if ((f.in_view & lately) == 0) { // (gone for less time than it takes to miss him is not a new sighting)
             f.since = now;
             f.fresh = now - f.last > 30;
         }
@@ -39,9 +42,6 @@ static int sense_face(s_sense_face &f, long unit, bool in_view, const real_point
         f.pos = pos;
         f.vel = vel;
     }
-    if (behind < 0) behind = 0;
-    if (behind > 30) behind = 30;
-    const unsigned long lately = (2UL << behind) - 1;
     f.known = f.known ? (f.in_view & lately) != 0 : (f.in_view >> behind & 1) != 0;
     return !f.known ? _sense_unseen : in_view ? _sense_seen : _sense_supposed;
 }
