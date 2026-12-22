@@ -157,6 +157,7 @@ void phases(int fps,bool stream) {
     }
 }
 
+#ifndef MP_NETWORK_SENDER
 int main() {
     auto plain=burst(opportunities(120,false,false),21);
     auto stream=burst(opportunities(120,true,false),21);
@@ -176,3 +177,4 @@ int main() {
         phases(fps,true);
     }
 }
+#endif

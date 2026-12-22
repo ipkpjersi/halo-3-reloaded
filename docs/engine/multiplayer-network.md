@@ -10,6 +10,7 @@ These are offline observations of reconstructed code. **Pass** means the named c
 | --- | --- | --- | --- |
 | [Shooter, host and observer](#one-burst-across-three-roles) | Clean and fixed-delay counts agree | Injecting a duplicate displaced another round | End-to-end duplication, aim and live damage agreement |
 | [Packet timing](#packet-timing) | Steady transit can still produce 0/2/5 | Sender pacing and host frame timing can look identical | Which boundary moved in recorded matches |
+| [Sender pacing](#sender-pacing) | The packet writer reproduced the timer waits | A crowded packet can defer the same shot by another opportunity | Actual packet budgets and competing requests |
 | [Rejected shots](#what-the-counter-misses) | Recovery refusal counted once | Early exits and accepted empty attempts are invisible to that counter | Frequency and cause in matches |
 | [Magazine and reserve](#when-ammo-changes) | Fresh state converges | An older update applied last restored two extra rounds until refreshed | Real update order and time to refresh |
 | [Moving targets](#moving-targets) | Both tested target types used the current node | A missing node removed the aim hint while the shot still fired | Which moving body or rider takes damage |
@@ -24,7 +25,7 @@ From the repository root with Python and Clang++ run
 python -B port/tools/tests/mp_network.py
 ```
 
-Use `--only delivery`, `--only timing`, `--only shots`, `--only scores` or `--only results` for a minimal rerun. The [driver](../../port/tools/tests/mp_network.py) compiles each small program separately and checks its exit status. All five passed. No map files are required.
+Use `--only delivery`, `--only timing`, `--only sender`, `--only shots`, `--only scores` or `--only results` for a minimal rerun. The [driver](../../port/tools/tests/mp_network.py) compiles each small program separately and checks its exit status. All six passed. No map files are required.
 
 The tests extract functions from the current checkout. They substitute object tables, clocks, input schedules, aiming, allocation, record layouts and field recorders. Report numbers below are **test labels**. There is no such sequence field in the [`event_payload_encode`](../../tu/networkinglibxbox/simulation_game_weapons.cpp#L584). They do not run sockets, full packets, actual bit packing, a physics world, the game executable or an Xbox comparison. These checks cover distributed simulation. See the [combat guide](combat-guide.md) for the local path and [position corrections](position-corrections.md) for separate motion updates.
 
@@ -95,6 +96,46 @@ At 144 FPS without stream control the send gate added zero delay. The first fram
 ### Decisive live comparison
 
 For a known burst, correlate by round, peer, direction, packet sequence and attempt. Record local monotonic times, frame and tick at generation, send decision (stream flag, rate, previous deadline, pending flags and budget), packet inclusion, actual send, earliest receive, decode, insertion, snapshot and application. Include first collision and damage. Compare intervals on each machine. A regular send with irregular first reads leaves transit and polling combined unless an earlier receive timestamp exists. Regular insertion with uneven application points to tick scheduling. Only investigate observer playback separately if host outcomes agree. No packet-rate, buffering or weapon change follows from this test alone.
+
+## Sender pacing
+
+**A shot can wait twice before it leaves the sender.** First the observer must allow a packet. Then the report must fit after higher-priority requests. The [sender test](../../port/tools/tests/mp_network_sender.cpp) follows each candidate round independently from the same initial clock through an actual event record committed by the writer. It stops before socket transmission.
+
+Run `python -B port/tools/tests/mp_network.py --only sender`. The test uses the [observer decision](../../tu/networkinglibxbox/network_observer.cpp#L1991), [request ordering and budget](../../tu/networkinglibxbox/replication_scheduler.cpp#L88), [event writer](../../tu/networkinglibxbox/replication_event_manager_view.cpp#L172) and [weapon encoder](../../tu/networkinglibxbox/simulation_game_weapons.cpp#L584). The owner reference is active. Priorities, other traffic and channel overhead are controlled inputs. A counting bitstream tracks field widths and undoes rejected writes. No map, live peer or packet capture is involved.
+
+### Time to the first packet
+
+With room for a report containing both an impact hint and predicted aim target, the stream writer reproduced the earlier waits. For a burst starting on tick 46 at 60 FPS the third round waited 16.67 ms. Starting on tick 21 at 120 FPS it waited 25 ms. The first two rounds went straight in. The same bursts with stream control off and traffic only on ticks had zero wait. The prior host model with 20 ms transit and a +25 ms poll turned each delayed burst into 0/2/5.
+
+In the 120 FPS example the first eligible packet for round three had 224 game bytes. Subtracting 96 assumed channel bits, five terminator bits and a 196-bit control request left 1,495 bits. The control size uses the [motion and prediction minima](../../tu/networkinglibxbox/replication_control_view.cpp#L31). That left ample room for the largest report below. The 25 ms delay had already happened before space became a question.
+
+### When the first packet is crowded
+
+The [fire size estimate](../../tu/networkinglibxbox/simulation_game_weapons.cpp#L542) and [request builder](../../tu/networkinglibxbox/replication_event_manager_view.cpp#L137) set an admission threshold. The eventual write can be larger. These counts include a 23-bit event header with one reference. The impact case uses one valid node and 12 bits per [position axis](../../include/memory/bitstream.h#L224). The [aim case](../../tu/networkinglibxbox/replication_encoding.cpp#L83) has a target without a model target or lead vector. No conical seed or tracked target was supplied.
+
+| Report | Estimated bits | Written bits |
+| --- | ---: | ---: |
+| Plain | 68 | 70 |
+| Aim target | 68 | 95 |
+| Impact hint | 113 | 139 |
+| Both | 113 | 164 |
+
+One bit below the estimate the scheduler skipped the request. One bit below the written size the writer tried it, rolled back and left the event pending with no acknowledgement bit set. The scheduler's overflow return stayed false in that case. Exact fits committed. The test checks the packet sequence, pending count and event record on success.
+
+Leaving 120 bits after higher-priority traffic let the plain report through. The impact report waited for the next packet. Giving the competitor lower priority let even the 164-bit report through. This deliberately tight boundary tests a mechanism. It gives no estimate of how often a match runs short of space.
+
+| 120 FPS stream burst start | Final round wait with room | With 120 bits left | Modelled host ticks with pressure |
+| --- | ---: | ---: | --- |
+| Tick 19 | 0 ms | 33.33 ms | 0/2/5 |
+| Tick 21 | 25 ms | 58.33 ms | 0/2/6 |
+
+The latter four-tick gap exceeds the one-to-three-tick gaps in the [paired sample](multiplayer-network-telemetry.md#client-and-host-timing). Neither experiment used a lost packet or a retransmission.
+
+### Would an exact 30 Hz timer solve it?
+
+Only aligning the send opportunity with the frame that generated the shot gave zero wait in the clock comparison. Over 99 candidate tick starts the current stream gate averaged 8.25 ms at 60 FPS and 12.37 ms at 120 FPS. An ideal 30 Hz schedule with ample room kept even spacing at every tested frame offset. At 120 FPS its fixed wait could be 0, 8.33, 16.67 or 25 ms. With the same host poll, each nonzero offset yielded 1/3/5. Even spacing can conceal a late burst.
+
+For a paired capture, record report generation, first eligible packet, actual inclusion and socket send separately. For the first opportunity, retain estimated bits, remaining bits after earlier requests, actual bits attempted and whether the event committed. An overflow counter alone misses the rollback above. Compare total delay alongside cadence before considering a timing change.
 
 ## Delivery and acknowledgement
 
