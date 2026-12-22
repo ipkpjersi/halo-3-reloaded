@@ -128,7 +128,7 @@ static void bot_trail_update(long leader, const unit_datum *leader_unit)
 {
     if (!leader_unit || leader_unit->object.parent_object_index != NONE)
         return; // nobody, or driving: not a way to walk
-    const real_point3d &at = leader_unit->object.position;
+    const real_point3d &at = bot_at(leader_unit);
     if (leader != g_trail_unit || (g_trail_count && dist3(at, g_trail[g_trail_count - 1]) > 6.0f)) {
         g_trail_unit = leader; // someone else, or moved by the game: a new trail
         g_trail_count = 0;

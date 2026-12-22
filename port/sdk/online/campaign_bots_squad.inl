@@ -76,13 +76,13 @@ static void bot_squad_update(long now)
     if (!leader) {
         leader = &people[0];
         g_squad.leader = leader->unit_index;
-        g_squad.mark = leader->unit->object.position;
+        g_squad.mark = bot_at(leader->unit);
         g_squad.mark_tick = now;
         g_squad.leader_moving = false;
     }
     if (now - g_squad.mark_tick >= 30) {
-        g_squad.leader_moving = dist3(leader->unit->object.position, g_squad.mark) > 1.6f;
-        g_squad.mark = leader->unit->object.position;
+        g_squad.leader_moving = dist3(bot_at(leader->unit), g_squad.mark) > 1.6f;
+        g_squad.mark = bot_at(leader->unit);
         g_squad.mark_tick = now;
     }
 
@@ -90,7 +90,7 @@ static void bot_squad_update(long now)
     s_squad_enemy enemies[32];
     int enemy_count = 0;
     g_squad.ally_count = 0;
-    g_squad.ally_middle = leader->unit->object.position;
+    g_squad.ally_middle = bot_at(leader->unit);
     real_point3d sum = { 0.0f, 0.0f, 0.0f };
     c_object_iterator<unit_datum> units;
     units.begin(_object_mask_unit, 0);
@@ -99,27 +99,26 @@ static void bot_squad_update(long now)
         if (!bot_unit_alive(unit) || unit->unit.player_index != NONE || unit->object.parent_object_index != NONE)
             continue;
         if (bot_is_enemy_team(leader->unit->unit.team, unit->unit.team)) {
-            if (enemy_count < 32 && dist3(unit->object.position, leader->unit->object.position) < 60.0f) {
+            if (enemy_count < 32 && dist3(bot_at(unit), bot_at(leader->unit)) < 60.0f) {
                 enemies[enemy_count].unit_index = units.get_index();
                 enemies[enemy_count++].unit = unit;
             }
             continue;
         }
-        if (unit->unit.actor_index == NONE || dist3(unit->object.position, leader->unit->object.position) > 14.0f)
+        if (unit->unit.actor_index == NONE || dist3(bot_at(unit), bot_at(leader->unit)) > 14.0f)
             continue;
         if (g_squad.ally_count < BOT_ALLY_MAX) {
-            const real_point3d &p = unit->object.position;
+            const real_point3d &p = bot_at(unit);
             g_squad.allies[g_squad.ally_count++] = p;
             sum.x += p.x;
             sum.y += p.y;
             sum.z += p.z;
         }
-        const actor_datum *actor = actor_data ? (const actor_datum *)datum_try_and_get(actor_data, unit->unit.actor_index) : 0;
-        if (actor && actor->current_fire_target_type > 0) {
-            const unit_datum *target = bot_unit(actor->target_object_index);
-            if (bot_unit_alive(target) && bot_is_enemy_team(unit->unit.team, target->unit.team))
-                bot_sighting_note(actor->target_object_index, target->object.position, now, true);
-        }
+        bool firing = false;
+        const long target_index = bot_ai_target(unit, &firing);
+        const unit_datum *target = firing ? bot_unit(target_index) : 0;
+        if (bot_unit_alive(target) && bot_is_enemy_team(unit->unit.team, target->unit.team))
+            bot_sighting_note(target_index, bot_at(target), now, true);
     }
     if (g_squad.ally_count) {
         const float share = 1.0f / (float)g_squad.ally_count;
@@ -164,18 +163,18 @@ static void bot_squad_update(long now)
         if (!found)
             continue;
         person.fight = now;
-        bot_sighting_note(found->unit_index, found->unit->object.position, now, true); // called out to the squad
+        bot_sighting_note(found->unit_index, bot_at(found->unit), now, true); // called out to the squad
         if (now - g_squad.fight_tick > 150) {
             g_squad.fight_since = now;
             bot_log("campaign-bot: squad: a person is in a fight, %.1f from them", best);
         }
         g_squad.fight_tick = now;
-        g_squad.fight_pos = found->unit->object.position;
+        g_squad.fight_pos = bot_at(found->unit);
         // With more than one person: the bots go with the one who needs them.
         if (person.unit_index != g_squad.leader && leader->fight != now) {
             g_squad.leader = person.unit_index;
             leader = &person;
-            g_squad.mark = person.unit->object.position;
+            g_squad.mark = bot_at(person.unit);
             g_squad.mark_tick = now;
         }
     }

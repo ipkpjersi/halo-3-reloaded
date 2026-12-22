@@ -1,10 +1,4 @@
 // Campaign orders are observations and controller inputs only. No actor commands or script calls.
-static void campaign_look(const real_point3d &from, const real_point3d &to, float *yaw, float *pitch)
-{
-    *yaw = atan2f(to.y - from.y, to.x - from.x);
-    *pitch = atan2f(to.z - from.z, dist2d(from, to));
-}
-
 static bool campaign_first_bot(long user)
 {
     for (long i = 0; i < user; ++i)
@@ -93,7 +87,7 @@ static bool campaign_deploy(const unit_datum *me, const unit_datum *enemy, const
     if (eq.kind == _bot_equip_regenerator)
         return me->object.shield_vitality < 0.55f;
     if (eq.kind == _bot_equip_bubble_shield || eq.kind == _bot_equip_deploy_cover)
-        return me->object.shield_vitality < 0.35f && (!enemy || dist3(eye, enemy->object.position) > 4.0f);
+        return me->object.shield_vitality < 0.35f && (!enemy || dist3(eye, bot_at(enemy)) > 4.0f);
     if (!enemy || !campaign_useful_equipment(eq.kind))
         return false;
     const real_point3d &to = enemy->object.bounding_center;
@@ -146,7 +140,7 @@ static bool campaign_seek_seat(long user, long self, const unit_datum *me, const
 {
     s_campaign_orders &o = g_brains[user].orders;
     const long convoy = campaign_mount(leader);
-    const real_point3d &pos = me->object.position;
+    const real_point3d &pos = bot_at(me);
     if (o.vehicle != NONE && now >= o.deadline)
         campaign_avoid(o, o.vehicle, now);
     if (now < o.next_scan) {
@@ -246,7 +240,7 @@ static bool campaign_lane(long root, const real_point3d &origin, float yaw, floa
 }
 
 static void campaign_ride(s_bot_brain &b, const unit_datum *me, long self, const unit_datum *leader,
-    const unit_datum *enemy, const real_point3d &eye, const real_point3d *objective,
+    const unit_datum *enemy, bool noticing, const real_point3d &eye, float tracker_yaw, const real_point3d *objective,
     player_action *action, long now, float dt)
 {
     const long root = campaign_mount(me);
@@ -272,6 +266,7 @@ static void campaign_ride(s_bot_brain &b, const unit_datum *me, long self, const
     const unit_datum *lead_car = bot_unit(convoy);
     const bool same = convoy == root;
     const s_bot_skill &skill = k_bot_skill[b.tier];
+    const s_bot_hand &hand = k_bot_hand[b.tier];
     s_campaign_orders &o = b.orders;
     o.vehicle = NONE;
     o.deadline = 0;
@@ -288,22 +283,31 @@ static void campaign_ride(s_bot_brain &b, const unit_datum *me, long self, const
     const long aiming = unit_get_aiming_unit_index(self);
     const long gun = aiming == NONE ? NONE : unit_get_active_primary_weapon(aiming, &owner);
     const object_datum *weapon = bot_object(gun);
-    bool shoot = false;
+    bool shoot = false, on_target = false;
+    bot_hand_move(b, hand, velocity, enemy, eye, now, dt);
     if (enemy && weapon && weapon->object_type == _object_type_weapon) {
         s_bot_weapon use;
         bot_weapon_read(weapon->definition_index, &use);
-        real_point3d aim = enemy->object.bounding_center;
-        const float d = dist3(eye, aim);
+        const float d = dist3(eye, enemy->object.bounding_center);
         const float flight = weapon_estimate_time_to_target(gun, 0, d);
-        const float lead = (flight > 0 && flight < 2 ? flight : 0) * skill.lead_accuracy;
-        aim.x += enemy->object.translational_velocity.i * lead;
-        aim.y += enemy->object.translational_velocity.j * lead;
-        aim.z += enemy->object.translational_velocity.k * lead;
-        campaign_look(eye, aim, &aim_yaw, &aim_pitch);
+        real_point3d mark;
+        const float aim_err = bot_aim_at(b, hand, skill, eye, flight > 0 && flight < 2 ? flight : 0, false, dt, &aim_yaw, &aim_pitch, &mark);
         yaw = aim_yaw;
         pitch = aim_pitch;
-        shoot = d < use.reach && (!use.explosive || bot_grenade_safe(aim, use.blast)) &&
-            !bot_friend_in_line(self, eye, aim, d) && bot_clear_line(eye, aim, root, b.target_unit);
+        // No ammunition to save on a mounted gun: it fires as far as its shots still get there quickly.
+        const bool reaches = d < use.reach || (use.automatic && flight >= 0 && flight < 0.6f);
+        shoot = reaches && (!use.explosive || bot_grenade_safe(mark, use.blast)) &&
+            !bot_friend_in_line(self, eye, mark, d) && bot_clear_line(eye, mark, root, b.target_unit);
+        // The gun turns slower than the eye, and only so far: it fires once the gun itself points at them.
+        const real_vector3d &barrel = bot_unit(aiming)->unit.aiming_vector;
+        const real_vector3d to = { mark.x - eye.x, mark.y - eye.y, mark.z - eye.z };
+        const float length = sqrtf(to.i * to.i + to.j * to.j + to.k * to.k);
+        const float along = length > 0.1f ? (to.i * barrel.i + to.j * barrel.j + to.k * barrel.k) / length : 1.0f;
+        const float size = clampf(enemy->object.bounding_radius * 0.6f, 0.35f, 2.5f);
+        const float cone = atan2f(size, d > 0.5f ? d : 0.5f) + 0.015f;
+        on_target = aim_err < cone * 1.3f && acosf(clampf(along, -1.0f, 1.0f)) < cone;
+    } else if (!driver) {
+        bot_look_about(b, bot_at(me), eye, tracker_yaw, noticing, 0.0f, 0.0f, leader, now, &yaw, &pitch);
     }
 
     const bool boarding = (seat.flags & (1ul << 11)) != 0;
@@ -319,7 +323,7 @@ static void campaign_ride(s_bot_brain &b, const unit_datum *me, long self, const
         // Follow the human vehicle, never drive it away from a human passenger.
         // With a passenger aboard, take the marked route only if one is shown.
         const real_point3d *goal = same ? objective : lead_car ? &lead_car->object.bounding_center :
-            leader ? &leader->object.position : 0;
+            leader ? &bot_at(leader) : 0;
         float distance = goal ? dist2d(pos, *goal) : 0;
         const float stop = same ? 4.0f : lead_car ? 8.0f : 6.0f;
         float heading = goal ? atan2f(goal->y - pos.y, goal->x - pos.x) : b.yaw;
@@ -393,16 +397,20 @@ static void campaign_ride(s_bot_brain &b, const unit_datum *me, long self, const
             }
             leave = !same && (now - o.stuck_since > 150 || (leader && !lead_car && distance <= stop));
         }
-    } else if (!same && leader && !enemy && (!lead_car || dist3(pos, leader->object.position) > 25.0f)) {
+    } else if (!same && leader && !enemy && (!lead_car || dist3(pos, bot_at(leader)) > 25.0f)) {
         real_point3d ground = pos;
         ground.z -= 2.0f;
         leave = !air || !bot_clear_line(pos, ground, root, NONE);
     }
 
-    const float step = skill.aim_turn_rate * dt;
-    b.yaw = wrap_yaw(b.yaw + clampf(angle_diff(b.yaw, yaw), -step, step));
-    b.pitch = clampf(b.pitch + clampf(pitch - b.pitch, -step, step), -1.4f, 1.4f);
-    if (shoot && !leave && fabsf(angle_diff(b.yaw, aim_yaw)) < 0.05f && fabsf(b.pitch - aim_pitch) < 0.05f) {
+    if (driver) {
+        const float step = skill.aim_turn_rate * dt;
+        b.yaw = wrap_yaw(b.yaw + clampf(angle_diff(b.yaw, yaw), -step, step));
+        b.pitch = clampf(b.pitch + clampf(pitch - b.pitch, -step, step), -1.4f, 1.4f);
+    } else {
+        bot_turn(b, skill, yaw, pitch, !enemy, dt);
+    }
+    if (shoot && on_target && !leave) {
         action->primary = 1.0f;
         flags |= 1ul << 18;
     } else {
