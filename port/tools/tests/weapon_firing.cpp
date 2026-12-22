@@ -111,22 +111,23 @@ void check_controls() {
         reset(hz);
         for (int i=0; i<hz; ++i) {
             step(i ? held : down);
-            assert(world.calls == 1 + i/(hz/10));
+            int expected=1+i/(hz/10);
+            assert(world.calls==expected && launch.spawned==expected && launch.updates==expected);
         }
         assert(mag.rounds_loaded==20);
         reset(hz);
         bd.shots_minimum = bd.shots_maximum = 3;
         step(down);
         for (int i=1; i<hz; ++i) step(0);
-        assert(world.calls==3 && mag.rounds_loaded==27);
+        assert(launch.spawned==3 && launch.updates==3 && mag.rounds_loaded==27);
         reset(hz);
         trigger.behavior = 1;
         step(0); // arm
         for (int i=0; i<hz; ++i) step(down);
-        assert(world.calls==1);
+        assert(launch.spawned==1 && launch.updates==1);
         step(0);
         step(down);
-        assert(world.calls==2);
+        assert(launch.spawned==2 && launch.updates==2);
         reset(hz);
         w.ready_ticks = 2;
         step(down);
@@ -152,7 +153,7 @@ void check_controls() {
                 assert(!world.calls);
             }
             step(0,depth/255.f);
-            assert(world.calls==1 && world.last_barrel==(depth>=127));
+            assert(launch.updates==1 && world.last_barrel==(depth>=127));
             for (int i=0; i<hz/2; ++i) step(0,depth/255.f);
             assert(world.calls==1);
         }
@@ -163,7 +164,7 @@ void check_controls() {
         trigger.autofire_time = 1;
         step(0,depth/255.f);
         step(0,0);
-        assert(world.calls==(depth>20));
+        assert(launch.updates==(depth>20));
     }
     reset();
     world.paired = true;
@@ -213,7 +214,7 @@ void check_commit() {
         assert(world.calls==(count>0));
         assert(launch.spawned==count && launch.updates==count && b.extra_shots==0);
         assert(launch.notices==(count>0));
-        for (int i=0; i<count; ++i) assert(launch.projectiles[i].shot_id==101);
+        for (int i=0; i<count; ++i) assert(launch.initial[i].shot_id==101);
     }
     reset();
     mag.rounds_loaded = 0;
@@ -266,7 +267,14 @@ void check_side_effects() {
         w.age = .75f;
         bd.heat_recovery_threshold = .25f;
         world.roll = roll;
-        step(down);
+        update(down);
+        // Check both launch requests before dispatch consumes them.
+        bool queued=roll>=.5f;
+        assert(w.weapon_flags.test(0)==queued && bool(b.flags&2)==queued);
+        assert(!launch.attempts && !launch.notices);
+        weapons_fire_barrels();
+        assert(launch.notices==queued && launch.spawned==queued && launch.updates==queued);
+        assert(!w.weapon_flags.test(0) && !(b.flags&2));
         assert(mag.rounds_loaded==29 && b.shot_count==1 && w.heat==.25f);
         assert(w.game_time_last_fired==ticks.time && world.state_updates==1);
         assert(world.message==(roll<.5f ? 3 : 1));
@@ -354,6 +362,7 @@ void check_launch() {
         assert((p.flags&4) && p.position.x==9 && p.forward.i==1);
         assert(p.linear_velocity.i==2 && p.linear_velocity.j==3 && p.linear_velocity.k==4);
         assert(shot.weapon_index==gun && shot.damage_scale==1 && shot.shot_id==101);
+        assert(launch.initial[i].shot_id==101 && launch.initial[i].damage_scale==1);
         assert(bool(shot.flags.m_storage&2)==(i==1));
     }
     reset();
@@ -685,7 +694,7 @@ void check_charge() {
         weapon_handle_primary_frame_event(gun);
         weapon_handle_state_finished(gun,false);
         step(0);
-        assert(w.triggers[0].state==4 && w.triggers[0].timer==0 && !world.calls);
+        assert(w.triggers[0].state==4 && w.triggers[0].timer==0 && !world.calls && !launch.spawned);
         weapon_reset(gun);
         assert(w.triggers[0].state==0 && !world.calls);
     }

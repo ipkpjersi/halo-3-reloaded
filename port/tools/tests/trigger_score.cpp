@@ -92,7 +92,7 @@ void run(const Scenario &test, Trace &r) {
     assert(launch.updates==r.spawned && !launch.events);
     if (!r.spawned) return;
     auto &placement=launch.placements[0];
-    auto &projectile=launch.projectiles[0];
+    const auto &projectile=launch.initial[0];
     assert(placement.owner==owner && placement.source.index==owner && placement.definition==20);
     assert(placement.position.y==0 && placement.position.z==0 && placement.forward.i==1);
     assert(placement.forward.j==0 && placement.forward.k==0 && placement.up.k==1);
@@ -214,7 +214,8 @@ void run(const Scenario &test, Trace &r) {
     assert(near(r.body,r.phase ? test.final_body : 100.f));
     assert(r.depleted==(r.phase && test.fatal_amount>0));
     if (!r.updates) return;
-    const auto &a=unit_request;
+    assert(seen.unit_target==0);
+    const auto &a=seen.unit_request;
     r.unit_flags=a.flags;
     r.attacker_slot=a.owner_player_index;
     r.object_slot=a.damage_owner_object_index;

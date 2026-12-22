@@ -64,6 +64,8 @@ struct Launch {
     real_vector3d motion{}, early{};
     object_placement_data placements[40]{};
     weapons_create_projectile projectiles[40]{};
+    // Read these at the call boundary, before the weapon resumes.
+    struct { short shot_id; float damage_scale; } initial[40]{};
     bool has_seed[40]{};
     unsigned short seeds[40]{};
     s_simulation_action_projectile_fire_result reported[16]{};
@@ -127,7 +129,10 @@ void simulation_action_object_create(long) { ++launch.replicated; }
 bool simulation_query_object_placement(...) { return !launch.block_crate; }
 void projectile_initial_update(long id,bool valid,unsigned short seed_in,bool *valid_out,unsigned short *seed_out) {
     int n=int(id-first_object);
+    assert(n>=0 && n<launch.spawned);
     ++launch.updates;
+    const auto &shot=launch.projectiles[n];
+    launch.initial[n]={shot.shot_id,shot.damage_scale};
     launch.has_seed[n]=valid;
     launch.seeds[n]=seed_in;
     *valid_out=launch.return_seed;

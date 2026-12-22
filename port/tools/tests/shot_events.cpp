@@ -70,6 +70,7 @@ void routing() {
     reset(5); input.local=false; send();
     assert(seen.sent==1 && !seen.queued && (seen.mask&0xffffffffUL)==0xfffffff7UL);
     assert(receive(4) && seen.predicted && seen.errors==1 && seen.forced==NONE);
+    assert(seen.debits==1 && seen.dispatches==1);
     reset(5); player.machine_index=NONE; send(); assert(seen.mask==0xffffffff);
     reset(5); owner.unit.player_index=NONE; send(); assert(seen.sent && seen.mask==0xffffffff);
     for (bool queue:{false,true}) {
@@ -92,6 +93,7 @@ void admission() {
         case 5: seen.reference=109; break;
         }
         assert(!receive() && !seen.interrupts && !seen.dispatches && !PM_QUEUE_REJECTIONS);
+        assert(!seen.checks && !seen.debits);
     }
     reset(); input.ready=false; send();
     assert(!receive() && seen.checks==1 && seen.interrupts==1 && seen.facing==1);
@@ -100,6 +102,7 @@ void admission() {
     for (bool maximum:{false,true}) {
         reset(); input.maximum=maximum; send(); seen.event.primary_trigger=false;
         assert(receive() && seen.debits==1 && seen.recovery==maximum && seen.delays==!maximum);
+        assert(seen.checks==1 && seen.dispatches==1 && seen.forced==NONE);
     }
     for (int kind:{11,12,14,15,5}) for (int prediction:{0,2}) {
         reset(5); input.ready=false;

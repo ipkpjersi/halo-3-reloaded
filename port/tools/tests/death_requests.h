@@ -12,7 +12,13 @@ void export_death_hit(int test,int step,float amount) {
     } else {
         fire(amount);
     }
-    const auto &a=seen.aftermath;
+    // Capture the unit call itself. The simulation callback runs later.
+    assert(seen.unit_requests==1 && seen.unit_target==0);
+    const auto &a=seen.unit_request;
+    assert(a.flags==seen.aftermath.flags && a.owner_player_index==seen.aftermath.owner_player_index);
+    assert(a.damage_owner_object_index==seen.aftermath.damage_owner_object_index);
+    assert(a.owner_team==seen.aftermath.owner_team && a.reporting_info==seen.aftermath.reporting_info);
+    assert(a.shield_damage==seen.aftermath.shield_damage && a.body_damage==seen.aftermath.body_damage);
     std::printf("%d %d %d %d %d %d %d %d %.9g %d %d %d %ld %ld %d %d %.9g\n",
         test,step,int(dead()),seen.stat_requests,seen.units_before_stat,
         seen.stat_player,seen.stat_team,seen.stat_info,seen.stat_damage,int(seen.stat_flag),
