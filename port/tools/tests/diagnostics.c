@@ -67,6 +67,7 @@ int main(int argc, char **argv)
     }
     assert(port_diag_enabled());
     assert(g_page->header[DH_MAJOR] == 1 && g_page->header[DH_BETA] == 11);
+    assert(g_page->header[DH_MIN_FREE_MB] && g_page->header[DH_MIN_FREE_MB] < g_page->header[DH_TOTAL_MEMORY_MB]);
     pd_page report;
     int slot = -1;
     if (!strcmp(argv[2], "locked-revoke")) {

@@ -36,6 +36,7 @@ static unsigned memory_mb(unsigned *total)
 }
 #else
 #include <fcntl.h>
+#include <stdio.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #if defined(__APPLE__)
@@ -67,6 +68,19 @@ static unsigned memory_mb(unsigned *total)
     long size = sysconf(_SC_PAGESIZE);
     long pages = sysconf(_SC_PHYS_PAGES);
     if (size > 0 && pages > 0) *total = (unsigned)(((unsigned long long)pages * size) >> 20);
+#if defined(__linux__)
+    // The free page count below leaves out the file cache, which the kernel gives back when a
+    // program needs it: with it, a machine that has read a few maps looks almost out of memory.
+    FILE *info = fopen("/proc/meminfo", "re");
+    if (info) {
+        char line[128];
+        unsigned long long kb = 0;
+        while (!kb && fgets(line, sizeof(line), info))
+            (void)sscanf(line, "MemAvailable: %llu", &kb);
+        fclose(info);
+        if (kb) return (unsigned)(kb >> 10);
+    }
+#endif
 #if defined(_SC_AVPHYS_PAGES)
     long avail = sysconf(_SC_AVPHYS_PAGES);
     if (size > 0 && avail > 0) return (unsigned)(((unsigned long long)avail * size) >> 20);
