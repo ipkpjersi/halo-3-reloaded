@@ -51,7 +51,7 @@ int tick,hz;
 long game_time_get() { return tick; }
 long game_seconds_to_ticks_round(float f) { return long(f*hz+.5f); }
 float game_ticks_to_seconds(float t) { return t/hz; }
-struct Game { struct { int game_mode,determinism_version,game_simulation; } options; } game;
+struct Game { struct { int game_mode,determinism_version,game_simulation; } options; int game_finished; } game;
 struct Allegiance { unsigned long enemy_bits[8]; } allegiance;
 struct Mapping { int player_input_user_mapping[8]; } mapping;
 struct Observations {
@@ -76,6 +76,7 @@ struct c_game_statborg {
     union { short m_team_stats[8][12]; s_statborg_team teams[8]; };
     unsigned long update_mask;
     union { bool m_finalized; unsigned char flag; };
+    void stats_reset_for_round_switch();
     void build_statborg_update(unsigned long *,long,void *);
     bool apply_statborg_update(unsigned long,long,const void *);
     short get_player_stat(long i,long n) const { return m_player_stats[i&65535][n]; }

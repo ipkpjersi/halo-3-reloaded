@@ -8,7 +8,7 @@ FUNCTIONS = {
     "blamlibxbox/game_engine_slayer_traits.cpp": ("c_game_engine_slayer_variant::initialize",),
     "blamlibxbox/game_statborg.cpp": (
         "c_game_statborg::adjust_player_stat", "c_game_statborg::adjust_team_stat",
-        "game_statborg_game_has_teams", "c_game_statborg::build_statborg_update",
+        "c_game_statborg::stats_reset_for_round_switch", "game_statborg_game_has_teams", "c_game_statborg::build_statborg_update",
         "apply_game_statborg_current_game_engine", "c_game_statborg::apply_statborg_update",
         *death_credit.FUNCTIONS["blamlibxbox/game_statborg.cpp"],
     ),
@@ -19,6 +19,10 @@ FUNCTIONS = {
         "game_engine_adjust_team_score", "game_engine_adjust_player_score",
         "game_engine_adjust_team_score_for_composition", "game_engine_get_scores_player_score",
         "game_engine_get_player_score",
+    ),
+    "networkinglibxbox/simulation_game_statborg.cpp": (
+        "c_simulation_game_statborg_entity_definition::build_updated_state_data",
+        "c_simulation_game_statborg_entity_definition::update_game_entity",
     ),
     "blamlibxbox/game_engine_slayer.cpp": (
         "c_slayer_engine::player_assisted_with_kill", "c_slayer_engine::player_killed_player",

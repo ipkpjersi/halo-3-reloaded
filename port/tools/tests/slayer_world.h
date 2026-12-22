@@ -61,3 +61,12 @@ void game_results_statistic_set(long player,int team,int stat,long value) {
 static_assert(sizeof(s_statborg_update)==sizeof(s_apply_statborg_update));
 static_assert(sizeof(s_statborg_kill_stat)==sizeof(s_player_statborg_statistics));
 static_assert(sizeof(s_statborg_team)==24);
+
+constexpr int _game_results_statistic_in_game_total_score=7;
+struct s_simulation_entity {};
+struct c_simulation_game_statborg_entity_definition {
+    bool build_updated_state_data(const s_simulation_entity *,unsigned long *,long,void *);
+    bool update_game_entity(long,unsigned long,long,const void *);
+    bool gameworld_attachment_valid(long i) { return i==42; }
+} stats_entity;
+auto statborg_current_game_engine() { return &engine; }
