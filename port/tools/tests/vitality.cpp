@@ -711,6 +711,7 @@ void report() {
 #include "projectile_receipts.h"
 #endif
 
+#ifndef TRIGGER_TO_SCORE
 int main() {
     basic();
     absorption_matrix();
@@ -738,3 +739,4 @@ int main() {
     std::puts("Team rules, shields, precision, death, recovery, section and script checks passed");
 #endif
 }
+#endif

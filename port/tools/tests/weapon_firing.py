@@ -46,11 +46,15 @@ FUNCTIONS = {
 }
 
 
-if __name__ == "__main__":
+def declarations():
     # Keep byte-sized counters and signedness in sync with the actual runtime records.
     types = (ROOT / "include/ai/weapon_datum_types.h").read_text(encoding="utf-8")
     records = types[types.index("struct s_weapon_magazine"):types.index("struct s_weapon_first_person_emulation")]
     fire = (ROOT / "include/items/weapon_fire_types.h").read_text(encoding="utf-8")
     records += fire[fire.index("struct s_predicted_weapon_fire_data"):fire.index("#endif")]
     world = (HERE / "weapon_world.h").as_posix()
-    run_cli("weapon_firing.cpp", FUNCTIONS, records + f'#include "{world}"\n', description=__doc__)
+    return records + f'#include "{world}"\n'
+
+
+if __name__ == "__main__":
+    run_cli("weapon_firing.cpp", FUNCTIONS, declarations(), description=__doc__)

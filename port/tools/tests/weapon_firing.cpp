@@ -313,6 +313,7 @@ void check_ready();
 void check_charge();
 void check_targeting();
 
+#ifndef TRIGGER_TO_SCORE
 int main() {
     check_dispatch();
     check_controls();
@@ -326,6 +327,7 @@ int main() {
     check_targeting();
     std::puts("Trigger, reload, 1008 ammo combinations, timing, charge, targeting and launch passed");
 }
+#endif
 
 void check_launch() {
     reset();

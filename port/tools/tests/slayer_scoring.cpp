@@ -243,6 +243,7 @@ void delivery() {
 #ifdef IMPORT_DEATHS
 #include "death_receipts.h"
 #endif
+#ifndef TRIGGER_TO_SCORE
 int main() {
     attribution(); bonuses(); gates(); team_rules(); rounds(); updates();
     team_board(); tie_breaks(); board_edges(); final_results(); request_gates(); delivery();
@@ -252,3 +253,4 @@ int main() {
     std::puts("Slayer points, assists, team totals, round locks, updates and scoreboard rows passed");
 #endif
 }
+#endif

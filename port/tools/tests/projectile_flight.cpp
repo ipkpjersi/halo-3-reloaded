@@ -420,6 +420,7 @@ void export_contacts() {
 }
 #endif
 
+#ifndef TRIGGER_TO_SCORE
 int main() {
     check_basic();
     check_flight();
@@ -436,6 +437,7 @@ int main() {
     std::puts("Flight, obstruction, penetration, response, timer and detonation checks passed");
 #endif
 }
+#endif
 
 void check_responses() {
     // Object damage precedes material response. A fizzle still has a direct hit.

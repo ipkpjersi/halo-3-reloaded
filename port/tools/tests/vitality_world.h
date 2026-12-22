@@ -251,7 +251,16 @@ struct infected_teams { unsigned zombie_teams; } infected;
 auto infection_globals() { return &infected; }
 struct relations { unsigned enemy_bits[8], relation_bits[8]; } allegiance;
 auto tls_game_allegiance_globals() { return &allegiance; }
+#ifdef TRIGGER_TO_SCORE
+s_damage_aftermath_result_data unit_request;
+void unit_damage_aftermath_apply(long target,const s_damage_aftermath_result_data *data) {
+    assert(target==0 && !seen.unit_requests);
+    ++seen.unit_requests;
+    unit_request=*data;
+}
+#else
 void unit_damage_aftermath_apply(long,const s_damage_aftermath_result_data *) { ++seen.unit_requests; }
+#endif
 void damage_handle_kill_achievements(...) {}
 void campaign_metagame_handle_kill(...) {}
 void player_training_notify_kill(...) {}

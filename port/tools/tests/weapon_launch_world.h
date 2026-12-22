@@ -80,10 +80,21 @@ bool game_is_predicted() { return simulation.options.simulation_type==4; }
 bool game_is_distributed() { return simulation.options.simulation_type==4 || simulation.options.simulation_type==5; }
 bool weapons_create_unit_is_dual_wielding(long) { return world.paired; }
 unsigned char weapons_create_reporting_info(unsigned char type, unsigned char mods) { return (type<<2)|mods; }
+#ifdef TRIGGER_TO_SCORE
+struct player_datum {
+    struct { unsigned short identifier=0xffff; unsigned char flags=0; long time=0; } shots[8];
+} shooters[3];
+struct s_game_engine_globals { unsigned short next_shot_identifier; } identifiers, *game_engine_globals=&identifiers;
+auto game_engine_get() { return game_engine_globals; }
+long game_time_get() { return ticks.time; }
+player_datum *notifications_player_get(long i) { assert(i==1 || i==2); return shooters+i; }
+short game_engine_notify_shot_fired(long,unsigned char);
+#else
 short game_engine_notify_shot_fired(long player, unsigned char) {
     assert(player==6);
     return 100 + ++launch.notices;
 }
+#endif
 short object_get_markers_by_string_id(long,long name,object_marker *markers,int capacity) {
     ++world.calls;
     world.last_barrel = name-202;

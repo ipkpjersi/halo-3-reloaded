@@ -26,7 +26,14 @@ struct player_datum {
 } roster[8];
 struct unit_datum {
     long definition_index;
-    struct { long parent_object_index; unsigned long damage_flags; } object;
+    struct {
+        long parent_object_index;
+        unsigned long damage_flags;
+#ifdef CHAIN_SCORE
+        long object_type;
+        float body_damage, shield_damage, current_body_damage, current_shield_damage;
+#endif
+    } object;
     struct {
         short parent_seat_index,current_weapon_index;
         long weapon_object_indices[4];
@@ -34,6 +41,11 @@ struct unit_datum {
         long player_index,driver_object_index,gunner_object_index,killing_spree_time,killing_spree_count;
         s_unit_damage_record damage_records[4];
         unsigned char damage_record_flags[4];
+#ifdef CHAIN_SCORE
+        long actor_index, damage_type, damaging_object_index;
+        short damage_timer, damage_stun_ticks;
+        float damage, look_difficulty_scale;
+#endif
     } unit;
 } units[10];
 struct s_object_header { long object_type; unit_datum *datum; } objects[10];
@@ -116,6 +128,9 @@ auto tls_game_engine_globals() { return &globals; }
 auto tls_player_mapping_globals() { return &mapping; }
 bool game_engine_running() { return true; }
 struct c_game_engine {
+#ifdef CHAIN_SCORE
+    void player_damaged_player(long,long,long,bool) const;
+#endif
     bool team_is_enemy(e_game_team,e_game_team) const;
     long player_killed_player_get_kill_message(long,long,bool) const;
     virtual void player_killed_player(long,long,long,bool,KillFlags,long) const;
