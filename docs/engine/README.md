@@ -11,6 +11,7 @@ Start with the question you need to answer. These notes follow the reconstructed
 | Does a collision record mean a player took damage? | [Contact forces, boost, damage credit, prediction and melee](impact-reviews.md) |
 | What happens between pulling the trigger and creating a projectile? | [Eligibility, burst timing, ammo, reload, charge and multiplayer dispatch](weapon-firing.md) |
 | Which target gets hit, and can cover stop a blast? | [Projectile travel, first contact, penetration and damage replay](projectile-flight.md) |
+| Does seeing a hit mean the host counted it or dealt damage? | [Fire events, authority, impact effects and shot statistics](shot-registration.md) |
 | Why can a landed shot leave health unchanged, or a death go uncredited? | [Team rules, shields, headshots, death requests and recovery](vitality-reviews.md) |
 | Which combat functions and conditions did the offline tests actually reach? | [Measured calls, missing outcomes and reproduction commands](fixture-coverage.md) |
 | What if a function has no current source tag? | [Candidate search and manual review](source-candidates.md) |

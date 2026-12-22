@@ -30,7 +30,37 @@ With an empty magazine the [`weapon_barrel_can_fire`](../../tu/objectslibxbox/we
 
 **Verified** · [`projectile_aim_linear`](../../tu/objectslibxbox/projectiles.cpp#L375)
 
-The weapon’s [`projectile_aim_linear`](../../tu/objectslibxbox/weapons.cpp#L3824) and the projectile’s [`projectile_aim_linear`](../../tu/objectslibxbox/projectiles.cpp#L651) use this helper. A displacement of (3, 4, 0) at speed 2 gave distance 5 and time 2.5. At speed 0.0001 time was zero. Coincident points gave an upward fallback. The [linear aim check](../../port/tools/tests/combat_decisions.py) ends there. The [projectile checks](projectile-flight.md) add gravity, multi-ray contact selection, material responses, detonation and damage requests.
+The weapon’s [`projectile_aim_linear`](../../tu/objectslibxbox/weapons.cpp#L3824) and the projectile’s [`projectile_aim_linear`](../../tu/objectslibxbox/projectiles.cpp#L651) use this helper. A displacement of (3, 4, 0) at speed 2 gave distance 5 and time 2.5. At speed 0.0001 time was zero. Coincident points gave an upward fallback. The [linear aim check](../../port/tools/tests/combat_decisions.py) ends there. The [projectile checks](projectile-flight.md) add gravity, multi-ray contact selection, material responses, detonation and damage requests. The [impact effect checks](shot-registration.md#what-an-impact-effect-proves) also trace the selection of sound and effect requests.
+
+### Player shot identifiers and the eight-record history
+
+**Verified** · [`game_engine_notify_shot_fired`](../../tu/blamlibxbox/game_engine_notifications.cpp#L159)
+
+The [credit test](../../port/tools/tests/shot_credit.py) exercised missing player and engine, empty slots, replacement, aged slots and identifier wrap. [Local accounting](shot-registration.md#local-shot-accounting) separates the later SDK resolution from this history.
+
+### Routing fire reports to a handler or the local queue
+
+**Verified** · [`simulation_event_generate`](../../tu/networkinglibxbox/simulation_game_events.cpp#L47)
+
+The [event test](../../port/tools/tests/shot_events.py) checked the authority sender mask, missing references and direct queue insertion. Delivery to actual network views remains outside the test.
+
+### Game-state references and queue insertion for weapon fire
+
+**Verified** · [`simulation_queue_event_insert`](../../tu/networkinglibxbox/simulation_queue_events.cpp#L26)
+
+Local host and simulated incoming events were prepared, written, read back and applied in the [queue test](../../port/tools/tests/shot_events.cpp). Refusing storage prevented both dispatches. Scalar recording replaces bit packing.
+
+### Weapon replay and reconstruction of reported contact points
+
+**Verified** · [`c_simulation_weapon_fire_event_definition::apply_game_event`](../../tu/networkinglibxbox/simulation_game_weapons.cpp#L1382)
+
+[Admission checks](shot-registration.md#what-the-receiver-accepts) distinguish stale inventory, readiness refusal and forced host dispatch. Missing targets can leave seed-only hints. The test substitutes barrel readiness and records calls into the weapon.
+
+### Receiving world and object impact effects
+
+**Verified** · [`c_simulation_projectile_object_impact_effect_event_definition::apply_game_event`](../../tu/networkinglibxbox/simulation_game_projectiles.cpp#L1061)
+
+[Presentation checks](shot-registration.md#what-an-impact-effect-proves) exercised a moving node, fixed world point, absent objects and invalid material or effect data. The handlers could return true without creating an effect.
 
 ### Which parent supplies the acceleration scale
 
@@ -94,7 +124,7 @@ The selector uses strict greater-than comparisons. The test supplies obstruction
 
 **Verified** · [`c_simulation_world::create_actor`](../../tu/networkinglibxbox/simulation_world.cpp#L587)
 
-After 16 allocations the next request returned −1 and warned. Releasing a slot let the previously unassigned unit use slot 11. The test controls availability. [Test](../../port/tools/tests/actor_controls.py) and [trace](actor-controls.md).
+After 16 allocations the next request returned −1 and warned. Releasing a slot let the previously unassigned unit use slot 11. The test controls availability. The [event test](shot-registration.md) also exercised the separate [`simulation_queue_event_apply`](../../tu/networkinglibxbox/simulation_world.cpp#L2342) function with four recorded queue elements. [Test](../../port/tools/tests/actor_controls.py) and [trace](actor-controls.md).
 
 ### Direct control versus a simulation slot
 
@@ -336,11 +366,13 @@ The outgoing view considers relevance and elapsed time. A write rollback retains
 
 A running world includes a slot only when control generation succeeds. Before-game application uses the valid mask and captured unit index and checks object type. An allocated slot alone cannot prove control was applied. [Trace](actor-controls.md).
 
-### Simulation actor creation after placement
+### Fire and impact reporting, with a separate actor creation trace
 
-**Understood** · [`simulation_action_actor_create`](../../tu/networkinglibxbox/simulation_game_action.cpp#L972)
+**Verified** · [`simulation_action_weapon_fire`](../../tu/networkinglibxbox/simulation_game_action.cpp#L2105)
 
-On the eligible type 5 path the action requests object creation, obtains a slot and marks active control before requesting component bit 14. A remote peer still needs to receive and bind the controller. [Trace](actor-controls.md).
+The [event fixture](shot-registration.md) checked owner and gunner control, grouped target references, local queuing and world or attached impact reports.
+
+The actor observation remains a source trace starting at [`simulation_action_actor_create`](../../tu/networkinglibxbox/simulation_game_action.cpp#L972). On the eligible type 5 path the action requests object creation, obtains a slot and marks active control before requesting component bit 14. A remote peer still needs to receive and bind the controller. [Trace](actor-controls.md).
 
 ### Meaning of the controller update fields
 

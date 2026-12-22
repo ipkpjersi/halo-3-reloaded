@@ -35,7 +35,7 @@ The target begins with 40 shield and 100 body points. Ranges and damage values a
 | Open blast or narrow cover with an open offset path | 1 | 1 | 0 | 90 |
 | Narrow cover with a single line or wide cover with offset paths | 0 | 0 | 40 | 100 |
 
-For the first three direct hits, the effect ranges from 0 to 80 over eight distance units. [`damage_scale`](../../tu/objectslibxbox/projectiles.cpp#L2115) declines with accumulated travel when targeting bit 4 is set. [`damage_lower_bound`](../../tu/objectslibxbox/damage.cpp#L1733) is important even when scale reaches zero. The calculation interpolates between that minimum and a sampled upper value. In the two-ray test, each request uses a 40-point upper value and scale 0.75. The [`port_bot_shot_landed`](../../tu/objectslibxbox/damage.cpp#L3889) hook runs once per qualifying request. Its consumer is a counter in these tests. No conclusion about final accuracy statistics follows from two calls.
+For the first three direct hits, the effect ranges from 0 to 80 over eight distance units. [`damage_scale`](../../tu/objectslibxbox/projectiles.cpp#L2115) declines with accumulated travel when targeting bit 4 is set. [`damage_lower_bound`](../../tu/objectslibxbox/damage.cpp#L1733) is important even when scale reaches zero. The calculation interpolates between that minimum and a sampled upper value. In the two-ray test, each request uses a 40-point upper value and scale 0.75. The [`port_bot_shot_landed`](../../tu/objectslibxbox/damage.cpp#L3889) hook runs once per qualifying request. This fixture counts calls. The [local shot replay](shot-registration.md) checks the actual consumer separately. The two requests shared one ID and earned one enemy landing.
 
 ## Flight and first contact
 
