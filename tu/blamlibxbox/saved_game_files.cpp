@@ -2245,6 +2245,35 @@ static long saved_game_files_get_active_player_count(void)
     return 0;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+// Publish the header last. While its temporary file exists, the old
+// header still names the previous state. A failed rollback must leave
+// both the marker and the previous state available for the next open.
+static bool saved_game_files_recover_pair(const char *state, const char *tmp_header, char previous[256])
+{
+    if (!saved_game_files_build_xbox_path(state, ".previous", previous))
+        return false;
+    if (!saved_game_files_xbox_path_exists(previous))
+        return true;
+    if (saved_game_files_xbox_path_exists(tmp_header) || !saved_game_files_xbox_path_exists(state))
+        return port_storage_rename_replace(previous, state) == 0;
+    // The header was published before the interruption. Keep the new pair.
+    saved_game_files_delete_xbox_path_if_exists(previous);
+    return !saved_game_files_xbox_path_exists(previous);
+}
+
+static bool saved_game_files_recover_slot(const char *root, long player_count)
+{
+    const char *state = 0;
+    const char *tmp_header = 0;
+    saved_game_files_get_slot_file_names(player_count, 0, &state, &tmp_header, 0, 0, 0);
+    char state_path[256], marker_path[256], previous[256];
+    return saved_game_files_build_xbox_path(root, state, state_path)
+        && saved_game_files_build_xbox_path(root, tmp_header, marker_path)
+        && saved_game_files_recover_pair(state_path, marker_path, previous);
+}
+#endif
+
 static bool saved_game_files_container_has_any_save(
     e_controller_index controller_index,
     const char *container_root)
@@ -2257,6 +2286,14 @@ static bool saved_game_files_container_has_any_save(
         saved_game_files_get_slot_file_names(slot, &header_name, &state_name, 0, 0, 0, 0);
         char header_path[256];
         char state_path[256];
+#if !defined(_XBOX) || defined(__clang__)
+        // Another player count in this container may still need recovery.
+        char previous[256];
+        if (saved_game_files_build_xbox_path(container_root, state_name, state_path) &&
+            saved_game_files_build_xbox_path(state_path, ".previous", previous) &&
+            saved_game_files_xbox_path_exists(previous))
+            return true;
+#endif
         if (saved_game_files_build_xbox_path(container_root, header_name, header_path) &&
             saved_game_files_build_xbox_path(container_root, state_name, state_path) &&
             saved_game_files_xbox_path_exists(header_path) &&
@@ -2333,6 +2370,11 @@ static bool saved_game_files_write_atomic_target(
     if (!target || !header || !buffer)
         return false;
 
+#if !defined(_XBOX) || defined(__clang__)
+    char previous[256];
+    if (!saved_game_files_recover_pair(target->state_xbox_path, target->tmp_header_xbox_path, previous))
+        return false;
+#endif
     saved_game_files_delete_xbox_path_if_exists(target->tmp_header_xbox_path);
     saved_game_files_delete_xbox_path_if_exists(target->tmp_state_xbox_path);
     saved_game_files_delete_xbox_path_if_exists(target->legacy_tmp_header_xbox_path);
@@ -2348,6 +2390,22 @@ static bool saved_game_files_write_atomic_target(
         return false;
     }
 
+#if !defined(_XBOX) || defined(__clang__)
+    const bool preserve = saved_game_files_xbox_path_exists(target->state_xbox_path)
+        && saved_game_files_xbox_path_exists(target->header_xbox_path);
+    if (preserve && port_storage_rename_replace(target->state_xbox_path, previous) != 0)
+        return false;
+    if (port_storage_rename_replace(target->tmp_state_xbox_path, target->state_xbox_path) != 0 ||
+        port_storage_rename_replace(target->tmp_header_xbox_path, target->header_xbox_path) != 0) {
+        if (preserve && port_storage_rename_replace(previous, target->state_xbox_path) != 0)
+            return false;
+        saved_game_files_delete_xbox_path_if_exists(target->tmp_header_xbox_path);
+        saved_game_files_delete_xbox_path_if_exists(target->tmp_state_xbox_path);
+        return false;
+    }
+    if (preserve)
+        saved_game_files_delete_xbox_path_if_exists(previous);
+#else
     if (port_storage_rename_replace(target->tmp_state_xbox_path, target->state_xbox_path) != 0) {
         saved_game_files_delete_xbox_path_if_exists(target->tmp_header_xbox_path);
         saved_game_files_delete_xbox_path_if_exists(target->tmp_state_xbox_path);
@@ -2357,6 +2415,7 @@ static bool saved_game_files_write_atomic_target(
         saved_game_files_delete_xbox_path_if_exists(target->tmp_header_xbox_path);
         return false;
     }
+#endif
     return true;
 }
 
@@ -2610,8 +2669,14 @@ extern "C" void saved_game_files_delete_personal_storage_for_player_count(long c
             char state_path[256];
             if (saved_game_files_build_xbox_path(container_root, header_name, header_path))
                 saved_game_files_delete_xbox_path_if_exists(header_path);
-            if (saved_game_files_build_xbox_path(container_root, state_name, state_path))
+            if (saved_game_files_build_xbox_path(container_root, state_name, state_path)) {
+#if !defined(_XBOX) || defined(__clang__)
+                char previous[256];
+                if (saved_game_files_build_xbox_path(state_path, ".previous", previous))
+                    saved_game_files_delete_xbox_path_if_exists(previous);
+#endif
                 saved_game_files_delete_xbox_path_if_exists(state_path);
+            }
             saved_game_files_cleanup_slot_temps(container_root, player_count);
 
             if (!saved_game_files_container_has_any_save((e_controller_index)controller_index, container_root)) {
@@ -2676,8 +2741,13 @@ static bool saved_game_files_get_game_state_options_for_player_count(
     if (!content_catalogue_get_item_container_path(catalogue, content_item, container_root, sizeof(container_root), 1))
         return false;
 
-    if (!saved_game_files_is_async_autosave_busy_for_controller((long)controller_index))
+    if (!saved_game_files_is_async_autosave_busy_for_controller((long)controller_index)) {
+#if !defined(_XBOX) || defined(__clang__)
+        if (!saved_game_files_recover_slot(container_root, player_count))
+            return false;
+#endif
         saved_game_files_cleanup_slot_temps(container_root, player_count);
+    }
 
     const char *header_name = 0;
     const char *state_name = 0;
@@ -2762,6 +2832,10 @@ bool saved_game_files_get_saved_game_state_header(e_controller_index controller_
     if (!content_catalogue_get_item_container_path(catalogue, content_item, container_root, sizeof(container_root), 1))
         return false;
 
+#if !defined(_XBOX) || defined(__clang__)
+    if (!saved_game_files_recover_slot(container_root, player_count))
+        return false;
+#endif
     saved_game_files_cleanup_slot_temps(container_root, player_count);
 
     const char *header_name = 0;
