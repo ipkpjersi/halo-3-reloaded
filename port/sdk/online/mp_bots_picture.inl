@@ -43,7 +43,9 @@ static float g_pic_threat[16][PLACE_MAX];        // [bot][place]
 static float g_pic_seen_heat[16][PLACE_MAX];     // [whose knowledge (bot_know_side)][place]
 static float g_pic_died_heat[16][PLACE_MAX];     // [bot][place]
 static unsigned char g_pic_kills[16][16];        // [killer][victim] this match
-static short g_pic_player_place[16];             // where each player is standing (see the note above on who may read it)
+static short g_pic_player_place_live[16];             // where each player is standing (see the note above on who may read it)
+static const short (*g_pic_player_place_seen)[16] = &g_pic_player_place_live;
+#define g_pic_player_place (*g_pic_player_place_seen)
 static bool g_pic_was_alive[16];
 static long g_pic_refresh_tick[16];
 // Somewhere a bot chose to go and could not get to (no way there from where it was, or it was pulled up at an edge
@@ -92,7 +94,7 @@ static void picture_reset(void)
     memset(g_pic_commit_hold, 0, sizeof(g_pic_commit_hold));
     memset(g_pic_no_way_flag, 0, sizeof(g_pic_no_way_flag));
     for (int p = 0; p < 16; p++) {
-        g_pic_player_place[p] = -1;
+        g_pic_player_place_live[p] = -1;
         g_pic_last_pick[p] = -1;
         g_pic_home[p] = -1;
         g_pic_commit[p] = -1;
@@ -146,18 +148,15 @@ static void picture_shared_tick(long now_tick)
         g_pic_where_tick = now_tick;
         for (int p = 0; p < 16; p++) {
             const s_obj_player &o = g_obj_players[p];
-            g_pic_player_place[p] = (short)((o.present && o.alive) ? picture_place_of_pos(o.pos) : -1);
-            if (o.bot && g_pic_player_place[p] >= 0)
-                g_motion_visit[p][g_pic_player_place[p]] = now_tick;
+            g_pic_player_place_live[p] = (short)((o.present && o.alive) ? picture_place_of_pos(o.pos) : -1);
+            if (o.bot && g_pic_player_place_live[p] >= 0)
+                g_motion_visit[p][g_pic_player_place_live[p]] = now_tick;
         }
     }
     for (int p = 0; p < 16; p++) {
         bool alive = plan_player_alive(p);
         if (g_pic_was_alive[p] && !alive) {
-            // Everyone sees who has died. Wherever he was, he is not there now; and for a bot, where its own life
-            // ended is somewhere to think twice about.
-            for (int b = 0; b < 16; b++)
-                g_pic_know[b][p].tick = 0;
+            // For a bot, where its own life ended is somewhere to think twice about.
             pattern_life_over(p, now_tick);
             // (And whatever he had set out to do is over: a new life starts with a fresh look.)
             g_pic_commit[p] = -1;
@@ -211,9 +210,11 @@ static void picture_refresh(int b, long now_tick, const real_point3d &my_pos, in
         const s_obj_player &o = g_obj_players[e];
         if (e == b || !o.present || o.side == my_side)
             continue;
-        if (!plan_player_alive(e))
-            continue; // (dead: nowhere, until he is back)
         s_pic_know &k = g_pic_know[b][e];
+        if (!plan_player_alive(e)) {
+            k.tick = 0; // (dead: nowhere, until he is back)
+            continue;
+        }
         // What a teammate saw, the side knows.
         if (slot >= 0) {
             const s_plan_sighting &s = g_plan_seen[slot][e];
@@ -223,8 +224,7 @@ static void picture_refresh(int b, long now_tick, const real_point3d &my_pos, in
         // Firing near enough to hear: about where, if not exactly.
         for (int i = 0; i < BOT_MAX_ACTION_SPOTS; i++) {
             const s_bot_action_spot &sp = g_action_spots[i];
-            if (sp.source_player_abs != e || sp.tick <= 0 || sp.tick > now_tick || now_tick - sp.tick > 45 ||
-                now_tick - sp.since < bot_hearing_ticks(b, sp.since))
+            if (sp.source_player_abs != e || sp.tick <= 0 || sp.tick > now_tick || now_tick - sp.tick > 45)
                 continue;
             if (sp.tick <= k.tick + 20 || vec_dist_sq(my_pos, sp.pos) > 22.0f * 22.0f)
                 continue;

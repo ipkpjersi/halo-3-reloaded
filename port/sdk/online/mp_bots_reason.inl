@@ -250,35 +250,3 @@ static void reason_commit(s_brain_answer &answer,const s_brain_signal &old,
         s.cooldown=now+30;
     }
 }
-
-// What a teammate says is on the board on the tick he says it, and nobody has heard it yet. Where he is and how he is
-// doing can be seen; the message itself (a call, a yes, a no) gets to a listener when he has taken it in. `react` draws
-// how long that is, in ticks.
-struct s_reason_ear { s_brain_signal said; long due; };
-static void reason_message(s_brain_signal &to,const s_brain_signal &from)
-{
-    to.kind=from.kind; to.peer=from.peer; to.peer_unit=from.peer_unit;
-    to.since=from.since; to.progress=from.progress; to.best=from.best;
-    to.referral=from.referral; to.referral_unit=from.referral_unit;
-}
-template <class t_react>
-static void reason_hear(s_brain_signal &heard,s_reason_ear &ear,const s_brain_signal &live,long now,t_react react)
-{
-    if (!live.unit || heard.unit!=live.unit || heard.side!=live.side || ear.due>now+150) {
-        heard=live;
-        ear.due=0;
-        return;
-    }
-    s_brain_signal message=heard;
-    if (ear.due && now>=ear.due) {
-        message=ear.said;
-        ear.due=0;
-    }
-    heard=live;
-    if (live.kind==message.kind && live.peer==message.peer && live.peer_unit==message.peer_unit) return;
-    reason_message(heard,message);
-    if (!ear.due) {
-        ear.said=live;
-        ear.due=now+react();
-    }
-}

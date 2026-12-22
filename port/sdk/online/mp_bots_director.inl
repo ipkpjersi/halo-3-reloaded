@@ -43,7 +43,9 @@ struct s_director_state {
     int rejected[16];
     long retry[16];
 };
-static s_director_state g_director;
+static s_director_state g_director_live;
+static const s_director_state *g_director_seen = &g_director_live;
+#define g_director (*g_director_seen)
 static bool g_director_reset = true;
 
 static void director_invalidate()
@@ -53,7 +55,7 @@ static void director_invalidate()
 
 static void director_observe(int self, int other, const real_point3d &pos, long tick, int source)
 {
-    director_remember(g_director.personal[self][other], {pos, tick, source});
+    director_remember(g_director_live.personal[self][other], {pos, tick, source});
 }
 
 // Only perception, callouts and a currently public waypoint can authorize
@@ -64,7 +66,7 @@ static s_director_report director_contact(int self, int other, long now, bool sh
     int slot = plan_side_slot(side);
     s_director_report own = {}, shared = {};
     if (!shared_only)
-        own = g_director.personal[self][other].last;
+        own = g_director_live.personal[self][other].last; // (its own notes)
     if (slot >= 0) {
         const auto &s = g_plan_seen[slot][other];
         if (s.tick >= g_director.round && s.tick >= g_director.life[other])
@@ -72,7 +74,7 @@ static s_director_report director_contact(int self, int other, long now, bool sh
     }
     auto report = director_report(now, own, shared, slot >= 0);
     const auto &marker = g_director.marker[other];
-    if (g_director.marked[other] && director_fresh(now, marker.tick, 24) && marker.tick > report.tick)
+    if (g_director.marked[other] && director_fresh(now, marker.tick, 24 + g_view[self & 15].behind) && marker.tick > report.tick)
         return marker;
     return report;
 }
@@ -102,7 +104,7 @@ static void director_view_for(int self, long now, const s_director_member *membe
 // and where they will be shortly. Personal radar dots never enter a team map.
 static void director_map(int self, long now, const int *projected)
 {
-    float *heat = g_director.heat[self];
+    float *heat = g_director_live.heat[self];
     const auto &view = g_director.view[self];
     for (int i = 0; i < g_places.count; ++i)
         heat[i] *= 0.80f;
@@ -335,7 +337,7 @@ static void director_log(long now, const s_director_member *members)
 
 static void director_tick(long now)
 {
-    auto &d = g_director;
+    auto &d = g_director_live;
     bool reset = g_director_reset || now < d.tick || d.round != g_world.round_start_tick || d.engine != g_game.engine;
     if (reset) {
         memset(&d, 0, sizeof(d));

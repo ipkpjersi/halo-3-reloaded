@@ -9,7 +9,9 @@ static int reason_mode()
     }
     return mode;
 }
-static s_brain_signal g_reason_read[16], g_reason_write[16];
+static s_brain_signal g_reason_read_live[16], g_reason_write[16];
+static const s_brain_signal (*g_reason_read_seen)[16] = &g_reason_read_live;
+#define g_reason_read (*g_reason_read_seen)
 static s_horizon g_horizon[16];
 static long g_reason_round=-1;
 static void reason_tick(long now,bool reset)
@@ -23,7 +25,7 @@ static void reason_tick(long now,bool reset)
     for (int p=0;p<16;p++) {
         const auto &m=g_obj_players[p];
         const auto &sig=g_reason_write[p];
-        g_reason_read[p]=m.present && m.alive && m.bot && sig.unit==m.unit &&
+        g_reason_read_live[p]=m.present && m.alive && m.bot && sig.unit==m.unit &&
             sig.side==m.side && reason_fresh(sig,now) ? sig : s_brain_signal{};
     }
 }
@@ -71,7 +73,7 @@ static bool reason_take_advice(int p,s_bot_task &mine,const s_bot_task &offer,
     // only on the next shared tick and this player owns just its relief slot.
     int side=g_obj_players[p].side;
     if (!take && side>=0 && side<16) {
-        auto &plan=g_director.strategy[side].plan;
+        auto &plan=g_director_live.strategy[side].plan;
         const auto &job=plan.jobs[p];
         if (plan.active && job.unit==g_obj_players[p].unit && job.order.role==role)
             plan.relief[p]={role,job.unit,job.object,now+90};
@@ -100,18 +102,4 @@ static void reason_publish(int p,s_brain_answer answer,int winner,int predicted,
     if (exchange && (s.kind==bm_accept || s.kind==bm_decline || s.kind==bm_refer) && s.peer>=0)
         sense_late(p,_late_help,now-g_reason_read[s.peer].since,now);
     g_reason_write[p]=s;
-}
-// The board as this player has it: his own messages as they are, everybody else's once he has heard them.
-static s_brain_signal g_reason_heard[16][16];
-static s_reason_ear g_reason_ears[16][16];
-static const s_brain_signal *reason_board(int p,long now)
-{
-    if (!bot_reflex_on(p)) return g_reason_read;
-    for (int i=0;i<16;i++) {
-        // (The other side's are nobody's business: they are neither heard nor waited for.)
-        if (i==p || g_reason_read[i].side!=g_reason_read[p].side) g_reason_heard[p][i]=g_reason_read[i];
-        else reason_hear(g_reason_heard[p][i],g_reason_ears[p][i],g_reason_read[i],now,
-            [&]() {return sense_react(p,_bot_react_call,now);});
-    }
-    return g_reason_heard[p];
 }

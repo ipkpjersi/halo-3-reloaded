@@ -84,9 +84,17 @@ struct s_bot_vehicle {
     bool has_open_crew_seat;    // at least one unoccupied gunner or passenger seat
 };
 
-static s_bot_vehicle g_vehicles[BOT_MAX_VEHICLES];
-static int g_vehicle_count;
-static long g_vehicle_tick = -100000;
+// (`..._live` is what is written; the plain names are what a bot's turn reads, a reaction late: mp_bots_moment.inl.)
+struct s_bot_vehicles {
+    long tick; // when they were last looked over
+    int count;
+    s_bot_vehicle list[BOT_MAX_VEHICLES];
+};
+static s_bot_vehicles g_vehicles_live = { -100000 };
+static const s_bot_vehicles *g_vehicles_seen = &g_vehicles_live;
+#define g_vehicles (g_vehicles_seen->list)
+#define g_vehicle_count (g_vehicles_seen->count)
+#define g_vehicle_tick (g_vehicles_seen->tick)
 
 // Flying vehicles enabled (Banshee alien_fighter & Hornet vtol).
 static const bool k_bot_vehicles_fly = true;
@@ -590,21 +598,21 @@ static int veh_route(int start, int goal, int cls, short *out, int max_out, bool
 // ---- What is on the map ----
 static void veh_scan(long now_tick)
 {
-    if (now_tick >= g_vehicle_tick && now_tick - g_vehicle_tick < 6)
+    if (now_tick >= g_vehicles_live.tick && now_tick - g_vehicles_live.tick < 6)
         return;
-    g_vehicle_tick = now_tick;
+    g_vehicles_live.tick = now_tick;
     // (Which waypoint each one is at is kept from the last look while it has not moved.)
     static s_bot_vehicle before[BOT_MAX_VEHICLES];
-    int before_count = g_vehicle_count;
-    memcpy(before, g_vehicles, sizeof(before));
-    g_vehicle_count = 0;
+    int before_count = g_vehicles_live.count;
+    memcpy(before, g_vehicles_live.list, sizeof(before));
+    g_vehicles_live.count = 0;
     s_data_array *objs = tls_object_header_data();
     if (!objs || !objs->data)
         return;
     long limit = objs->first_unallocated;
     if (limit > 2048)
         limit = 2048;
-    for (long i = 0; i < limit && g_vehicle_count < BOT_MAX_VEHICLES; i++) {
+    for (long i = 0; i < limit && g_vehicles_live.count < BOT_MAX_VEHICLES; i++) {
         const s_object_header *hdr = (const s_object_header *)((const unsigned char *)objs->data + i * objs->size);
         if (!hdr || hdr->identifier == 0 || !hdr->datum || hdr->object_type != _object_type_vehicle)
             continue;
@@ -614,7 +622,7 @@ static void veh_scan(long now_tick)
         if ((u->object.damage_flags & 4) != 0)
             continue; // wrecked
         long handle = ((long)(unsigned short)hdr->identifier << 16) | (i & 0xFFFF);
-        s_bot_vehicle &v = g_vehicles[g_vehicle_count];
+        s_bot_vehicle &v = g_vehicles_live.list[g_vehicles_live.count];
         memset(&v, 0, sizeof(v));
         v.index = handle;
         v.type = (int)vehicle_get_type(handle);
@@ -770,10 +778,10 @@ static void veh_scan(long now_tick)
                 bot_tele_out(line);
             }
         }
-        g_vehicle_count++;
+        g_vehicles_live.count++;
     }
     // Check for live explosive projectiles stuck/parented to any scanned vehicle (Plasma/Spike grenade bailout).
-    if (g_vehicle_count > 0) {
+    if (g_vehicles_live.count > 0) {
         for (long i = 0; i < limit; i++) {
             const s_object_header *hdr = (const s_object_header *)((const unsigned char *)objs->data + i * objs->size);
             if (!hdr || hdr->identifier == 0 || !hdr->datum || hdr->object_type != _object_type_projectile)
@@ -789,9 +797,9 @@ static void veh_scan(long now_tick)
                 continue;
             long phandle = ((long)(unsigned short)hdr->identifier << 16) | (i & 0xFFFF);
             long root_parent = object_get_ultimate_parent(phandle);
-            for (int vi = 0; vi < g_vehicle_count; vi++) {
-                if (g_vehicles[vi].index == po->parent_object_index || g_vehicles[vi].index == root_parent)
-                    g_vehicles[vi].has_stuck_grenade = true;
+            for (int vi = 0; vi < g_vehicles_live.count; vi++) {
+                if (g_vehicles_live.list[vi].index == po->parent_object_index || g_vehicles_live.list[vi].index == root_parent)
+                    g_vehicles_live.list[vi].has_stuck_grenade = true;
             }
         }
     }
@@ -2562,7 +2570,7 @@ static bool bot_vehicle_act(const s_veh_ctx &c)
     }
 
     // ---- The trigger(s): primary + tag-driven secondary (Banshee fuel-rod, Hornet rockets, coax MG)
-    if (aiming && can_fire && gun != NONE && !leave) {
+    if (aiming && can_fire && now_tick >= brain.open_tick && gun != NONE && !leave) {
         float e_yaw = angle_diff(brain.yaw, enemy_yaw), e_pitch = enemy_pitch - brain.pitch;
         float err = sqrtf(e_yaw * e_yaw + e_pitch * e_pitch);
         float size = clampf(0.55f / (c.enemy_dist > 1.0f ? c.enemy_dist : 1.0f), 0.02f, 0.30f);
