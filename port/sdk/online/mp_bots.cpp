@@ -1017,7 +1017,7 @@ static const long k_bot_map_file_version = 3; // 3: the survey's special links a
 // BUMP THIS whenever the way the graph is built changes (what counts as ground, a wall, a link, how positions are
 // scored). Every remembered map is then learned afresh instead of being used as the old rules left it.
 // 2: waypoints stand a body's width clear of walls. 3: no links down through a floor to the storey below.
-static const long k_bot_map_builder_version = 10; // 10: body clearance and traversal corridors. 9: Forge variants surveyed where they are played (maps saved from 8 on those were of the wrong place). 4: ledges up to k_bot_hop are jumped. 5: the survey (mp_bots_survey.inl). 6: pre-built maps shipped in the game (mp_bots_shipped.inl). 7: player training no longer edits a surveyed map. 8: the floor kept for walking on (mp_bots_surface.inl)
+static const long k_bot_map_builder_version = 11; // 11: through shield doors. 10: body clearance and traversal corridors. 9: Forge variants surveyed where they are played (maps saved from 8 on those were of the wrong place). 4: ledges up to k_bot_hop are jumped. 5: the survey (mp_bots_survey.inl). 6: pre-built maps shipped in the game (mp_bots_shipped.inl). 7: player training no longer edits a surveyed map. 8: the floor kept for walking on (mp_bots_surface.inl)
 #define BOT_MAP_MAX_DOUBTS 256
 
 // Something bots gave up on: a link they kept getting stuck on, or a waypoint they could not reach. One match of
@@ -1694,12 +1694,81 @@ static float bot_hit_levelness(const collision_result &hit)
     return fabsf(k);
 }
 
+// Things a player on foot walks straight through although shots and rays stop at them: an energy shield door. The
+// game's physics says which they are: every part of the thing is a volume, not a body, and the volume leaves people on
+// foot alone. (A grav lift or a man cannon is a volume too, but one that throws them: mp_bots_lifts.inl.)
+static bool bot_object_walk_through(long object_index)
+{
+    static struct { long definition; bool through; } s_known[16];
+    static int s_next;
+    static long s_scenario;
+    const long scenario = (long)(size_t)global_scenario;
+    if (s_scenario != scenario) {
+        s_scenario = scenario;
+        for (auto &k : s_known)
+            k.definition = NONE;
+    }
+    const object_datum *obj = object_index == NONE ? 0 :
+        (const object_datum *)object_try_and_get_unsafe_and_verify_type(object_index, _object_mask_all);
+    if (!obj || obj->definition_index == NONE)
+        return false;
+    for (const auto &k : s_known) {
+        if (k.definition == obj->definition_index)
+            return k.through;
+    }
+    bool through = false;
+    const s_object_definition *odef = (const s_object_definition *)tag_get('obje', obj->definition_index);
+    const s_model_definition *mdef = (odef && odef->model.index != NONE) ?
+        (const s_model_definition *)tag_get('hlmt', odef->model.index) : 0;
+    const s_physics_model_definition *phmo = (mdef && mdef->physics_model_index != NONE) ?
+        (const s_physics_model_definition *)tag_get('phmo', mdef->physics_model_index) : 0;
+    if (phmo && phmo->phantoms.count > 0 && phmo->phantoms.address && phmo->phantom_types.count > 0 &&
+        phmo->phantom_types.address)
+    {
+        const auto *parts = (const s_physics_model_phantom *)phmo->phantoms.address;
+        const auto *types = (const s_physics_model_phantom_type *)phmo->phantom_types.address;
+        through = true;
+        for (long i = 0; i < phmo->phantoms.count && through; i++) {
+            const long type = parts[i].phantom_type_index;
+            // (Bit 5 and up: the kinds of object the volume ignores, bipeds first.)
+            through = type >= 0 && type < phmo->phantom_types.count && (types[type].flags & (1ul << 5)) != 0;
+        }
+    }
+    s_known[s_next].definition = obj->definition_index;
+    s_known[s_next].through = through;
+    s_next = (s_next + 1) % 16;
+    return through;
+}
+
+// While one of these is about, the rays below are asked where a body can walk, and go through a shield door as it
+// does. Without one they are asked what is in sight or in the way of a shot, and stop at it.
+static bool g_rays_walk = false;
+struct s_walk_rays {
+    bool was;
+    explicit s_walk_rays(bool on = true) : was(g_rays_walk) { g_rays_walk = on; }
+    ~s_walk_rays() { g_rays_walk = was; }
+    s_walk_rays(const s_walk_rays &) = delete;
+    s_walk_rays &operator=(const s_walk_rays &) = delete;
+};
+
+static bool bot_ray_world(s_collision_test_flags flags, const real_point3d &from, const real_vector3d &delta,
+    long ignore_unit, collision_result &hit)
+{
+    memset(&hit, 0, sizeof(hit));
+    if (!collision_test_vector(flags, false, &from, &delta, ignore_unit, NONE, NONE, &hit))
+        return false;
+    if (!g_rays_walk || hit.type != _collision_result_object || !bot_object_walk_through(hit.object_index))
+        return true;
+    const long door = hit.object_index;
+    memset(&hit, 0, sizeof(hit));
+    return collision_test_vector(flags, false, &from, &delta, ignore_unit, door, NONE, &hit);
+}
+
 static bool bot_ray_solid(const real_point3d &from, const real_vector3d &delta, long ignore_unit, float *out_t,
     float *out_level = 0, real_vector3d *normal = nullptr)
 {
     collision_result hit;
-    memset(&hit, 0, sizeof(hit));
-    if (collision_test_vector(k_bot_world_solid_flags, false, &from, &delta, ignore_unit, NONE, NONE, &hit)) {
+    if (bot_ray_world(k_bot_world_solid_flags, from, delta, ignore_unit, hit)) {
         if (out_t)
             *out_t = hit.t;
         if (out_level)
@@ -1723,10 +1792,7 @@ static bool bot_ray_static(const real_point3d &from, const real_vector3d &delta,
 {
     g_static_rays++;
     collision_result hit;
-    memset(&hit, 0, sizeof(hit));
-    if (collision_test_vector(g_nav_solid_vehicles ? k_bot_world_solid_flags : k_bot_world_static_flags, false, &from,
-            &delta, NONE, NONE, NONE, &hit))
-    {
+    if (bot_ray_world(g_nav_solid_vehicles ? k_bot_world_solid_flags : k_bot_world_static_flags, from, delta, NONE, hit)) {
         if (out_t)
             *out_t = hit.t;
         if (out_level)
@@ -2286,6 +2352,7 @@ static void nav_kill_node(int idx)
 // somewhere to set off for, however near it is.
 static bool nav_can_walk_to(const real_point3d &spot)
 {
+    const s_walk_rays walking;
     if (g_nav.count <= 0 || g_nav.count >= BOT_MAX_WAYPOINTS - 1)
         return false;
     real_point3d from = { spot.x, spot.y, spot.z + 0.6f };
@@ -2594,6 +2661,7 @@ static int nav_try_add_point(const real_point3d &pos_in, unsigned char kind, flo
 // below it counting for more.
 static void nav_score_node(int i)
 {
+    const s_walk_rays looking(false); // (what can be seen from there)
     const real_point3d &p = g_nav.nodes[i].pos;
     float sum_z = 0.0f;
     int n = 0;
@@ -3858,6 +3926,7 @@ static void spatial_reset();
 
 static void nav_ensure_built(long current_tick)
 {
+    const s_walk_rays walking;
     long scenario_key = (long)(size_t)global_scenario;
     if (scenario_key == 0)
         return;
@@ -4207,6 +4276,7 @@ static bool bot_ground_between(const real_point3d &a, const real_point3d &b, lon
 // ramps and deliberate, supported descents available.
 static bool nav_walk_clear(const real_point3d &start, const real_point3d &q, long unit, float max_drop)
 {
+    const s_walk_rays walking;
     const real_vector3d d = {q.x-start.x, q.y-start.y, q.z-start.z};
     const float length = sqrtf(d.i*d.i+d.j*d.j);
     if (length < .05f)
@@ -4273,6 +4343,7 @@ static bool bot_node_unreachable(const s_bot_brain *b, int node, long now_tick)
 static int nav_find_nearest_reachable(const real_point3d &pos, long ignore_unit, const s_bot_brain *who = 0,
     long now_tick = 0)
 {
+    const s_walk_rays walking;
     int best[3] = { -1, -1, -1 };
     float best_d2[3] = { 1e30f, 1e30f, 1e30f };
     for (int i = 0; i < g_nav.count; i++) {
@@ -7341,6 +7412,7 @@ static int find_fight_spot(const real_point3d &my_pos, const real_point3d &enemy
 // not a way across it.)
 static bool bot_ground_between(const real_point3d &a, const real_point3d &b, long ignore_unit, float max_drop)
 {
+    const s_walk_rays walking;
     float dx = b.x - a.x, dy = b.y - a.y;
     int n = (int)(sqrtf(dx * dx + dy * dy) / 0.6f);
     for (int i = 1; i <= n; i++) {
@@ -8049,6 +8121,7 @@ static void nav_check_spawn_floor(long now)
 }
 
 #include "mp_bots_spawn_runtime.inl"
+#include "mp_bots_ground.inl"
 #include "mp_bots_spatial.inl"
 #include "mp_bots_tactical.inl"
 static int reason_mode();
@@ -8090,11 +8163,17 @@ static void bots_shared_tick(long now_tick, s_data_array *players)
         sim_journey_profile();
     veh_scan(now_tick);
     veh_graph_tick(now_tick);
-    nav_objects_tick(now_tick);
-    nav_tmp_cuts_tick(now_tick);
+    {
+        const s_walk_rays walking;
+        nav_objects_tick(now_tick);
+        nav_tmp_cuts_tick(now_tick);
+    }
     bot_portals_tick(now_tick);
-    bot_train_tick(now_tick);
-    spatial_tick(now_tick);
+    {
+        const s_walk_rays walking;
+        bot_train_tick(now_tick);
+        spatial_tick(now_tick);
+    }
     spawn_audit_tick(now_tick,restarted);
     update_live_action_spots(now_tick);
     update_hazards(now_tick);
@@ -12377,9 +12456,9 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
                     real_point3d pf = { my_pos.x, my_pos.y, my_pos.z + 0.55f };
                     real_vector3d pd = { dx / d2d * probe_len, dy / d2d * probe_len,
                         (brain.surf_pts[0].z - my_pos.z) * (probe_len / d2d) };
+                    const s_walk_rays walking;
                     collision_result hit;
-                    memset(&hit, 0, sizeof(hit));
-                    if (collision_test_vector(k_bot_world_solid_flags, false, &pf, &pd, me->unit_index, NONE, NONE, &hit) &&
+                    if (bot_ray_world(k_bot_world_solid_flags, pf, pd, me->unit_index, hit) &&
                         hit.type == _collision_result_object && hit.object_index != NONE &&
                         hit.object_index != my_unit->object.parent_object_index && !bot_ray_static(pf, pd, 0)) {
                         real_point3d opos;
@@ -13884,6 +13963,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
         (!best_enemy_unit || route_active) &&
         (fabsf(move_fwd) > 0.1f || fabsf(move_left) > 0.1f));
     if (steering) {
+        const s_walk_rays walking;
         float cos_y = cosf(brain.yaw), sin_y = sinf(brain.yaw);
         float world_mx = move_fwd * cos_y - move_left * sin_y;
         float world_my = move_fwd * sin_y + move_left * cos_y;

@@ -525,6 +525,7 @@ static long g_nav_tmp_scenario = -1;
 // whether it is a player.
 static bool nav_link_blocked_by_thing(int a, int b, long ignore_unit, long self_abs, long *object, bool *player)
 {
+    const s_walk_rays walking;
     *object = NONE;
     *player = false;
     if (a < 0 || b < 0 || a >= g_nav.count || b >= g_nav.count)
@@ -551,8 +552,7 @@ static bool nav_link_blocked_by_thing(int a, int b, long ignore_unit, long self_
         real_point3d from = { pa.x, pa.y, pa.z + k_heights[h] };
         real_vector3d along = { pb.x - pa.x, pb.y - pa.y, pb.z - pa.z };
         collision_result hit;
-        memset(&hit, 0, sizeof(hit));
-        if (!collision_test_vector(k_bot_world_solid_flags, false, &from, &along, ignore_unit, NONE, NONE, &hit))
+        if (!bot_ray_world(k_bot_world_solid_flags, from, along, ignore_unit, hit))
             continue;
         if (hit.type != _collision_result_object || hit.object_index == NONE)
             return false; // the level

@@ -73,6 +73,10 @@ def compile_lab(tmp, cc, optimize=False):
     select+=section(src,"static int nav_find_nearest(")
     select+=section(src,"static int nav_find_nearest_reachable(")
     (tmp/"select.inc").write_text(select,encoding="utf8")
+    # Joining the ground that touches, as the game does once a map is loaded.
+    (tmp/"join.inc").write_text(section(src,"static void nav_add_edge(int a, int b)")+
+                                section(src,"static int nav_short_way(int a, int b, float limit, int *way)")+
+                                '#include "mp_bots_ground.inl"\n',encoding="utf8")
     runtime=(SDK/"mp_bots_traversal_runtime.inl").read_text(encoding="utf8")
     # Tactical layer consumes new links as discovery runs. Test the same
     # incremental distance update and full recomputation side by side.

@@ -8,9 +8,31 @@ struct ContactTrial {
     bool grounded=true;
     s_motion_tx_phys phys;
     real_point3d dest={};
-    bool exact_goal=false;
+    bool exact_goal=false, on_floor=false; // on_floor: walk by the floor between waypoints too, as live
+    int failed_from=-1,failed_to=-1;
     ScenarioController controls={};
     int lines=0,detours=0;
+    // Hopping onto or over a low thing in the way of a walk, as a bot does when it is held up by one.
+    real_point3d held_at={};
+    int held=0,hop_wait=0,hops=0;
+    bool hop(float wx,float wy) {
+        if(!on_floor) return false;
+        if(hop_wait>0) --hop_wait;
+        if(!grounded) { held=0; return false; }
+        if(vec_dist_2d(pos,held_at)>.12f) { held_at=pos; held=0; return false; }
+        if(++held<8 || hop_wait || hypotf(wx,wy)<.5f) return false;
+        // Is it clear at the height the feet reach, the body tucked?
+        const float up=phys.jump_velocity*phys.jump_velocity/(2*phys.gravity)*.92f+.8f*phys.tuck_height;
+        for(float rise=.25f;rise<=up;rise+=.1f) {
+            const real_point3d over={pos.x+.35f*wx,pos.y+.35f*wy,pos.z+rise};
+            const float r=g_phys.radius*.9f;
+            if(nav_body_blocked({over.x,over.y,over.z+r},r) || nav_body_blocked({over.x,over.y,over.z+g_phys.crouch_height-r},r))
+                continue;
+            held=0; hop_wait=45; ++hops;
+            return true;
+        }
+        return false;
+    }
 
     // Use the production floor search and funnel during a journey. Retain
     // the same corner cutoffs and support test as live walking. The flight
@@ -21,7 +43,7 @@ struct ContactTrial {
         short rects[64];
         int n=0,m=0;
         float length=0;
-        if(exact_goal && grounded && (!entering || vec_dist_2d(pos,goal)>1.3f) &&
+        if((exact_goal || on_floor) && grounded && (!entering || vec_dist_2d(pos,goal)>1.3f) &&
            surf_line(pos,goal,limit,pts,&n,8,rects,&m,64,&length,nullptr) && n) {
             int i=0;
             ++lines;
@@ -85,6 +107,21 @@ struct ContactTrial {
         return true;
     }
 
+    // Along a wall at any angle, as the game's bodies go: the nearest direction to the wanted one that is clear.
+    bool glide(real_point3d &next,bool &contact) {
+        const float dx=next.x-pos.x,dy=next.y-pos.y;
+        for(int k=1;k<=10;++k) for(int side=-1;side<=1;side+=2) {
+            const float a=side*k*.1396f,c=cosf(a),s=sinf(a);
+            real_point3d p={pos.x+c*(c*dx-s*dy),pos.y+c*(s*dx+c*dy),pos.z};
+            if(!floor(p,.13f,.13f,p.z) || touches(p,false)) continue;
+            const float v=c*hypotf(vx,vy),len=std::max(.00001f,hypotf(p.x-pos.x,p.y-pos.y));
+            vx=v*(p.x-pos.x)/len; vy=v*(p.y-pos.y)/len;
+            next=p; contact=true; vz=0;
+            return true;
+        }
+        return false;
+    }
+
     void integrate(float wx,float wy,bool tuck) {
         const float dt=1.f/120.f;
         for(int sub=0;sub<4;++sub) {
@@ -109,6 +146,11 @@ struct ContactTrial {
                 // Do not teleport past a post or rail when the point ray
                 // alone was clear. Allow movement along the free axis.
                 auto slide=next;
+                if(on_floor && grounded && glide(next,contact)) {
+                    grounded=contact;
+                    pos=next;
+                    continue;
+                }
                 slide.x=pos.x;
                 if(!touches(slide,tuck && !contact)) {
                     next.x=pos.x; vx=0;
@@ -132,9 +174,24 @@ struct ContactTrial {
         }
     }
 
+    // On a trip the body carries on from where the last leg left it, which can be against a wall. The game's
+    // physics pushes a body out of a wall; the nearest clear footing stands in for that.
+    bool settle() {
+        for(int ring=1;ring<=12;++ring) for(int k=0;k<12;++k) {
+            real_point3d p={pos.x+.04f*ring*cosf(k*.5236f),pos.y+.04f*ring*sinf(k*.5236f),pos.z};
+            if(floor(p,.30f,.30f,p.z) && !touches(p,false)) { pos=p; return true; }
+        }
+        return false;
+    }
+
     const char *run(const std::vector<int> &route, const std::vector<int> &lanes, bool trace) {
+        // A trip can be planned again in mid air: come down first.
+        if(on_floor && !floor(pos,.40f,.40f,pos.z)) {
+            grounded=false;
+            for(int k=0;k<60 && !grounded;++k) integrate(0,0,false);
+        }
         if(!floor(pos,.40f,.40f,pos.z)) return "no_start";
-        if(touches(pos,false)) return "obstructed_start";
+        if(touches(pos,false) && !(on_floor && settle())) return "obstructed_start";
         int idx=1,first=0;
         for(steps=0;steps<480;steps++) {
             if(idx>=(int)route.size()) {
@@ -144,13 +201,15 @@ struct ContactTrial {
                 if(remaining<.03f || steps-first>85) return "outside_goal";
                 float wx=0,wy=0;
                 walk(dest,wx,wy);
+                if(hop(wx,wy)) { ++jumped; vz=phys.jump_velocity; grounded=false; }
                 if(trace && steps%6==0)
                     printf("exit %d %.3f %.3f %.3f %.2f %.2f %.2f %.2f %d %d %d\n",steps,pos.x,pos.y,pos.z,
                            vx,vy,wx,wy,(int)grounded,hit,detours);
-                integrate(wx,wy,false);
+                integrate(wx,wy,on_floor && !grounded);
                 continue;
             }
             const int a=route[idx-1],b=route[idx],id=lanes[idx];
+            failed_from=a; failed_to=b;
             const auto *lane=nav_lane_get(id,a,b);
             const auto *edge=lane?&lane->edge:nav_special_find(a,b);
             auto goal=g_nav.nodes[b].pos;
@@ -184,8 +243,11 @@ struct ContactTrial {
                 do_jump=!strcmp(controls.result,"jump");
                 tuck=controls.tuck!=0;
                 wx=controls.wx; wy=controls.wy;
-                if(exact_goal && grounded && !do_jump && !controls.securing_runway)
+                if((exact_goal || on_floor) && grounded && !do_jump && !controls.securing_runway)
                     walk(controls.target,wx,wy,true);
+                // Held up on the way to the takeoff.
+                if(!do_jump && !tuck && grounded && vec_dist_2d(pos,edge->takeoff)>.35f && hop(wx,wy)) do_jump=true;
+                else if(on_floor && !grounded && hop_wait>0) tuck=true;
                 // Match the edge guard on a measured approach. Only a
                 // supported step or an actual jump allows entry over a void.
                 if(lane && grounded && !do_jump && !controls.planned_step &&
@@ -203,6 +265,8 @@ struct ContactTrial {
                     continue;
                 }
                 walk(goal,wx,wy);
+                do_jump=hop(wx,wy);
+                tuck=on_floor && !grounded;
             }
             if(trace && (steps%6==0 || do_jump))
                 printf("control %d %d %d %d %.3f %.3f %.3f %.2f %.2f %.2f %.2f %d %d %d\n",
