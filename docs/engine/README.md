@@ -5,6 +5,7 @@ Start with the question you need to answer. These notes follow the reconstructed
 | Question | Route |
 | --- | --- |
 | Where does a retail address or an original Havok name lead? | [Source and metadata index](source-index.md) |
+| How much do we know about each file? | [Gameplay checks and source traces](gameplay-reviews.md), [one example per tagged file](source-scopes.tsv) and the combined report from `python -B port/tools/engine_map.py --reviews` |
 | What about the 21 files without named address tags? | [Disc and TU2 matches, behaviour checks and confidence ratings](unit-reviews.md) |
 | What if a function has no current source tag? | [Candidate search and manual review](source-candidates.md) |
 | Which system owns a callback, and when is it called? | [Lifecycle, zone transitions and shutdown](lifecycle.md) |

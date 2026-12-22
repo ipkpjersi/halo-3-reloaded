@@ -6,6 +6,8 @@
 
 ## Who is inside?
 
+The [offline test](../../port/tools/tests/campaign_decisions.py) checks all six faces, a point just inside, a missing object and an unavailable frame. See [test limits](gameplay-reviews.md#trigger-volume-boundary-rules).
+
 [`trigger_volume_get_matrix`](../../tu/blamlibxbox/scenario_trigger_volumes.cpp#L56) builds a world frame from a fixed volume or combines it with the named node on an attached object. Missing objects and unmatched nodes can prevent construction. [`scenario_trigger_volume_test_point`](../../tu/blamlibxbox/scenario_trigger_volumes.cpp#L88) defaults to false, transforms the supplied point into that frame and requires `0 < coordinate < extent` on **all three** axes. A point exactly on a face fails. The following paths use the object's bounding center, so visible overlap does not settle the result.
 
 | Script slot | Decision | Diagnostic event in this branch |

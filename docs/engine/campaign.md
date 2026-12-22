@@ -56,6 +56,8 @@ Global assignments have a [separate relay filter](script-globals.md). For a miss
 
 ## Cinematics and checkpoints share the tick
 
+The [offline checkpoint test](../../port/tools/tests/campaign_decisions.py) supplies a simulated clock and safe or unsafe answers. In an ordinary save the player iteration sets [`body_vitality`](../../tu/blamlibxbox/game_save.cpp#L281) to 1 and clears [`body_stun_ticks`](../../tu/blamlibxbox/game_save.cpp#L282) only for a valid unit below 1. A state 4 save takes the [`director_reset`](../../tu/blamlibxbox/game_save.cpp#L267) branch and skips those writes. The fixture observes the call through a stand-in. See [timing and test limits](gameplay-reviews.md#checkpoint-timing-and-player-health).
+
 Slots 800 and 801 call [`cinematic_start`](../../tu/blamlibxbox/cinematics.cpp#L328) and [`cinematic_stop`](../../tu/blamlibxbox/cinematics.cpp#L351). Start inhibits player input, disables AI dialogue, marks the cinematic active and selects camera mode 5. Stop re-enables input and dialogue, clears the cinematic flags and selects mode 1. A [zone switch](lifecycle.md) provides another stop path. The later [`cinematic_update`](../../tu/blamlibxbox/cinematics.cpp#L1427) includes subtitle timing.
 
 Slot 914 queries save safety. Slots 917, 919, 920 and 1251 request states 1 (safe), 2 (no timeout), 3 (immediate) and 4 (cinematic skip). [`hs_function_game_save`](../../tu/blamlibxbox/hs_function.cpp#L1101) only raises the request priority and resets its counters on an increase. Slot 918 clears the request.
