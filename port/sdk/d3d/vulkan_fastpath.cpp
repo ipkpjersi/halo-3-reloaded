@@ -299,7 +299,7 @@ void gpu_fp_destroy_buffer(s_gpu_fastpath *fp, s_gpu_fp_buffer *buffer)
 #endif
 }
 
-void gpu_fp_color_snapshot_sampleable(s_gpu_fastpath *fp, s_gpu_image *image)
+void gpu_fp_snapshot_sampleable(s_gpu_fastpath *fp, s_gpu_image *image)
 {
     s_vulkan_backend *vk = vk_of(fp);
     auto *vk_image = reinterpret_cast<s_vulkan_image *>(image);
@@ -312,6 +312,9 @@ void gpu_fp_color_snapshot_sampleable(s_gpu_fastpath *fp, s_gpu_image *image)
     if (vk_image->layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
         stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    } else if (vk_image->layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {
+        stages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        barrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     } else if (vk_image->layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
         stages = VK_PIPELINE_STAGE_TRANSFER_BIT;
         barrier.srcAccessMask = 0;
@@ -324,8 +327,8 @@ void gpu_fp_color_snapshot_sampleable(s_gpu_fastpath *fp, s_gpu_image *image)
     barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = vk_image->image;
-    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    VkCommandBuffer cmd = vulkan_recording::recording_command_buffer(vk, "color snapshot");
+    barrier.subresourceRange = {vk_image->aspect, 0, 1, 0, 1};
+    VkCommandBuffer cmd = vulkan_recording::recording_command_buffer(vk, "snapshot");
     if (!cmd)
         return;
     vk->vk.vkCmdPipelineBarrier(cmd, stages, (VkPipelineStageFlags)vk->shader_stages,

@@ -2765,7 +2765,7 @@ void return_color_snapshot(s_texture_entry *texture)
 // handoff, and for a sampled snapshot after a transfer has used it as a copy source.
 void color_snapshot_sampleable(s_gpu_image *image)
 {
-    gpu_fp_color_snapshot_sampleable(g_vk, image);
+    gpu_fp_snapshot_sampleable(g_vk, image);
 }
 
 // The conversion passes leave attachment-capable storage images in GENERAL.
@@ -9769,6 +9769,31 @@ static bool handoff_color_snapshot(s_target_entry *source, s_texture_entry *entr
     return true;
 }
 
+// The shadow map's logical target (k_render_surface_group_descriptions, surface 2). No other surface shares it, and
+// every use clears the depth of the area it draws and resolves (render_occlusions_setup_depth_target): what the
+// surface holds after a resolve is never read again.
+constexpr uint32_t k_shadow_map_logical_target = 2;
+
+// A resolve of the whole shadow map: the texture takes the depth just drawn, and the surface the texture's old image to
+// draw the next one into. The texture holds what a copy would have given it. NVIDIA cards before the RTX 50 series copy
+// D32_SFLOAT_S8_UINT at about 2.5 gigapixels a second whatever their size: 1.6 ms for 2048 x 2048, 0.4 for 1024.
+static bool hand_over_shadow_map(s_target_entry *source, s_texture_entry *entry, uint32_t width, uint32_t height)
+{
+    if (!g_vk || source->logical_target != k_shadow_map_logical_target || entry->cpu_read)
+        return false;
+    s_gpu_image_desc drawn, sampled;
+    gpu_image_get_desc(g_gpu, source->image, &drawn);
+    gpu_image_get_desc(g_gpu, entry->image, &sampled);
+    if (memcmp(&drawn, &sampled, sizeof(drawn)) || drawn.width != width || drawn.height != height ||
+        gpu_fp_image_layout_is_undefined(source->image))
+        return false;
+    end_pass();
+    gpu_fp_flush_memexports(g_vk);
+    exchange_resolve_images(source, entry);
+    gpu_fp_snapshot_sampleable(g_vk, entry->image);
+    return true;
+}
+
 void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const int *source_rect,
                      const s_port_vk_texture *destination, uint32_t dest_x, uint32_t dest_y, uint32_t dest_level,
                      uint32_t dest_slice, const float clear_color[4], float clear_z, uint32_t clear_stencil)
@@ -9897,6 +9922,8 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                     if ((rt.usage & image_desc.usage) == image_desc.usage)
                         current.usage |= k_gpu_image_color_attachment;
                 }
+                if (g_vk && depth && source->logical_target == k_shadow_map_logical_target)
+                    current.usage |= k_gpu_image_depth_stencil_attachment; // hand_over_shadow_map draws into it
                 entry->image = gpu_image_create(g_gpu, &current);
                 if (!entry->image && current.usage != image_desc.usage) {
                     current = image_desc;
@@ -9969,8 +9996,10 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                     if (!gathered) {
                         logical_sync(source);
                         materialize_target_contents(source);
-                        gpu_cmd_copy_depth(g_gpu, source->image, x0 * n, y0 * n, hw, hh, entry->image, (int)dest_x * n,
-                                           (int)dest_y * n);
+                        const bool at_origin = !fill && !x0 && !y0 && !dest_x && !dest_y;
+                        if (!at_origin || !hand_over_shadow_map(source, entry, hw, hh))
+                            gpu_cmd_copy_depth(g_gpu, source->image, x0 * n, y0 * n, hw, hh, entry->image,
+                                               (int)dest_x * n, (int)dest_y * n);
                         for (uint32_t i = 0; i < fill; i++) {
                             const int f = (int)fill, sx = x0 * n, sy = y0 * n, dx = (int)dest_x * n, dy = (int)dest_y * n;
                             gpu_cmd_copy_depth(g_gpu, source->image, sx + f, sy, 1, hh, entry->image, dx + (int)i, dy);

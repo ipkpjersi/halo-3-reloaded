@@ -84,6 +84,8 @@ jobs:
         run: |
           python -B port/tools/tests/input_wait.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B port/tools/tests/shadow_handover.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           clang++ -std=c++17 -Wall -Wextra -Werror port/tools/tests/variable_refresh.cpp -o variable_refresh.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\variable_refresh.exe
@@ -113,6 +115,7 @@ jobs:
           python3 -B port/tools/tests/shader_packages.py
           python3 -B port/tools/tests/pose_submission.py
           python3 -B port/tools/tests/input_wait.py
+          python3 -B port/tools/tests/shadow_handover.py
           python3 -B port/tools/tests/signin_recovery.py
           python3 -B port/tools/tests/signin_account.py
           clang -fms-extensions -ffunction-sections -fdata-sections -Wl,--gc-sections -Iinclude \

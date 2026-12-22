@@ -77,7 +77,7 @@ s_gpu_fp_buffer *gpu_fp_create_upload_storage_buffer(s_gpu_fastpath *fp, uint64_
                                                      uint64_t *out_address);
 void gpu_fp_destroy_buffer(s_gpu_fastpath *fp, s_gpu_fp_buffer *buffer);
 
-void gpu_fp_color_snapshot_sampleable(s_gpu_fastpath *fp, s_gpu_image *image);
+void gpu_fp_snapshot_sampleable(s_gpu_fastpath *fp, s_gpu_image *image);
 bool gpu_fp_image_layout_is_general(const s_gpu_image *image);
 bool gpu_fp_image_layout_is_undefined(const s_gpu_image *image);
 
