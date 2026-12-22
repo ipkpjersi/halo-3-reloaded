@@ -116,8 +116,48 @@ static void relief_cases() {
     escort.flexible=true; p.board[1]=accept.signal; standby={};
     p.tick(4); assert(p.board[1].kind==bm_cancel);
 }
+static void people() {
+    // Seen from outside: alone in a fight, outnumbered, or carrying something. Not a stray shot, not a fight that
+    // already has enough of the side in it, and not somebody walking about.
+    s_person_look look={};
+    assert(!reason_person_needs(look));
+    look.shooting=true; look.enemies=1; look.lasted=6;
+    assert(!reason_person_needs(look));
+    look.lasted=12; assert(reason_person_needs(look));
+    look.mates=1; assert(!reason_person_needs(look));
+    look.enemies=2; assert(reason_person_needs(look));
+    look.enemies=1; look.carrying=true; assert(reason_person_needs(look));
+    look={}; look.hit=true; look.lasted=20;
+    assert(reason_person_needs(look));       // shot by nobody the side can see
+    look.mates=1; assert(!reason_person_needs(look));
+
+    // The call made for him: one bot answers, comes, and is let go when it is over.
+    Pair p;
+    p.v[0].busy=true;                        // slot 0 is the person
+    p.request();
+    assert(p.a[1].assist && p.board[1].kind==bm_accept && p.a[1].assist_score>7.6f);
+    bool came=false;
+    for(int t=4;t<=60;t++) {
+        p.v[0].distance[1]=p.v[1].distance[0]=10.f-.13f*(t-3);
+        p.tick(t);
+        came=came || p.board[1].kind==bm_arrived;
+    }
+    assert(came && p.board[0].kind==bm_idle);
+    // A bot in trouble never asks him, whatever he is doing: there is no telling him.
+    Pair other;
+    other.v[0].busy=true; other.tick(2); other.v[1].need=true;
+    for(int t=3;t<200;t++) {
+        other.tick(t);
+        assert(other.board[1].kind==bm_idle && !reason_reply(other.board[0].kind));
+    }
+    // One with a job it cannot leave says no, and he is not left waiting on it.
+    Pair fixed;
+    fixed.v[0].busy=true; fixed.v[1].protected_job=true;
+    fixed.request();
+    assert(!fixed.a[1].assist);
+}
 int main(){
-    negotiation(); relief_cases();
+    negotiation(); relief_cases(); people();
     Pair p;
     p.request();
     assert(p.a[1].assist && p.board[1].kind==bm_accept);
