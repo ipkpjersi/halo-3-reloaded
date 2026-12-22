@@ -53,4 +53,6 @@ The network initialiser supplies [`weapon_ticks_seconds`](../../tu/networkinglib
 
 ## Limits and next handoff
 
+The [cache-driven checks](weapon-validation.md) separately join event application to dispatch. See the [matrix](weapon-matrix.md) for which triggers, barrels and variants ran.
+
 The [weapon world](../../port/tools/tests/weapon_world.h) and [launch world](../../port/tools/tests/weapon_launch_world.h) substitute object storage, definitions, players, animation services, effects, random draws, aim adjustment, collision queries, allocation and simulation services. The launch tests check requests, IDs, counts, flags, inherited movement and selected directions. They do not simulate the flight, real camera or spread randomness. The [event checks](shot-registration.md) exercise the sender, queue and receiver separately, ending at weapon calls. Continue with [flight, obstruction and damage replay](projectile-flight.md) for the next stage. No game, retail data or network session ran.

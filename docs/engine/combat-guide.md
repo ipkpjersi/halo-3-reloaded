@@ -27,7 +27,7 @@ The **Joined** column describes decisions exercised with values passed forward i
 
 ## What is still separate
 
-The largest remaining gap for an online hit dispute is the connection between a reported shot and the projectile the host actually creates. The [event cases](../../port/tools/tests/shot_events.cpp) run [`simulation_action_weapon_fire`](../../tu/networkinglibxbox/simulation_game_action.cpp#L2105) and [`apply_game_event`](../../tu/networkinglibxbox/simulation_game_weapons.cpp#L1382) with synthetic services. They observe the call to [`weapon_fire_barrels`](../../tu/networkinglibxbox/simulation_game_weapons.cpp#L1564). The separate [weapon cases](weapon-firing.md#multiplayer-handoff) supply a forced dispatch. The joined test does not transport that event, reconcile prediction or measure client and host agreement.
+The [weapon matrix](weapon-matrix.md) separates named barrel checks from full shot paths. A [BR replay](weapon-validation.md#battle-rifle) now connects the event receiver to real barrel dispatch, creation, contact, damage and local credit. Its [delivery controls](multiplayer-network.md) explore missing and repeated reports separately. Actual packet delivery, aim quantisation, host control scheduling and prediction reconciliation still need paired evidence.
 
 ## Reproduce and interpret
 

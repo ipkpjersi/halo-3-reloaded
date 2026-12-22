@@ -10,6 +10,7 @@ Start with the question you need to answer. These notes follow the reconstructed
 | How does reverse input become braking, and how does a tank turn? | [Gear changes, wheel requests, grip and damping](vehicle-reviews.md) |
 | Does a collision record mean a player took damage? | [Contact forces, boost, damage credit, prediction and melee](impact-reviews.md) |
 | Can two landed shots and the same kill yield different assists? | [Follow a shield break from the trigger to the Slayer scoreboard](trigger-to-score.md) |
+| Which weapon modes were tested with installed settings? | [Weapon matrix](weapon-matrix.md), [BR and damage results](weapon-validation.md) and [multiplayer delivery](multiplayer-network.md) |
 | How far can we follow one shot from input to points? | [Trigger-to-score guide with evidence and gaps at each step](combat-guide.md) |
 | What happens between pulling the trigger and creating a projectile? | [Eligibility, burst timing, ammo, reload, charge and multiplayer dispatch](weapon-firing.md) |
 | Which target gets hit, and can cover stop a blast? | [Projectile travel, first contact, penetration and damage replay](projectile-flight.md) |
