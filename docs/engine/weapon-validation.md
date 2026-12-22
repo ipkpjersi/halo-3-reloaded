@@ -8,6 +8,8 @@ The reference is the original 360 game's behaviour. The installed scenario cache
 
 ## Battle rifle
 
+The [BR follow-up](br-trace.md) traces the trigger bits, uses the game’s cone sampler, tests impact redirection and moves lethal damage across the queued shot. It compares the results with [match observations](multiplayer-network-telemetry.md).
+
 [Driver](../../port/tools/tests/weapon_replay.py) · [Weapon and event scenarios](../../port/tools/tests/weapon_replay.cpp) · [Receiver adapters](../../port/tools/tests/weapon_receiver.h) · [Contact, vitality and counter replay](../../port/tools/tests/weapon_contacts.cpp)
 
 1. The weapon starts with 36 rounds. Arm for one update, press once, then release. The selected trigger behaviour is 4, trigger prediction 0, barrel prediction 2, burst 3–3, rate 15/s, recovery 0.28 s, report 11 and velocity 180. At 30 Hz the shots occurred on ticks 0, 2, 4. At 60 Hz they occurred on 0, 4, 8. Loaded ammo after each was 35, 34, 33. The notification code assigned IDs 701–703 independently in each world.
