@@ -192,6 +192,8 @@ struct observations {
     long shot_owner, shot_victim, shot_identifier;
     int shots, kills, section_depletions, model_changes, updates[2], wakes;
     int stat_requests, unit_requests, stat_player;
+    int stat_team, stat_info, units_before_stat;
+    bool stat_flag;
     float stat_damage;
     int response_count;
     unsigned response_mask;
@@ -214,7 +216,11 @@ void object_wake(long) { ++seen.wakes; }
 void simulation_action_damage_aftermath(long,const s_damage_aftermath_result_data *a) { seen.aftermath = *a; }
 struct c_game_statborg {
     bool m_stats_started;
-    void record_kill(long target,long player,int,unsigned char,float amount,bool) {
+    void record_kill(long target,long player,int team,unsigned char info,float amount,bool flag) {
+        seen.units_before_stat=seen.unit_requests;
+        seen.stat_team=team;
+        seen.stat_info=info;
+        seen.stat_flag=flag;
         assert(target == 0);
         ++seen.stat_requests;
         seen.stat_player = player;

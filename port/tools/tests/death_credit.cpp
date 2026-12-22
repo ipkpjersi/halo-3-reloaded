@@ -219,7 +219,15 @@ void notices() {
     game_engine_notify_player_killed(handle(1),NONE,handle(0),false,sniper,true);
     assert(roster[0].lives==1 && seen.message==NONE && seen.notifications==1 && seen.respawns==1);
 }
+#ifdef IMPORT_DEATHS
+#include "death_receipts.h"
+#endif
+
 int main() {
     direct_credit(); indirect_credit(); boundaries(); history(); driver_assist(); notices();
+#ifdef IMPORT_DEATHS
+    replay_deaths();
+#else
     std::puts("Killer selection, damage history, deaths, assists, driver credit, timing and notices passed");
+#endif
 }

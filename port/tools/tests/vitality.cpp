@@ -705,7 +705,9 @@ void report() {
 }
 #endif
 
-#if defined(IMPORT_CONTACTS)
+#if defined(EXPORT_DEATHS)
+#include "death_requests.h"
+#elif defined(IMPORT_CONTACTS)
 #include "projectile_receipts.h"
 #endif
 
@@ -726,7 +728,9 @@ int main() {
         section_responses(rate);
         recovery(rate);
     }
-#if defined(IMPORT_CONTACTS)
+#if defined(EXPORT_DEATHS)
+    export_deaths();
+#elif defined(IMPORT_CONTACTS)
     replay_contacts();
 #elif defined(VITALITY_TSV)
     report();
