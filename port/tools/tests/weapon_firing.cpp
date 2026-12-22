@@ -3,6 +3,9 @@
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-variable"
 #include <initializer_list>
+struct real_euler_angles2d { float yaw, pitch; };
+struct real_point3d { float x,y,z; };
+struct real_vector3d { float i,j,k; };
 #include "decisions.inc"
 #pragma clang diagnostic pop
 
@@ -10,6 +13,11 @@ constexpr unsigned short down = 2, held = 8;
 
 void reset(long hz=30) {
     world = World{};
+    launch = Launch{};
+    projectile_def = {};
+    vehicle_def = {};
+    global_tag_instances[11].definition = &vehicle_def;
+    game_globals->options.simulation_type = 1;
     ticks = {100,hz};
     world.headers[gun] = {&w,2};
     world.headers[partner] = {&world.other,2};
@@ -182,6 +190,9 @@ void check_commit() {
         assert(mag.rounds_loaded==MAX(0,remaining));
         weapons_fire_barrels();
         assert(world.calls==(count>0));
+        assert(launch.spawned==count && launch.updates==count && b.extra_shots==0);
+        assert(launch.notices==(count>0));
+        for (int i=0; i<count; ++i) assert(launch.projectiles[i].shot_id==101);
     }
     reset();
     mag.rounds_loaded = 0;
@@ -273,10 +284,168 @@ void check_side_effects() {
     assert(weapon_get_projectile_owner_unit_index(gun)==4);
 }
 
+void check_launch();
+void check_network();
+
 int main() {
     check_dispatch();
     check_controls();
     check_commit();
     check_side_effects();
-    std::puts("Trigger, timing, 1008 ammo combinations, side effects and dispatch passed");
+    check_launch();
+    check_network();
+    std::puts("Trigger, timing, 1008 ammo combinations, misfire, dispatch, launch and prediction checks passed");
+}
+
+void check_launch() {
+    reset();
+    bd.projectile_count=3;
+    bd.flags=(1<<18);
+    bd.tracer_frequency=1;
+    bd.error_minimum=.125f;
+    bd.error_lower=.25f;
+    bd.error_upper=.75f;
+    bd.error_rate_b=15;
+    b.rate_fraction=1;
+    launch.adjust_position=true;
+    launch.motion={2,7,0};
+    world.unit.object.physics_flags=8;
+    launch.early={1,3,4};
+    step(down);
+    assert(launch.spawned==3 && launch.notices==1 && launch.updates==3);
+    assert(mag.rounds_loaded==29 && launch.cone_calls==3 && launch.aim_calls==1);
+    assert(launch.cone_min==.125f && launch.cone_max==.5f);
+    for (int i=0; i<3; ++i) {
+        auto &p=launch.placements[i];
+        auto &shot=launch.projectiles[i];
+        assert(p.definition==20 && p.owner==owner && p.source.index==owner);
+        assert((p.flags&4) && p.position.x==9 && p.forward.i==1);
+        assert(p.linear_velocity.i==2 && p.linear_velocity.j==3 && p.linear_velocity.k==4);
+        assert(shot.weapon_index==gun && shot.damage_scale==1 && shot.shot_id==101);
+        assert(bool(shot.flags.m_storage&2)==(i==1));
+    }
+    reset();
+    bd.flags=1<<5;
+    world.paired=true;
+    bd.dual_damage_scale=.75f;
+    launch.motion={-5,0,0};
+    step(down | 128);
+    assert(launch.cone_calls==0 && launch.projectiles[0].damage_scale==.75f);
+    assert(launch.placements[0].linear_velocity.i==0);
+    reset();
+    bd.flags=1;
+    world.unit.unit.targeting={4,3,.5f};
+    step(down);
+    assert(launch.aim_calls==0 && launch.projectiles[0].targeting_data.object_index==4);
+    assert(launch.projectiles[0].targeting_data.model_target_index==3);
+    reset();
+    world.headers[owner].object_type=1;
+    vehicle_def.flags=1<<11;
+    step(down);
+    assert(launch.projectiles[0].parent_unit_index==gun);
+    reset();
+    world.unit.unit.player_index=NONE;
+    world.unit.unit.actor_index=0;
+    launch.aim_ok=false;
+    step(down);
+    assert(!launch.notices && !launch.spawned && mag.rounds_loaded==29);
+    reset();
+    launch.fail=true;
+    step(down);
+    assert(launch.notices==1 && launch.attempts==1 && !launch.updates && mag.rounds_loaded==29);
+    assert(!w.weapon_flags.test(0));
+    reset();
+    bd.projectile_index=NONE;
+    bd.damage_effect_index=88;
+    step(down);
+    assert(launch.areas==1 && !launch.notices && !launch.spawned);
+    for (bool blocked : {false,true}) {
+        reset();
+        bd.projectile_index=NONE;
+        bd.crate_index=27;
+        bd.crate_velocity=8;
+        launch.block_crate=blocked;
+        step(down);
+        assert(launch.spawned==!blocked && launch.replicated==!blocked && !launch.updates);
+        if (!blocked) assert(launch.placements[0].definition==27 && launch.placements[0].linear_velocity.i==8);
+    }
+    reset();
+    launch.markers=3;
+    bd.flags=(1<<3)|(1<<12);
+    step(down);
+    assert(launch.spawned==1 && launch.placements[0].position.x==1);
+    reset();
+    launch.markers=2;
+    bd.flags=1<<3;
+    bd.projectile_count=2;
+    b.fire_time=1;
+    step(down);
+    // The extra-shot multiplier is cleared when the first selected marker consumes it.
+    assert(launch.spawned==6 && launch.notices==1 && mag.rounds_loaded==28);
+    for (int i=0; i<6; ++i) assert(launch.placements[i].position.x==(i>=4));
+    reset();
+    def.barrel_count=2;
+    w.queued_projectile_count=3;
+    bd.projectile_count=2;
+    def.barrels[1].secondary_projectile_index=22;
+    step(down);
+    assert(!w.queued_projectile_count && launch.spawned==6 && launch.placements[5].definition==21);
+    bd.secondary_projectile_index=23;
+    for (int i=0;i<3;++i) step(held);
+    assert(launch.spawned==8 && launch.placements[6].definition==23);
+    reset();
+    b.flags=1<<5;
+    bd.projectile_count=2;
+    bd.distribution_function=1;
+    bd.spread_angle=.2f;
+    step(down);
+    assert(std::fabs(launch.placements[0].forward.j+std::sin(.1f))<.00001f);
+    assert(std::fabs(launch.placements[1].forward.j-std::sin(.1f))<.00001f);
+}
+
+void check_network() {
+    for (int mode : {1,4,5})
+    for (int type : {0,1,2})
+    for (bool force : {false,true}) {
+        reset();
+        simulation.options.simulation_type=mode;
+        launch.predicted=mode==4;
+        bd.prediction_type=type;
+        bd.damage_effect_index=90;
+        weapon_fire_barrels(gun,nullptr,0,force,0);
+        bool local=mode==1 || type==1 || (type==2 && (mode==4 || force)) || (mode==5 && force);
+        bool event=mode!=1 && type!=1;
+        assert(launch.spawned==local && launch.updates==local && launch.notices==local);
+        assert(launch.events==event && launch.queued==(event && mode==5 && !force));
+        assert(launch.replicated==(mode==5 && force && type==0));
+        assert(launch.areas==(mode==1 || (mode==5 && force)));
+    }
+    reset();
+    simulation.options.simulation_type=5;
+    bd.prediction_type=2;
+    step(down);
+    assert(mag.rounds_loaded==29 && launch.queued && !launch.spawned && !w.weapon_flags.test(0));
+    s_predicted_weapon_fire_data inputs[2]{};
+    inputs[0].projectile_id=1;
+    inputs[0].impact_valid=true;
+    inputs[0].impact_position={3,4,0};
+    inputs[1].projectile_id=0;
+    inputs[1].conical_valid=true;
+    inputs[1].conical_random_seed=123;
+    bd.projectile_count=2;
+    launch.return_seed=true;
+    weapon_fire_barrels(gun,inputs,2,true,0);
+    assert(mag.rounds_loaded==29 && launch.spawned==2 && launch.notices==1 && !launch.queued);
+    assert(launch.placements[0].forward.i==1 && launch.placements[1].forward.i==.6f && launch.placements[1].forward.j==.8f);
+    assert(launch.has_seed[0] && launch.seeds[0]==123 && !launch.has_seed[1]);
+    assert(launch.results==2 && launch.reported[1].projectile_id==1 && launch.reported[1].conical_valid);
+    assert(launch.reported[1].conical_random_seed==701 && !launch.reported[1].impact_valid);
+    reset();
+    simulation.options.simulation_type=4;
+    launch.predicted=true;
+    bd.prediction_type=2;
+    bd.projectile_count=18;
+    launch.return_seed=true;
+    step(down);
+    assert(launch.updates==18 && launch.results==16 && launch.reported[15].projectile_id==15);
 }

@@ -31,16 +31,7 @@ template<class E=int, class T=unsigned long, int N=32> struct c_flags {
     bool test(int b) const { return bit_test(bits,b); }
     T get_unsafe() const { return bits; }
 };
-struct real_euler_angles2d { float yaw, pitch; };
-struct real_point3d { float x,y,z; };
-struct real_vector3d { float i,j,k; };
 struct s_projectile_targeting_data { long object_index; short model_target_index; };
-struct s_predicted_weapon_fire_data {
-    bool impact_valid, conical_valid;
-    short projectile_id;
-    real_point3d impact_position;
-    unsigned short conical_random_seed;
-};
 struct s_weapon_trigger_definition {
     short behavior, input, primary_barrel, barrel_index, primary_action, secondary_action;
     long flags, charging_damage_response, charging_effect, cancelled_trigger_throw;
@@ -54,7 +45,7 @@ struct s_weapon_barrel_definition {
     unsigned long flags;
     short minimum_rounds, rounds_per_shot, magazine_index, shots_minimum, shots_maximum;
     short prediction_type, firing_noise, firing_recoil_function, tracer_frequency, distribution_function, projectile_count;
-    long projectile_index, secondary_projectile_index, damage_effect_index, crate_index, first_person_offset_count;
+    long marker_name, projectile_index, secondary_projectile_index, damage_effect_index, crate_index, first_person_offset_count;
     real_point3d *first_person_offsets;
     unsigned char damage_reporting_type;
     long firing_effect_count;
@@ -103,7 +94,7 @@ struct unit_definition { long flags; };
 struct s_aim_assist_targeting_result { long target_object_index, model_target; float primary_autoaim_level; };
 struct unit_datum {
     object_datum object;
-    struct {
+    struct Fields {
         long player_index, actor_index, gunner_object_index, parent_seat_index;
         struct { short weapon_indices[2]; } current_weapon_set;
         long weapon_object_indices[2];
@@ -265,8 +256,4 @@ IGNORE(effect_delete_internal)
 IGNORE(object_set_model_state_property_per_region)
 IGNORE(damage_effect_new_on_weapon)
 
-weapon_definition *weapon_definition_get(long) { return &def; }
-void weapon_barrel_create_projectiles(long,short barrel,const s_predicted_weapon_fire_data *,long,bool) {
-    ++world.calls;
-    world.last_barrel = barrel;
-}
+#include "weapon_launch_world.h"
