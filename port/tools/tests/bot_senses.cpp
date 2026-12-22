@@ -101,8 +101,14 @@ static void glimpses()
     for (long now = 100; now < 109; now++)
         look(g, 5, true, now, 9);
     assert(look(g, 5, true, 109, 9) == _sense_seen && look(g, 5, true, 110, 10) == _sense_seen);
-    // A long time between looks forgets the old ones.
-    assert(look(g, 5, false, 200, 10) == _sense_unseen);
+    // A long time between looks forgets the old ones, whoever it was still looking at when it went down.
+    assert(look(g, 5, true, 200, 10) == _sense_unseen && look(g, 5, true, 209, 10) == _sense_unseen);
+    // ...and so does a pace that has slowed since: what went before a gap is not what is in view now.
+    s_sense_face k = {};
+    look(k, 5, true, 300, 10);
+    for (long now = 301; now < 312; now++)
+        look(k, 5, false, now, 10);
+    assert(look(k, 5, true, 312, 10) == _sense_unseen && look(k, 5, true, 313, 13) == _sense_unseen);
     // With the experiment off a bot takes no time over anything, as before.
     s_sense_face h = {};
     assert(look(h, 5, true, 10, 0) == _sense_seen);

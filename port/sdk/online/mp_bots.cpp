@@ -85,6 +85,7 @@
 #include "items/projectile_definitions.h"
 #include "items/projectile_material_response_definitions.h"
 #include "items/weapon_definitions.h"
+#include "items/projectile_types.h"
 #include "items/projectiles.h"
 #include "objects/damage_effect_definitions.h"
 #include "game/game_state_accessors.h"
@@ -7092,6 +7093,9 @@ static void update_hazards(long now_tick)
             continue;
         real_point3d pos = obj->position;
         if (obj->parent_object_index != NONE) {
+            // (Still in the hand of whoever is about to throw it: no danger to anybody yet, least of all to him.)
+            if (((const projectile_datum *)obj)->projectile.parent_unit_index == obj->parent_object_index)
+                continue;
             // Stuck to someone or something: it is wherever that is.
             const object_datum *parent =
                 (const object_datum *)object_try_and_get_unsafe_and_verify_type(obj->parent_object_index, _object_mask_all);

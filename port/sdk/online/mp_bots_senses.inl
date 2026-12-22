@@ -34,6 +34,8 @@ static int sense_face(s_sense_face &f, long unit, bool in_view, const real_point
     const unsigned long lately = (2UL << behind) - 1;
     if (in_view) {
         if ((f.in_view & lately) == 0) { // (gone for less time than it takes to miss him is not a new sighting)
+            f.in_view = 0;
+            f.known = false;
             f.since = now;
             f.fresh = now - f.last > 30;
         }
