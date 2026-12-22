@@ -10,6 +10,7 @@ Start with the question you need to answer. These notes follow the reconstructed
 | When can a mission script run, and which machine acts? | [Campaign script scheduling and dispatch](campaign.md) |
 | Which command does an opcode run, and why are some names duplicated? | [Script names, opcodes and evaluator bodies](script-names.md) |
 | Where is a global stored and can a co-op host relay a write? | [Script globals, aliases and AI throttling](script-globals.md) |
+| How does a script convert a number, enum, AI selection or object? | [Value types, conversions and object lists](script-types.md) |
 | Why did a player move with no volume event? | [Trigger tests, player placement and Havok](placement.md) |
 | How does a biped go from unsupported to airborne? | [Fall timer, vertical velocity and landing](biped-motion.md) |
 | How does body type or tick length affect contact thresholds? | [Havok quality matrix and dispatcher cache](collision-quality.md) |
@@ -25,7 +26,7 @@ Start with the question you need to answer. These notes follow the reconstructed
 
 ## Reproduce the map
 
-Run from the repository root with Python 3.9+ and Git. The index commands read source and print results. Redirect a table to a local TSV for filtering. The motion and AI fixtures also need Clang++ and compile small CPU executables one at a time.
+Run from the repository root with Python 3.9+ and Git. The index commands read source and print results. Redirect a table to a local TSV for filtering. The motion, AI and script conversion fixtures also need Clang++ and compile small CPU executables one at a time.
 
 ```sh
 python -B port/tools/engine_map.py
@@ -41,6 +42,9 @@ python -B port/tools/hs_index.py --tsv
 python -B port/tools/tests/test_hs_index.py
 python -B port/tools/hs_globals.py
 python -B port/tools/tests/test_hs_globals.py
+python -B port/tools/hs_types.py
+python -B port/tools/tests/test_hs_types.py
+python -B port/tools/tests/hs_cast.py
 python -B port/tools/motor_index.py
 python -B port/tools/tests/test_motor_index.py
 python -B port/tools/tests/biped_motion.py

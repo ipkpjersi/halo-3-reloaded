@@ -26,6 +26,8 @@ If the bit is clear the alternative branch flushes tracked accelerations. Distri
 
 ## What actually runs
 
+For a value that changes between a call and its destination, trace the [actual and desired types](script-types.md). This also explains why a single AI selection can yield a different result when used as a unit or an object list.
+
 [`hs_thread_main`](../../tu/blamlibxbox/hs_runtime.cpp#L435) enters the script root through [`hs_evaluate`](../../tu/blamlibxbox/hs_runtime.cpp#L320) on an empty stack. A frame with expression flag `2` calls [`hs_script_evaluate`](../../tu/blamlibxbox/hs_runtime.cpp#L2480). Otherwise `constant_type` selects an evaluator in [`hs_function_table`](../../tu/blamlibxbox/hs_function_definitions.cpp#L2416). On normal completion of a script thread, types 0 and 1 are parked at `-1`. Type 2 can run again. Cleanup scripts have a separate frame transition.
 
 - Slot 21, [`hs_evaluate_sleep_until`](../../tu/blamlibxbox/hs_runtime.cpp#L2564), starts with period 30 and timeout -1. Script ticks are converted through [`hs_runtime_ticks_to_seconds`](../../tu/blamlibxbox/hs_runtime.cpp#L207) at 30 per second. The evaluator checks the condition before timeout, schedules another evaluation if necessary, clamps the wait to at least one simulation tick and caps the wake time at a finite deadline.
