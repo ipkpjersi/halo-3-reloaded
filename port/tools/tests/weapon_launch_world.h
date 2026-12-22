@@ -40,7 +40,7 @@ struct weapons_unit_datum_flat_view {
     long player_index, actor_index, gunner_object_index, parent_seat_index;
     decltype(unit_datum::unit.current_weapon_set) current_weapon_set;
     long weapon_object_indices[4];
-        short current_weapon_index, secondary_weapon_index;
+    short current_weapon_index, secondary_weapon_index, current_weapon_indices[2];
     s_aim_assist_targeting_result targeting;
 };
 static_assert(sizeof(weapons_unit_datum_flat_view)==sizeof(unit_datum));
@@ -180,11 +180,8 @@ bool collision_find_good_projectile_point(real_point3d *,real_point3d *,real_poi
     *out={9,0,0};
     return launch.adjust_position;
 }
-bool weapon_is_charged_plasma_pistol(...) { return false; }
-bool weapons_aim_assist_targeting_is_valid_for_plasma_pistol_lock(...) { std::abort(); }
 void player_aim_projectile(...) { ++launch.aim_calls; }
 bool actor_aim_projectile(...) { return launch.aim_ok; }
-bool weapon_should_set_targeting_data(...) { return true; }
 float projectile_definition_get_velocity_multiplier(...) { return 1; }
 float _real_random_range(unsigned long *,float low,float) { return low; }
 void _random_vector_in_cone3d(unsigned long *,const char *,const char *,int,real_vector3d *,float lower,float upper,real_vector3d *) {

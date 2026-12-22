@@ -1,6 +1,8 @@
 // Real trigger, timing, consumption and dispatch. Each case starts with fresh data.
 // The original bodies include target compiler padding locals and an unused reload argument.
 #pragma clang diagnostic push
+// The original plasma pistol conditions intentionally combine && and ||.
+#pragma clang diagnostic ignored "-Wlogical-op-parentheses"
 #pragma clang diagnostic ignored "-Wunused-parameter"
 #pragma clang diagnostic ignored "-Wunused-variable"
 #include <initializer_list>
@@ -10,7 +12,7 @@ struct real_vector3d { float i,j,k; };
 #include "decisions.inc"
 #pragma clang diagnostic pop
 
-constexpr unsigned short down = 2, held = 8;
+constexpr unsigned short down = 1<<_weapon_control_trigger_down_0, held = 1<<_weapon_control_trigger_held_0;
 
 void reset(long hz=30) {
     world = World{};
@@ -19,7 +21,11 @@ void reset(long hz=30) {
     vehicle_def = {};
     global_tag_instances[11].definition = &vehicle_def;
     game_globals->options.simulation_type = 1;
-    ticks = {100,hz};
+    ticks = {100,hz,1.f/hz};
+    world.model_def.targets={1,&world.target};
+    world.obj_def.model.index=1;
+    trigger.charging_effect=trigger.charging_damage=trigger.charging_damage_response=NONE;
+    trigger.release_effect=trigger.release_damage=NONE;
     g_network_configuration = {0,.75f,0,.1f};
     world.headers[gun] = {&w,2};
     world.headers[partner] = {&world.other,2};
@@ -41,6 +47,7 @@ void reset(long hz=30) {
     for (auto &slot : world.unit.unit.weapon_object_indices) slot=NONE;
     world.unit.unit.weapon_object_indices[0] = gun;
     world.unit.unit.secondary_weapon_index = NONE;
+    world.unit.unit.current_weapon_indices[1] = NONE;
     world.other.definition_index = w.definition_index;
     def.trigger_count = def.barrel_count = def.magazines.count = 1;
     def.magazines.data[0].rounds_loaded_maximum = 60;
@@ -79,6 +86,14 @@ void step(unsigned short buttons, float analog=0) {
 
 void check_dispatch() {
     reset();
+    assert(!weapons_is_stowed(gun) && !weapons_unit_is_dual_wielding(owner));
+    w.item.owner_relation=3;
+    assert(weapons_is_stowed(gun));
+    world.unit.unit.current_weapon_indices[1]=1;
+    assert(weapons_unit_is_dual_wielding(owner));
+    world.unit.unit.current_weapon_indices[0]=NONE;
+    assert(!weapons_unit_is_dual_wielding(owner));
+    reset();
     update(down);
     assert(world.state_updates==1 && mag.rounds_loaded==29 && world.calls==0);
     assert(w.weapon_flags.test(0) && (b.flags & 2) && b.shot_count==1);
@@ -88,7 +103,6 @@ void check_dispatch() {
     assert(world.calls==1);
     step(held);
     assert(world.calls==1);
-
 }
 
 // The cadence assertions use real update calls, including the release/recovery path.
@@ -120,9 +134,9 @@ void check_controls() {
         step(down);
         assert(world.calls==1);
         reset(hz);
-        step(down | 32);
+        step(down | (1<<_weapon_control_busy));
         assert(world.calls==0);
-        step(down | 64);
+        step(down | (1<<_weapon_control_autofire));
         assert(world.calls==0);
         step(down);
         assert(world.calls==1);
@@ -296,6 +310,8 @@ void check_launch();
 void check_network();
 void check_reload();
 void check_ready();
+void check_charge();
+void check_targeting();
 
 int main() {
     check_dispatch();
@@ -306,7 +322,9 @@ int main() {
     check_network();
     check_reload();
     check_ready();
-    std::puts("Trigger, timing, 1008 ammo combinations, misfire, dispatch, launch and prediction checks passed");
+    check_charge();
+    check_targeting();
+    std::puts("Trigger, reload, 1008 ammo combinations, timing, charge, targeting and launch passed");
 }
 
 void check_launch() {
@@ -346,7 +364,7 @@ void check_launch() {
     assert(launch.placements[0].linear_velocity.i==0);
     reset();
     bd.flags=1;
-    world.unit.unit.targeting={4,3,.5f};
+    world.unit.unit.targeting={{4},{3},.5f};
     step(down);
     assert(launch.aim_calls==0 && launch.projectiles[0].targeting_data.object_index==4);
     assert(launch.projectiles[0].targeting_data.model_target_index==3);
@@ -567,6 +585,41 @@ void check_reload() {
 }
 
 void check_ready() {
+    for (int i=-128; i<=127; ++i) {
+        reset();
+        unsigned short controls=down;
+        if (units_weapon_update_positive((signed char)i)) controls |= 1<<_weapon_control_autofire;
+        step(controls);
+        assert(launch.spawned==(i<=0));
+        if (i>0) {
+            step(down);
+            assert(launch.spawned==1);
+        }
+    }
+    for (int mode=0; mode<=7; ++mode) {
+        reset();
+        def.reload_interrupt_mode=mode;
+        assert(units_weapon_update_can_interrupt_reload(gun)==(mode==1));
+    }
+    // Network initialiser values. A loaded configuration may replace these.
+    for (int hz : {30,60}) {
+        reset(hz);
+        simulation.options.simulation_type=4;
+        g_network_configuration={.1f,.66f,.1f,1.f};
+        bd.prediction_type=2;
+        step(down);
+        assert(w.prediction_ticks==hz);
+        auto ready=[] { return weapon_barrel_is_ready_to_fire(gun,0,nullptr,nullptr,nullptr,nullptr,nullptr); };
+        assert(ready()); // 10/s is right at the 100 ms minimum
+        bd.rounds_per_second_lower=5;
+        int first=hz==30 ? 3 : 7;
+        b.active=first-1;
+        assert(!ready());
+        b.active=first;
+        assert(ready());
+        bool fire=false, exhausted=false, blocked=false;
+        assert(!weapon_barrel_can_fire_this_tick(gun,0,&fire,&exhausted,&blocked));
+    }
     for (int hz : {30,60})
     for (int age : {0,1})
     for (int active=0; active<=12; ++active)
@@ -591,4 +644,134 @@ void check_ready() {
         g_network_configuration.weapon_ticks_minimum=.2f;
         assert(weapon_barrel_is_ready_to_fire(gun,0,nullptr,nullptr,nullptr,nullptr,nullptr));
     }
+}
+
+void start_charge(int hz, int behavior=3) {
+    reset(hz);
+    def.barrel_count=2;
+    trigger.behavior=behavior;
+    trigger.charging_time=.2f;
+    trigger.charged_time=1;
+    step(down);
+    assert(w.triggers[0].state==1 && !world.calls);
+}
+
+void check_charge() {
+    for (int hz : {30,60}) {
+        start_charge(hz);
+        for (int i=0; i<hz/10; ++i) step(down);
+        assert(std::fabs(weapon_trigger_get_charged_fraction(gun,0)-.5f)<.0001f);
+        step(0);
+        assert(world.calls==1 && world.last_barrel==0 && mag.rounds_loaded==29);
+        start_charge(hz);
+        for (int i=1; i<hz/5; ++i) step(down);
+        step(0); // release exactly when the timer reaches zero
+        assert(w.triggers[0].state==2 && !launch.spawned && weapon_trigger_get_charged_fraction(gun,0)==1);
+        step(0);
+        assert(launch.spawned==1 && world.last_barrel==1 && launch.placements[0].definition==21);
+        start_charge(hz);
+        trigger.overcharged_action=2;
+        trigger.charged_time=.1f;
+        for (int i=0; i<hz/5+hz/10; ++i) step(down);
+        assert(world.calls==1 && world.last_barrel==1);
+        start_charge(hz);
+        trigger.release_time=.1f;
+        for (int i=0; i<hz/5; ++i) step(down);
+        for (int i=0; i<hz; ++i) step(0);
+        // Exercise each frame callback directly after the timer elapsed.
+        w.weapon_state=7;
+        weapon_handle_primary_frame_event(gun);
+        weapon_handle_state_finished(gun,false);
+        step(0);
+        assert(w.triggers[0].state==4 && w.triggers[0].timer==0 && !world.calls);
+        weapon_reset(gun);
+        assert(w.triggers[0].state==0 && !world.calls);
+    }
+    for (int distance : {89,90,91})
+    for (bool local : {false,true}) {
+        start_charge(30,7);
+        world.unit.unit.targeting={{4},{0},1};
+        world.distance=distance/100.f;
+        world.controlled=local;
+        for (int i=0;i<6;++i) step(down);
+        step(0);
+        assert(world.action.type==60 && world.action.melee_player.target==4);
+        assert(world.action.melee_player.type==(distance>90 ? 2 : 1));
+        assert(world.action.melee_player.weapon_slot==(distance>90 && local ? 2 : 0));
+    }
+    reset();
+    trigger.behavior=6;
+    def.barrel_count=2;
+    step(0);
+    w.age=1;
+    step(down);
+    assert(world.calls==1 && world.last_barrel==1);
+    for (bool zoom : {false,true}) {
+        reset();
+        trigger.behavior=4;
+        def.barrel_count=2;
+        step(0);
+        step(down | (zoom ? 128 : 0));
+        assert(world.calls==1 && world.last_barrel==zoom);
+    }
+}
+
+void check_targeting() {
+    for (int shield=0; shield<4; ++shield)
+    for (int flags=0; flags<8; ++flags)
+    for (int model : {0,2,16,18}) {
+        reset();
+        def.barrel_count=2;
+        trigger.behavior=2;
+        trigger.secondary_action=1;
+        def.barrels[1].flags=1;
+        world.unit.unit.targeting={{4},{0},.5f};
+        world.parent.object.shield_vitality=shield&1;
+        world.parent.object.maximum_shield_vitality=(shield>>1)&1;
+        world.obj_def.autoaim_flags=flags;
+        world.target.flags=model;
+        weapon_fire_barrels(gun,nullptr,0,false,1);
+        bool accepted=(flags&4) || (model&16) || (shield==3 && ((flags|model)&2));
+        assert(launch.projectiles[0].targeting_data.object_index==(accepted ? 4 : NONE));
+        assert(launch.aim_calls==0);
+    }
+    for (int hz : {30,60}) {
+        reset(hz);
+        def.barrel_count=2;
+        trigger.behavior=5;
+        trigger.tracking_time=.5f;
+        trigger.locked_time=.1f;
+        trigger.lock_time=.2f;
+        def.barrels[1].flags=1<<13;
+        world.target.flags=1;
+        world.unit.unit.targeting={{4},{0},.99f};
+        step(0);
+        assert(w.tracked_object_index==NONE);
+        world.unit.unit.targeting.primary_autoaim_level=1;
+        step(down);
+        assert(w.tracked_object_index==4 && w.triggers[0].state==5);
+        for (int i=0; i<hz/10; ++i) step(down);
+        assert(w.triggers[0].state==6 && !world.calls);
+        step(0);
+        assert(world.last_barrel==1 && launch.projectiles[0].targeting_data.object_index==4);
+        long target=NONE;
+        char model=-1;
+        ticks.time=w.target_time+hz-1;
+        assert(weapon_tracked_on_something_trackable(gun,&target,&model) && target==4 && model==0);
+        ++ticks.time;
+        assert(!weapon_tracked_on_something_trackable(gun,&target,&model));
+        reset(hz);
+        trigger.behavior=5;
+        trigger.tracking_time=.5f;
+        step(0);
+        step(down);
+        step(0);
+        assert(world.calls==1 && world.last_barrel==0);
+    }
+    reset();
+    trigger.behavior=2;
+    trigger.secondary_action=2;
+    step(0,1);
+    step(0,1);
+    assert(w.triggers[0].state==3 && !world.calls);
 }

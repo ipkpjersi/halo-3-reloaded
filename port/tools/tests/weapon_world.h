@@ -9,7 +9,11 @@
 
 constexpr long NONE = -1, gun = 1, owner = 2, partner = 3, first_object = 8;
 using datum_index = long;
-using e_weapon_control_flags = int;
+#include "items/weapon_control_flags.h"
+enum { _string_id_idle, _string_id_fire_1, _string_id_fire_2, _string_id_chamber_1,
+       _string_id_chamber_2, _string_id_reload_1, _string_id_charged_2, _string_id_ready,
+       _string_id_put_away, _string_id_disabled, _string_id_default, _string_id_dual,
+       _string_id_current, _weapon_state_put_away=10 };
 using e_unit_messages = int;
 using e_sound_type = int;
 using e_ai_sound_volume = int;
@@ -17,7 +21,7 @@ using e_animation_frame_event_types = int;
 enum { _action_primary_weapon_primary_reload, _action_primary_weapon_secondary_reload,
        _action_secondary_weapon_primary_reload, _action_secondary_weapon_secondary_reload,
        _unit_message_idle = 10, _unit_message_overheat_enter, _unit_message_overheat_exit,
-       _unit_message_reload_finished, _animation_frame_event_type_primary_keyframe };
+       _unit_message_reload_finished, _unit_message_fully_charged, _animation_frame_event_type_primary_keyframe };
 bool bit_test(unsigned long v, int b) { return (v & (1ul << b)) != 0; }
 #define TEST_BIT bit_test
 #define test_bit bit_test
@@ -35,6 +39,8 @@ struct s_projectile_targeting_data { long object_index; short model_target_index
 struct s_weapon_trigger_definition {
     short behavior, input, primary_barrel, barrel_index, primary_action, secondary_action;
     long flags, charging_damage_response, charging_effect, cancelled_trigger_throw;
+    long charging_damage, release_damage, release_effect, overcharged_action;
+    float charging_time, charged_time, release_time, lock_time, locked_time;
     float autofire_time, autofire_threshold, tracking_time, charging_age_degeneration;
 };
 struct s_barrel_firing_effect {
@@ -77,6 +83,7 @@ struct weapon_definition {
 struct object_datum {
     long definition_index, parent_object_index, damage_flags, physics_flags, havok_component_index, flags, object_type;
     long gamestate_index;
+    float shield_vitality, maximum_shield_vitality;
     struct { long offset, size; } animation, node_matrices;
 };
 struct weapon_datum {
@@ -99,14 +106,26 @@ struct weapon_datum {
     s_weapon_magazine magazines[2];
 };
 struct unit_definition { long flags; };
-struct s_aim_assist_targeting_result { long target_object_index, model_target; float primary_autoaim_level; };
+struct s_aim_assist_targeting_result {
+    union { long target_object_index, object_index; };
+    union { long model_target, entry_index; };
+    float primary_autoaim_level;
+};
+struct s_object_definition { struct { long index; } model; long autoaim_flags; };
+using biped_definition = s_object_definition;
+struct s_model_target { long flags; };
+struct s_model_definition { struct { long count; s_model_target *address; } targets; };
+struct action_request {
+    long type;
+    struct { long type, target, weapon_slot; } melee_player;
+};
 struct unit_datum {
     object_datum object;
     struct Fields {
         long player_index, actor_index, gunner_object_index, parent_seat_index;
         struct { short weapon_indices[2]; } current_weapon_set;
         long weapon_object_indices[4];
-        short current_weapon_index, secondary_weapon_index;
+        short current_weapon_index, secondary_weapon_index, current_weapon_indices[2];
         s_aim_assist_targeting_result targeting;
     } unit;
 };
@@ -118,6 +137,12 @@ struct World {
     s_barrel_firing_effect effects;
     unit_datum unit, parent;
     unit_definition unit_def;
+    s_model_target target;
+    s_model_definition model_def;
+    s_object_definition obj_def;
+    action_request action;
+    float distance;
+    bool controlled;
     s_object_header headers[48];
     bool unlimited, boosting, paired;
     float roll;
@@ -131,7 +156,8 @@ auto &b = w.barrels[0];
 auto &bd = def.barrels[0];
 auto &trigger = def.triggers[0];
 struct { void *data; } header_table{world.headers}, *object_header_data = &header_table;
-struct { long time, ticks_per_second; } ticks, *game_time_globals = &ticks;
+constexpr float k_real_zero_storage=0, weapons_timer_real_zero=0, weapons_timer_real_one=1;
+struct game_time_globals_definition { long time, ticks_per_second; float tick_length; } ticks, *game_time_globals = &ticks;
 struct { float trigger_mispredict_time, weapon_ticks_threshold, weapon_ticks_minimum, weapon_ticks_seconds; } g_network_configuration;
 struct { long last_loud_weapon_fire_time; } runtime;
 auto tls_object_runtime_globals() { return &runtime; }
@@ -146,7 +172,22 @@ long object_get_type(long i) { return object_header_get(i)->object_type; }
 void *object_try_and_get_and_verify_type(long i, unsigned long mask) {
     return bit_test(mask,object_get_type(i)) ? object_header_get(i)->datum : nullptr;
 }
-#define TAG_GET(tag,type,id) (&world.unit_def)
+void *object_try_and_get_unsafe_and_verify_type(long i, unsigned long mask) {
+    return i==NONE ? nullptr : object_try_and_get_and_verify_type(i,mask);
+}
+void *tag_get(long group) {
+    if (group=='unit') return &world.unit_def;
+    if (group=='obje') return &world.obj_def;
+    assert(group=='hlmt');
+    return &world.model_def;
+}
+unit_datum *unit_get(long i) { return static_cast<unit_datum *>(object_header_get(i)->datum); }
+void *tag_get(long group,long index) { assert(group==0 && index==10); return &def; }
+#define TAG_GET(tag,type,id) (static_cast<type *>(tag_get(tag)))
+void object_get_origin(long i,real_point3d *p) { *p={i==owner ? 0.f : world.distance,0,0}; }
+float distance_squared3d(real_point3d *p,real_point3d *q) { return (p->x-q->x)*(p->x-q->x); }
+bool simulation_query_local_predictive_control(...) { return world.controlled; }
+void action_submit(long i,action_request *request) { assert(i==owner); world.action=*request; }
 weapon_definition *weapon_definition_get(long i);
 auto weapon_barrel_get(weapon_datum *p, int i) { assert(i==0 || i==1); return &p->barrels[i]; }
 auto weapon_get_trigger(weapon_datum *p, int i) { return &p->triggers[i]; }
@@ -193,7 +234,7 @@ template<class T> struct c_object_iterator {
     long get_index() { return gun; }
 };
 
-// Presentation, physics and charge/lock actions aren't simulated.
+// Presentation and physics aren't simulated.
 struct c_havok_component {};
 c_havok_component *havok_component_get(long) { std::abort(); }
 struct c_animation_channel {
@@ -205,6 +246,7 @@ struct c_animation_channel {
 struct c_animation_manager {
     c_animation_channel m_state_channel;
     auto get_state_channel() { return &m_state_channel; }
+    bool set_goal(...) { std::abort(); }
     void update_state_animation(...) { std::abort(); }
 };
 struct c_model_animation { short frame_count; };
@@ -231,10 +273,6 @@ int weapon_get_deterministic_first_person_animation_duration_ticks(long,long,int
 bool game_is_multiplayer() { return true; }
 bool game_campaign_is_multiplayer() { return false; }
 bool weapon_update_first_person_emulation(...) { return false; }
-bool weapon_owner_autoaimed_on_lockable_target(...) { return false; }
-bool weapon_tracked_on_something_trackable(...) { std::abort(); }
-bool weapon_trigger_can_begin_charging(...) { std::abort(); }
-float weapon_trigger_get_charged_fraction(...) { std::abort(); }
 s_damage_owner unknown{NONE};
 auto damage_owner_unknown() { return &unknown; }
 real_vector3d up_vector{0,0,1}, *global_up3d = &up_vector;
@@ -242,27 +280,18 @@ real_vector3d up_vector{0,0,1}, *global_up3d = &up_vector;
 #define WEAPONS_UPDATE_TRIGGER_SET_STATE_H(...) std::abort()
 #define UNEXPECTED(name) void name(...) { std::abort(); }
 UNEXPECTED(havok_component_update_phantom_state)
-UNEXPECTED(weapon_handle_primary_frame_event)
-UNEXPECTED(weapon_handle_state_finished)
 UNEXPECTED(item_detonate)
 UNEXPECTED(unit_cause_self_damage)
-UNEXPECTED(unit_notify_of_tracking_or_locking)
-UNEXPECTED(weapon_trigger_begin_locked)
-UNEXPECTED(weapon_trigger_begin_locking)
-UNEXPECTED(weapon_trigger_begin_charging)
-UNEXPECTED(weapon_trigger_begin_tracking)
-UNEXPECTED(weapon_trigger_fully_charged)
-UNEXPECTED(weapon_trigger_release_charge)
-UNEXPECTED(weapons_update_trigger_overcharged)
+void unit_notify_of_tracking_or_locking(...) {}
 UNEXPECTED(weapons_inl_reload_clear_empty_click_bit)
 UNEXPECTED(player_effect_start)
-UNEXPECTED(effect_ping)
 UNEXPECTED(weapons_barrel_idle)
 UNEXPECTED(weapons_player_control_permanent_impulse)
 #define IGNORE(name) void name(...) {}
+IGNORE(effect_ping)
 IGNORE(object_wake)
-IGNORE(weapon_trigger_recover)
-IGNORE(weapon_set_state)
+IGNORE(effect_stop)
+IGNORE(unit_handle_weapon_state_change)
 IGNORE(weapon_barrel_start_ejection_port)
 IGNORE(unit_unzoom)
 IGNORE(unit_active_camouflage_ding)
