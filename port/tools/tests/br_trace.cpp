@@ -258,7 +258,7 @@ void redirected(const Profile &p,int hz,int id,float distance,bool recorded,floa
 }
 }
 
-#ifndef BR_RETAIL
+#if !defined(BR_RETAIL) && !defined(BR_TIMING)
 int main() {
     std::cout<<std::setprecision(9);
     fire::Profile p;

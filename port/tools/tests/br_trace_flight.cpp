@@ -39,6 +39,7 @@ void first_sweep() {
     assert(!distributed);
 }
 
+#ifndef BR_TIMING
 int main() {
     std::cout<<std::setprecision(9);
     int hz,id;
@@ -86,4 +87,5 @@ int main() {
         std::cout<<"scene "<<i<<" placements "<<count[i]<<" redirected "<<corrected[i]
                  <<" damage_requests "<<accepted[i]<<'\n';
 }
+#endif
 #endif

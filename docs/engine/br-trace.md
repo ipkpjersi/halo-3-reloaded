@@ -43,6 +43,37 @@ The [flight test](../../port/tools/tests/br_trace_flight.cpp) fires all three ro
 
 On the narrow patch all six remote projectiles launched. Only round one at each rate connected. Substituting just the direction restored all four missing contacts. This deliberately marginal geometry isolates spread sensitivity. It is not a player hitbox or an estimate of miss frequency. A damage request is still subject to [eligibility and vitality](weapon-validation.md#where-a-shot-disappears).
 
+## Can one tick change a hit?
+
+**Yes, in a controlled crossing.** All 180 remote rounds passed readiness and launched. The cone stayed at 0.20833 degrees with identical random draws per round. On a stationary target every shot did damage. With a moving target, shifting one application by a tick could put cover in the way. Even delaying the whole burst with its spacing intact could do this.
+
+Run the [timing replay](../../port/tools/tests/br_timing.py) on Windows with Python and clang++. Omit `--verbose` for the summary.
+
+```powershell
+python -B port/tools/tests/br_timing.py "$env:LOCALAPPDATA/halo3/disc/maps" --verbose
+```
+
+The client fires at 0/2/4 at 30 Hz. Add two ticks to every schedule below for the host world ticks. Even the early cases follow transmission. The target patch at x=5 stays centred at y=0 through world tick 4, then moves 0.08 units sideways per tick in the moving cases. Its half-width is 0.20. Cover starts at the listed y coordinate at x=4. Each column holds that scene fixed. Counts are rounds that reduced the synthetic target's shield **with valid first-sweep hints**.
+
+| Relative host ticks | Stationary, 0.16 | Moving, 0.16 | Moving, 0.096 | Moving, 0.032 | Moving, open |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0/2/4 | 3 | 3 | 2 | 2 | 3 |
+| 0/2/5 | 3 | 2 | 2 | 2 | 3 |
+| 0/2/3 | 3 | 3 | 3 | 2 | 3 |
+| 0/1/4 | 3 | 3 | 2 | 2 | 3 |
+| 0/3/4 | 3 | 3 | 2 | 1 | 3 |
+| 1/3/5 | 3 | 2 | 2 | 1 | 3 |
+
+At edge 0.16, round three had two idle updates on the baseline and three when late. Both cleared the previous spread increment. The client recorded the same contact. On world tick 6 the host aimed at the moved node and crossed the wall plane at y=0.135945, hitting the target. On tick 7 the same hint put the ray at y=0.199945, hitting cover first. Removing cover restored the hit. At edge 0.096, moving round three one tick earlier reversed a block. At edge 0.032, delaying just round two changed its first contact.
+
+With hints withheld, round three crossed the wall plane at y=0.003748 in both schedules. On tick 7 the patch had moved clear of the ray, even in the open. This distinction matters when interpreting an apparent miss. The [fixture](../../port/tools/tests/br_timing.cpp) passes direct hits into extracted damage code with a fixed synthetic amount of 10 and checks for shield loss. It uses flat patches, contact-centred nodes, one seed and a single weapon update per tick. It does not measure retail damage values, live hit frequency or observer playback.
+
+### Where the extra tick could enter
+
+A separate control uses [the queue transfer loop](../../tu/networkinglibxbox/simulation_world.cpp#L854) and [update snapshot helper](../../tu/networkinglibxbox/simulation_world.cpp#L1932) with three event markers. Inserting at 1.75/3.75/5.75 before integer snapshots produced 0/2/4 relative spacing. Moving the last insertion to 5.25 made no difference. Moving it to 6.25 produced 0/2/5. Keeping all insertions regular and moving only snapshot 6 to 5.5 **also** produced 0/2/5. These are imposed phase changes. Neither the socket nor a live scheduler ran.
+
+The [paired recordings](multiplayer-network-telemetry.md#client-and-host-timing) cannot distinguish these causes. For a known burst, match each round to send attempt, earliest receive, decode, insertion, queue snapshot, application, first collision and damage. Compare intervals locally on each machine and trace observer display separately. Without those boundaries, the replay supports no change to transport, buffering or weapon rules.
+
 ## When ammo leaves and no projectile launches
 
 On the host's own burst, the weapon decrements [rounds_loaded](../../tu/objectslibxbox/weapons.cpp#L4515) before the normal distributed pass sets [create_projectiles = false](../../tu/objectslibxbox/weapons.cpp#L4958). The current update already took its queue in [simulation_world_build_move_queue](../../tu/networkinglibxbox/simulation_world.cpp#L1983) before [objects_move](../../tu/blamlibxbox/game.cpp#L2311) and [objects_post_update](../../tu/blamlibxbox/game.cpp#L2312) call [weapons_fire_barrels](../../tu/objectslibxbox/objects.cpp#L6433). The next update can process the event in [apply_simulation_queue](../../tu/networkinglibxbox/simulation.cpp#L1429). That window matters.
