@@ -47,7 +47,14 @@ FUNCTIONS = {
         "simulation_game_action_in_range", "simulation_game_action_not_idle",
         "simulation_action_game_statborg_update",
     ),
+    "networkinglibxbox/simulation_entity_definition.cpp": (
+        "c_entity_update_encode_helper::make_room_for_update",
+        "c_entity_update_encode_helper::write_component_header",
+        "c_entity_update_encode_helper::finish_component",
+    ),
     "networkinglibxbox/simulation_game_statborg.cpp": (
+        "c_simulation_game_statborg_entity_definition::entity_update_encode",
+        "c_simulation_game_statborg_entity_definition::entity_update_decode",
         "c_simulation_game_statborg_entity_definition::build_updated_state_data",
         "c_simulation_game_statborg_entity_definition::update_game_entity",
     ),
@@ -80,6 +87,9 @@ def declarations():
     slayer = (ROOT / "include/game/game_engine_slayer.h").read_text(encoding="utf-8")
     stat = (ROOT / "tu/blamlibxbox/game_statborg.cpp").read_text(encoding="utf-8")
     types = (ROOT / "include/game/game_statborg_globals.h").read_text(encoding="utf-8")
+    entity = (ROOT / "tu/networkinglibxbox/simulation_game_statborg.cpp").read_text(encoding="utf-8")
+    state = entity.index("struct s_statborg_entry\n")
+    state_end = entity.index("\n};", entity.index("struct s_simulation_game_statborg_state_data", state)) + 3
     start = slayer.index("    short m_score_to_win;")
     return "\n".join((
         "#define SLAYER_SCORING 1", "#define SCORE_LIST 1",
@@ -95,6 +105,7 @@ def declarations():
         "    void initialize();",
         "    char get_assist_points() const { return m_assist_points; }",
         slayer[start:slayer.index("\n};", start) + 3],
+        entity[state:state_end],
         (HERE / "slayer_world.h").read_text(encoding="utf-8"),
         *scoreboard_declarations(),
         "",

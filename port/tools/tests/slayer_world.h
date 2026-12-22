@@ -73,10 +73,39 @@ static_assert(sizeof(s_statborg_kill_stat)==sizeof(s_player_statborg_statistics)
 static_assert(sizeof(s_statborg_team)==24);
 
 constexpr int _game_results_statistic_in_game_total_score=7;
+#include "networking/simulation/simulation_entity_definition.h"
 struct s_simulation_entity {};
+struct s_simulation_view_telemetry_data;
 struct c_simulation_game_statborg_entity_definition {
+    bool entity_update_encode(bool,unsigned long,unsigned long *,long,const void *,
+        const s_simulation_view_telemetry_data *,c_bitstream *,long,bool);
+    bool entity_update_decode(bool,unsigned long *,long,void *,c_bitstream *,bool);
     bool build_updated_state_data(const s_simulation_entity *,unsigned long *,long,void *);
     bool update_game_entity(long,unsigned long,long,const void *);
     bool gameworld_attachment_valid(long i) { return i==42; }
 } stats_entity;
 auto statborg_current_game_engine() { return &engine; }
+
+// Keep one cell per field. The real component helper decides when to roll
+// back based on the logical bit budget. Never generate a network packet.
+class c_bitstream {
+    struct Field { unsigned long value; int width; } fields[320]{};
+    int read=0, write=0, cost=0, saved_write=0, saved_cost=0;
+public:
+    int budget;
+    explicit c_bitstream(int bits):budget(bits) {}
+    long get_space_left_in_bits() const { return budget-cost; }
+    void push_position() { saved_write=write; saved_cost=cost; }
+    void pop_position(bool rollback) { if (rollback) { write=saved_write; cost=saved_cost; } }
+    void write_integer(const char *,unsigned long value,int bits) {
+        assert(write<320 && value<(1UL<<bits));
+        fields[write++]={value,bits}; cost+=bits;
+    }
+    void write_bool(const char *name,bool value) { write_integer(name,value,1); }
+    unsigned long read_integer(const char *,int bits) {
+        assert(read<write && fields[read].width==bits); return fields[read++].value;
+    }
+    bool read_bool(const char *name) { return read_integer(name,1)!=0; }
+    bool consumed() const { return read==write; }
+};
+static_assert(sizeof(s_statborg_update)==sizeof(s_simulation_game_statborg_state_data));

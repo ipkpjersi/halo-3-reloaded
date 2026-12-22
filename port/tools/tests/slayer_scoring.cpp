@@ -176,8 +176,56 @@ void updates() {
 }
 #include "slayer_board_cases.h"
 
+unsigned long transfer(const s_statborg_update &snapshot,unsigned long mask,int budget) {
+    s_simulation_game_statborg_state_data source{},dest{};
+    std::memcpy(&source,&snapshot,sizeof(source));
+    c_bitstream fields(budget);
+    unsigned long written=0,decoded=0;
+    bool started=stats_entity.entity_update_encode(false,mask,&written,sizeof(source),&source,nullptr,&fields,0,true);
+    assert(started==(budget>=25));
+    if (!started) { assert(!written); return 0; }
+    bool ok=stats_entity.entity_update_decode(false,&decoded,sizeof(dest),&dest,&fields,false);
+    assert(ok==(written!=0) && written==decoded && fields.consumed());
+    if (ok) {
+        s_apply_statborg_update copy{};
+        std::memcpy(&copy,&dest,sizeof(copy));
+        assert(stats_entity.update_game_entity(42,decoded,sizeof(copy),&copy));
+    }
+    return decoded;
+}
+void delivery() {
+    board_start(true,3);
+    slayer.m_death_points=-2; slayer.m_assist_points=3;
+    hit(2,50); finish(1);
+    game.game_finished=1;
+    tracker.stats_reset_for_round_switch(); tracker.m_finalized=true;
+    s_statborg_update snapshot{};
+    unsigned long mask=build(snapshot,0x1ffffff);
+    assert(mask==0x1030007);
+    const auto host=rows_for();
+    assert(host.rows[0].score==4 && row(host,0).score==-2 && row(host,2).score==3);
+    board_start(true,3); game.options.game_simulation=4; game.game_finished=1;
+    assert(!transfer(snapshot,mask,24) && !transfer(snapshot,mask,25));
+    assert(!tracker.m_finalized && !tracker.update_mask);
+    unsigned long partial=transfer(snapshot,mask,210);
+    assert(partial==1 && !tracker.m_finalized && points(0)==-2 && !points(1) && !total(red));
+    auto interim=rows_for();
+    assert(row(interim,0).score==-2 && row(interim,1).score==0);
+    // Explicitly supply remaining fields. Scheduling is outside this fixture.
+    assert(transfer(snapshot,mask&~partial,2048)==(mask&~partial));
+    assert(tracker.m_finalized && tracker.update_mask==mask && !logbook.requested);
+    const auto client=rows_for();
+    assert(client.count==host.count);
+    for (int i=0;i<host.count;++i) {
+        auto &a=host.rows[i]; auto &b=client.rows[i];
+        assert(a.type==b.type && a.player_index==b.player_index && a.team_index==b.team_index);
+        assert(a.place==b.place && a.score==b.score && a.round_score==b.round_score);
+    }
+    assert(tracker.m_player_stats[2][6]==1 && tracker.m_team_stats[red][3]==1);
+    assert(total(red)==-2 && total(blue)==4);
+}
 int main() {
     attribution(); bonuses(); gates(); team_rules(); rounds(); updates();
-    team_board(); tie_breaks(); board_edges(); final_results(); request_gates();
+    team_board(); tie_breaks(); board_edges(); final_results(); request_gates(); delivery();
     std::puts("Slayer points, assists, team totals, round locks, updates and scoreboard rows passed");
 }
