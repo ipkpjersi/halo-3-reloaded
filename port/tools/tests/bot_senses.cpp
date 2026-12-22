@@ -86,6 +86,16 @@ static void faces()
     for (long now = 91; now < 96; now++)
         assert(look(f, 5, false, now, asked) == _sense_supposed);
     assert(look(f, 5, true, 96, asked) == _sense_seen && asked.news == 1 && asked.expected == 1);
+    // Shot dead in plain sight: still there until the bot has seen him go down, and not for good.
+    s_sense_face d = f;
+    for (long now = 97; now < 106; now++)
+        assert(sense_still(d, now) && look(d, 5, false, now, asked) == _sense_supposed);
+    assert(look(d, 5, false, 106, asked) == _sense_unseen && !sense_still(d, 107));
+    // (Somebody it had not taken in yet is not missed either.)
+    s_sense_face n = {};
+    look(n, 5, true, 10, asked);
+    assert(!sense_still(n, 11));
+    asked.news--;
     // A different body is a different man.
     assert(look(f, 6, true, 97, asked) == _sense_unseen && asked.news == 2);
 }

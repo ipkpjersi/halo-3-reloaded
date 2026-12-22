@@ -9338,26 +9338,32 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
     while (!movement_only && pit.next()) {
         player_datum *other = pit.get_datum();
         long other_handle = pit.get_index();
-        if (!other || other == me || (other->flags & 2) != 0 || other->unit_index == NONE)
+        if (!other || other == me || (other->flags & 2) != 0)
             continue;
-        unit_datum *eu = (unit_datum *)object_try_and_get_unsafe_and_verify_type(other->unit_index, _object_mask_unit);
+        // (Whoever has just gone down is still there for the bot until it has seen that he has.)
+        const bool fallen = (other->unit_index == NONE);
+        const long foe_unit = fallen ? sense_fallen((int)player_absolute_index, (int)(other_handle & 0xFFFF), now_tick)
+            : other->unit_index;
+        if (foe_unit == NONE)
+            continue;
+        unit_datum *eu = (unit_datum *)object_try_and_get_unsafe_and_verify_type(foe_unit, _object_mask_unit);
         if (!eu)
             continue;
 
         real_point3d epos = eu->object.position;
         if (eu->object.parent_object_index != NONE)
-            object_get_origin(other->unit_index, &epos); // (riding in something)
+            object_get_origin(foe_unit, &epos); // (riding in something)
         float dist = vec_dist(my_pos, epos);
 
-        if (!is_enemy_player(me, other, team_game))
+        if (!fallen && !is_enemy_player(me, other, team_game))
             continue; // a teammate's fight is heard like any other (the action spots below)
         // What the motion tracker shows of them, on the ticks the bot glances at it.
         real_point3d dot = epos;
-        bool on_tracker = (radar_read && bot_radar_shows(other->unit_index, my_pos, radar_range, radar_always, &dot));
+        bool on_tracker = (radar_read && !fallen && bot_radar_shows(foe_unit, my_pos, radar_range, radar_always, &dot));
 
         // Seeing them: near enough, in front of the bot, and nothing in between.
         bool in_view = false;
-        do {
+        if (!fallen) do {
             // ~115m max visual acquisition. (Someone in a vehicle is made out from about twice as far, and so is
             // whoever has just shot the bot: it knows where to look.)
             float sight = (threat_sense && !in_vehicle && eu->object.parent_object_index != NONE) ? 75.0f : 38.0f;
@@ -9388,7 +9394,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
             e_chest.z += 0.44f;
             // (What they are riding in does not hide them.)
             long e_ignore = (eu->object.parent_object_index != NONE)
-                ? object_get_ultimate_parent(other->unit_index) : other->unit_index;
+                ? object_get_ultimate_parent(foe_unit) : foe_unit;
             if (!bot_has_los(my_eye, e_chest, me->unit_index, e_ignore))
                 break;
             in_view = true;
@@ -9397,7 +9403,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
         real_point3d seen_at = epos;
         const bool awaited = (other_handle == brain.radar_player || (hitter_abs != NONE && (other_handle & 0xFFFF) == hitter_abs) ||
             (other_handle == brain.recent_target_player_index && now_tick - brain.target_lost_tick <= 90));
-        const int sensed = sense_see((int)player_absolute_index, (int)(other_handle & 0xFFFF), other->unit_index, in_view,
+        const int sensed = sense_see((int)player_absolute_index, (int)(other_handle & 0xFFFF), foe_unit, in_view,
             awaited, now_tick, &seen_at);
         in_view = (sensed != _sense_unseen);
         if (sensed == _sense_supposed) {
@@ -9442,7 +9448,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
         if (threat_sense) {
             // Sized up (mp_bots_threat.inl): what he can do to the bot, what stopping him is worth, and what the bot
             // can do to him. Riding a vehicle's gun, what the bot can do is the gun's business, not its rifle's.
-            bot_assess_threat(now_tick, brain, my_pos, wep_use, primary_empty, other_handle, other->unit_index, eu, epos,
+            bot_assess_threat(now_tick, brain, my_pos, wep_use, primary_empty, other_handle, foe_unit, eu, epos,
                 dist, weak, &th);
             if (!spread_sense)
                 th.attention = bot_threat_attention(th.danger, th.value, th.chance, dist, false);
@@ -9496,7 +9502,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
         if (vis_enemy_cnt < 3)
             vis_enemy_pos[vis_enemy_cnt++] = epos;
         if (is_current) {
-            cur_target_unit_index = other->unit_index;
+            cur_target_unit_index = foe_unit;
             cur_target_unit = eu;
             cur_target_dist = dist;
             cur_target_threat = th;
@@ -9504,7 +9510,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
         if (score < best_enemy_score) {
             best_enemy_score = score;
             best_enemy_handle = other_handle;
-            best_enemy_unit_index = other->unit_index;
+            best_enemy_unit_index = foe_unit;
             best_enemy_unit = eu;
             best_enemy_dist = dist;
             best_threat = th;
@@ -15459,6 +15465,9 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
                 primary_trigger = 0.0f;
         }
     }
+
+    if (primary_trigger > 0.0f && best_enemy_unit)
+        sense_shot((int)player_absolute_index, (int)(best_enemy_handle & 0xFFFF), now_tick);
 
     // Clamp bit-packed fields to player_action_encode ranges so bitstream encoding & Theater films stay valid.
     if (desired_weapons.set_identifier < -1) desired_weapons.set_identifier = -1;

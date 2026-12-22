@@ -10,6 +10,7 @@ struct s_sense_self {
 static s_sense_past g_sense_past[16];
 static s_sense_face g_sense_faces[16][16]; // [bot][player]
 static s_sense_self g_sense_self[16];
+static long g_sense_open[16][16]; // (simulation log: see sense_opening)
 
 // How long this one takes, in ticks. (None at all with the experiment off for this bot: `--ab 4194304`.)
 static long sense_react(int abs, int kind, long now)
@@ -18,7 +19,7 @@ static long sense_react(int abs, int kind, long now)
 }
 
 // Simulation log: how long after a thing happened a bot did something about it, whether or not it waits (`reflex.py`).
-enum { _late_target = 0, _late_cover, _late_finish, _late_lost, _late_help, _late_order, _late_zoom };
+enum { _late_target = 0, _late_cover, _late_finish, _late_lost, _late_help, _late_order, _late_zoom, _late_shot };
 static void sense_late(int abs, int what, long ticks, long now)
 {
     if (ticks >= 0 && ticks <= 90)
@@ -31,6 +32,7 @@ static void senses_tick(long now, bool restarted)
         memset(g_sense_past, 0, sizeof(g_sense_past));
         memset(g_sense_faces, 0, sizeof(g_sense_faces));
         memset(g_sense_self, 0, sizeof(g_sense_self));
+        memset(g_sense_open, 0, sizeof(g_sense_open));
     }
     for (int p = 0; p < 16; p++) {
         const s_obj_player &o = g_obj_players[p];
@@ -70,9 +72,38 @@ static float sense_shield(int abs, int other, float live, long now)
 {
     const s_sense_past &past = g_sense_past[other & 15];
     const s_sense_face &face = g_sense_faces[abs & 15][other & 15];
-    if (!bot_reflex_on(abs) || past.unit != face.unit || past.tick != now)
+    if (!bot_reflex_on(abs) || past.unit != face.unit)
         return live;
+    if (past.tick != now)
+        return past.shield[sense_slot(past.tick, 0)]; // (down: as it last was)
     return past.shield[sense_slot(now, face.react > 5 ? face.react : 5)];
+}
+
+// Simulation log: from somebody new coming into view, near enough and in front of the bot, to its first shot at him.
+// (Real players are measured the same way, from their recordings.)
+static void sense_opening(int abs, int other, const real_point3d &at, long now)
+{
+    const s_sense_face &face = g_sense_faces[abs & 15][other & 15];
+    if (!bot_tele_on() || face.since != 0)
+        return;
+    const real_point3d &from = g_obj_players[abs & 15].pos;
+    const float turn = fabsf(angle_diff(g_brains[abs & 15].yaw, atan2f(at.y - from.y, at.x - from.x)));
+    g_sense_open[abs & 15][other & 15] =
+        (now - face.last > k_sense_again && turn < 0.52f && vec_dist(from, at) < 18.0f) ? now : 0;
+}
+static void sense_shot(int abs, int other, long now)
+{
+    long &open = g_sense_open[abs & 15][other & 15];
+    if (open > 0)
+        sense_late(abs, _late_shot, now - open, now);
+    open = 0;
+}
+
+// Down, but not yet for this bot: the body it is still shooting at (NONE: nobody it had in its sights).
+static long sense_fallen(int abs, int other, long now)
+{
+    const s_sense_face &face = g_sense_faces[abs & 15][other & 15];
+    return bot_reflex_on(abs) && sense_still(face, now) ? face.unit : NONE;
 }
 
 // Is he there for this bot? `at` becomes where it takes him to be.
@@ -82,6 +113,8 @@ static int sense_see(int abs, int other, long unit, bool in_view, bool expected,
     real_vector3d vel = { 0.0f, 0.0f, 0.0f };
     if (past.unit == unit && past.tick == now)
         vel = past.vel[sense_slot(now, 0)];
+    if (in_view)
+        sense_opening(abs, other, *at, now);
     s_sense_face &face = g_sense_faces[abs & 15][other & 15];
     const int seen = sense_face(face, unit, in_view, *at, vel, expected, now, [&](int what) {
         return sense_react(abs, what == _sense_new ? _bot_react_sight : what == _sense_gone ? _bot_react_gone

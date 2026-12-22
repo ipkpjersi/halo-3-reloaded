@@ -10,7 +10,8 @@
 // taken in, never by what has just happened. Three shapes of it:
 //   a state (shield, health)   is read as it was a reaction time ago. The time is drawn again for each new trouble.
 //   somebody in view           is there for the bot once it has taken him in, and is not before. When he slips out of
-//                              sight it goes on for a moment by where he was heading, and shoots at the wall.
+//                              sight it goes on for a moment by where he was heading, and shoots at the wall. The
+//                              same when he goes down: the last few shots go into a man already falling.
 //   news (an order, a call)    is acted on a reaction time after it came.
 // How long each takes is the bot's own, and different every time (mp_bots_reflex.inl).
 
@@ -140,6 +141,12 @@ static int sense_face(s_sense_face &f, long unit, bool in_view, const real_point
     f.since = 0;
     f.known = false;
     return _sense_unseen;
+}
+
+// He has gone down, or gone altogether: does the bot still take him to be there?
+static bool sense_still(const s_sense_face &f, long now)
+{
+    return f.known && f.since != 0 && now >= f.last && now - f.last <= k_sense_behind;
 }
 
 // Where he would be by now had he kept on the way he was going.

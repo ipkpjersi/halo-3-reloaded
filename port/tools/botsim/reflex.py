@@ -16,7 +16,7 @@ import sys
 
 KINDS = ["sight", "hurt", "grenade", "melee", "prompt", "board", "dry gun", "again", "gone", "news", "call"]
 LATE = ["turns to someone in view", "breaks off after a hit", "sees his shield is gone", "sees he is out of sight",
-        "answers a teammate's call", "takes up a new job", "scopes in"]
+        "answers a teammate's call", "takes up a new job", "scopes in", "first shot at someone new"]
 EV = re.compile(r"^botsim E t=(\d+) p=(\d+) ev=(\w+) a=(-?\d+) b=(-?\d+)")
 
 
@@ -63,7 +63,7 @@ for path in sys.argv[1:]:
     if allk.get(0):
         print(" sightings answered in half a second or more: %d of %d" % (slow, len(allk[0])))
     bots = sorted({p for p, _ in late})
-    groups = [("reacting", [p for p in bots if p in reacts]), ("experiment off", [p for p in bots if p not in reacts])]
+    groups = [("reacting", [p for p in bots if reacts[p]]), ("experiment off", [p for p in bots if not reacts[p]])]
     for title, who in groups:
         if not who:
             continue

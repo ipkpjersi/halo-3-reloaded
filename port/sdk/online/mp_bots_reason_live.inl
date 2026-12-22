@@ -108,7 +108,8 @@ static const s_brain_signal *reason_board(int p,long now)
 {
     if (!bot_reflex_on(p)) return g_reason_read;
     for (int i=0;i<16;i++) {
-        if (i==p) g_reason_heard[p][i]=g_reason_read[i];
+        // (The other side's are nobody's business: they are neither heard nor waited for.)
+        if (i==p || g_reason_read[i].side!=g_reason_read[p].side) g_reason_heard[p][i]=g_reason_read[i];
         else reason_hear(g_reason_heard[p][i],g_reason_ears[p][i],g_reason_read[i],now,
             [&]() {return sense_react(p,_bot_react_call,now);});
     }
