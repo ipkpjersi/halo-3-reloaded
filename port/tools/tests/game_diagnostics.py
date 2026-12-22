@@ -624,6 +624,8 @@ def run(root):
     analysis = gd.replay(all_rows)
     assert analysis["events"]["VOLUME"] == 4 and overlap["event_counts"]["VOLUME"] == 62
     assert analysis["events"]["MOVEMENT"] == 2
+    teleports = gd.teleport_windows(all_rows, analysis["movement"])
+    assert [(w["slot"], w["samples"]) for w in teleports] == [(0, 0), (1, 1)]
     assert [(s["shot"], s["status"]) for s in analysis["human_shots"]] == [(410, "no_credit"), (411, "credited")]
     assert not analysis["unlinked_shot_events"]
     screened = [v for v in analysis["symptoms"] if v["symptom"] == "near_aim_without_credit"]

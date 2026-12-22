@@ -340,7 +340,8 @@ void PORT_MS_ABI port_diag_event(unsigned code, int a, int b, int c, int d)
     switch (code) {
     case PD_AUDIO: interval = a == 1 ? 1000 : 0; break;
     case PD_FRAME: interval = a >= 300000 ? 0 : 1000; break;
-    case PD_VOLUME: case PD_MOVEMENT: interval = 0; break;
+    // A group teleport can move several players in one tick. Keep each slot.
+    case PD_VOLUME: case PD_MOVEMENT: case PD_TELEPORT: interval = 0; break;
     case PD_TICK: case PD_GPU_TIME:
     case PD_INPUT: case PD_PEER: case PD_VOICE: case PD_STREAM: case PD_PRESENT:
     case PD_STORAGE: case PD_SCRIPT: case PD_PROJECTILE: case PD_PIPELINE:
