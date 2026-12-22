@@ -82,7 +82,8 @@ static bool sense_fresh_trouble(const s_sense_past &p, long now)
 // How long his shield has been as low as this (for the log: how old the news is that a bot acts on).
 static long sense_age(const s_sense_past &p, float shield, long now)
 {
-    long age = 0;
+    long age = now - p.tick; // (down: nothing noted since)
+    if (age < 0) age = 0;
     while (age < k_sense_behind && p.shield[sense_slot(now, age + 1)] <= shield + 0.01f)
         age++;
     return age;

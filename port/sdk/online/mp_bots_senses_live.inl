@@ -74,9 +74,8 @@ static float sense_shield(int abs, int other, float live, long now)
     const s_sense_face &face = g_sense_faces[abs & 15][other & 15];
     if (!bot_reflex_on(abs) || past.unit != face.unit)
         return live;
-    if (past.tick != now)
-        return past.shield[sense_slot(past.tick, 0)]; // (down: as it last was)
-    return past.shield[sense_slot(now, face.react > 5 ? face.react : 5)];
+    // (Down, and so not kept up with any more: as it was that long ago, and in the end as it last was.)
+    return past.shield[sense_slot(past.tick, (face.react > 5 ? face.react : 5) - (now - past.tick))];
 }
 
 // Simulation log: from somebody new coming into view, near enough and in front of the bot, to its first shot at him.
