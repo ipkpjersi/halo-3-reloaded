@@ -40,9 +40,8 @@ void export_deaths() {
         case 1: case 6: shot.owner_data=unknown; break;
         case 2: case 7: shot.owner_data.set(0,0,0); break;
         case 3: case 4:
-            players[1].configuration.host.team=0;
+            set_shooter_team(0);
             game.options.game_variant.social_options_flags=1;
-            shot.owner_data.set(1,1,0);
             if (test==4) effect.damage.flags|=FLAG(18);
             break;
         case 5: game.options.simulation_type=4; break;

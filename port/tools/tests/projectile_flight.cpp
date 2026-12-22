@@ -399,6 +399,8 @@ void export_contacts() {
         else setup_blast(id==11 ? -1.f : id==14 ? 1.f : .2f,id>=13 ? 1.f : 0.f);
         if (id==6) patch(1,NONE);
         if (id==7) game.options.game_simulation=4;
+        if (id==8) p.damage_owner.team=0;
+        scene.objects[shooter].unit.team=p.damage_owner.team;
         conical_distribution pair{1,2,0,1};
         if (id==10) def.conical_distribution={1,&pair};
         spawn();
@@ -410,9 +412,9 @@ void export_contacts() {
         for (int i=0;i<scene.hits;++i) {
             auto &r=scene.direct[i];
             auto &d=r.data;
-            std::printf("%ld %ld %ld %ld %ld %ld %ld %ld %ld %.9g %.9g %.9g %.9g %u %.9g %.9g %.9g\n",
+            std::printf("%ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %.9g %.9g %.9g %.9g %u %.9g %.9g %.9g\n",
                         r.target,r.node,r.region,r.material,d.definition_index,d.flags,d.shot_id,
-                        d.damage_owner.object_index,d.damage_owner.player_index,d.scale[0],
+                        d.damage_owner.object_index,d.damage_owner.player_index,d.damage_owner.team,d.scale[0],
                         d.position.x,d.direction.i,r.normal.i,unsigned(d.reporting_info),
                         d.distance,d.scale[1],d.scale[2]);
         }

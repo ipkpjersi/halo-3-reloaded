@@ -106,6 +106,13 @@ void reset(int rate = 30) {
     shot.shot_id = 7;
 }
 
+// Keep the roster, active unit and event owner on the same side.
+void set_shooter_team(int team) {
+    players[1].configuration.host.team=team;
+    attacker.unit.team=team;
+    shot.owner_data.set(1,1,team);
+}
+
 void campaign() {
     game.options.game_mode = 1;
     engine_state.game_engine_index = 0;
@@ -266,14 +273,19 @@ void protection() {
     fire(150);
     assert(dead());
     reset();
-    players[1].configuration.host.team = 0;
+    set_shooter_team(0);
     offence.m_damage_modifier = _damage_modifier_200_percent;
     shot.in_range = 1;
     fire(10);
     assert(seen.shots == 1 && !shot.in_range && victim.shield_vitality == 1);
+    // A blocked hit still reaches unit aftermath with zero damage.
+    assert(seen.unit_requests==1 && seen.unit_request.owner_team==0);
+    assert(seen.unit_request.shield_damage==0 && seen.unit_request.body_damage==0);
     game.options.game_variant.social_options_flags = 1;
     fire(10);
     assert(seen.shots == 1 && near(victim.shield_vitality,0.5f));
+    assert(seen.unit_requests==2 && (seen.unit_request.flags & FLAG(4)));
+    assert(near(seen.unit_request.shield_damage,.5f) && seen.unit_request.body_damage==0);
     reset();
     shot.owner_data.set(0,0,0);
     players[0].traits.weapons.m_damage_modifier = _damage_modifier_200_percent;
@@ -285,7 +297,7 @@ void protection() {
     assert(seen.shots == 1 && shot.shot_id == NONE && victim.shield_vitality == 1);
     reset();
     shot.flags = FLAG(8);
-    players[1].configuration.host.team = 0;
+    set_shooter_team(0);
     offence.m_damage_modifier = _damage_modifier_200_percent;
     fire(10);
     assert(near(victim.shield_vitality,0.75f));
@@ -379,7 +391,7 @@ void shield_routes() {
     reset();
     attacker.shield_vitality = 0.5f;
     benefit.m_vampirism = 5;
-    players[1].configuration.host.team = 0;
+    set_shooter_team(0);
     game.options.game_variant.social_options_flags = 1;
     fire(10);
     assert(near(victim.shield_vitality,0.75f) && attacker.shield_vitality == 0.5f);
@@ -683,7 +695,7 @@ void report() {
     defence.m_headshot_immunity.m_value = 1;
     sample("precision with immunity",41);
     reset();
-    players[1].configuration.host.team = 0;
+    set_shooter_team(0);
     sample("friendly fire disabled",140);
     reset();
     editing = true;

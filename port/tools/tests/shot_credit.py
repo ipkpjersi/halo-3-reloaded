@@ -55,14 +55,17 @@ def main():
         report("shot_credit.cpp", content, selected)
         return
     rows = contacts() if args.contacts else []
-    events = "".join(f"{int(r['shot_id'])} {int(r['landed_calls'])} {int(r['case']=='blocked friendly fire')}\n"
+    events = "".join(f"{int(r['shot_id'])} {int(r['landed_calls'])} {int(r['same_team'])}\n"
                      for r in rows)
     with tempfile.TemporaryDirectory() as folder:
         exe = compile_fixture("shot_credit.cpp", Path(folder), content)
         result = subprocess.run([str(exe)] + (["--contacts"] if rows else []), cwd=folder, input=events, text=True, check=True, stdout=subprocess.PIPE)
     if rows:
         print("case\tcallbacks\tshield_left\tbody_left\tplayer_hits\tenemy_landings")
-        for row, counts in zip(rows, result.stdout.splitlines(), strict=True):
+        results = result.stdout.splitlines()
+        if len(results) != len(rows):
+            raise ValueError("Expected one credit result per contact case")
+        for row, counts in zip(rows, results):
             print(row["case"], row["landed_calls"], row["shield_left"], row["body_left"], counts, sep="\t")
 
 

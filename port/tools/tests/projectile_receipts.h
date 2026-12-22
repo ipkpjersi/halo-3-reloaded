@@ -23,7 +23,7 @@ void replay_contacts() {
         {"narrow cover offset lines",1,1,0,100,0,90},
         {"wide cover offset lines",1,0,0,100,40,100},
     };
-    std::puts("case\tcontacts\tobject_requests\tshot_id\timpact_x\tscale\tlower\tupper\tlanded_calls\tshield_left\tbody_left\tdead");
+    std::puts("case\tcontacts\tobject_requests\tshot_id\timpact_x\tscale\tlower\tupper\tlanded_calls\tshield_left\tbody_left\tdead\tsame_team");
 #ifdef _MSC_VER
     auto scan=::scanf_s;
 #else
@@ -35,18 +35,17 @@ void replay_contacts() {
         assert(scan("%d %d %d",&id,&contacts,&requests)==3);
         assert(id==index && contacts==c.contacts && requests==c.requests);
         reset();
-        if (id==8) players[1].configuration.host.team=0;
         effect.damage.damage_lower_bound=c.low;
         effect.damage.damage_upper_bound={c.high,c.high};
         float scale=-1, distance=-1;
         int shot_id=NONE;
         for (int i=0;i<requests;++i) {
-            int target,node,region,material,definition,flags,owner,player;
+            int target,node,region,material,definition,flags,owner,player,team;
             float direction,normal,radial,shield_scale,multiplier;
             int reporting;
-            assert(scan("%d %d %d %d %d %d %d %d %d %f %f %f %f %d %f %f %f",
-                              &target,&node,&region,&material,&definition,&flags,&shot_id,&owner,&player,
-                              &scale,&distance,&direction,&normal,&reporting,&radial,&shield_scale,&multiplier)==17);
+            assert(scan("%d %d %d %d %d %d %d %d %d %d %f %f %f %f %d %f %f %f",
+                              &target,&node,&region,&material,&definition,&flags,&shot_id,&owner,&player,&team,
+                              &scale,&distance,&direction,&normal,&reporting,&radial,&shield_scale,&multiplier)==18);
             assert(target==3 && owner==2 && player==7 && shot_id==101);
             assert(direction==1 && reporting==0 && multiplier==1);
             bool area=id>=11;
@@ -59,7 +58,8 @@ void replay_contacts() {
             }
             // Map the single source target, shooter, effect and surface into fixture slots.
             damage_data_new(&shot,0);
-            shot.owner_data.set(1,1,1);
+            assert(team==(id==8 ? 0 : 1));
+            set_shooter_team(team);
             shot.shot_id=short(shot_id);
             shot.flags=flags;
             shot.scale[0]=scale;
@@ -77,8 +77,14 @@ void replay_contacts() {
         float shield=40*victim.shield_vitality,body=100*victim.body_vitality;
         assert(near(shield,c.shield_left) && near(body,c.body_left));
         assert(dead()==(id==9) && seen.shots==requests);
-        std::printf("%s\t%d\t%d\t%d\t%g\t%g\t%g\t%g\t%d\t%g\t%g\t%d\n",
-                    c.name,contacts,requests,shot_id,distance,scale,c.low,c.high,seen.shots,shield,body,dead());
+        if (id==8) {
+            assert(seen.unit_requests==1 && seen.unit_target==0 && seen.unit_request.owner_team==0);
+            assert(seen.unit_request.shield_damage==0 && seen.unit_request.body_damage==0);
+            assert(!seen.stat_requests);
+        }
+        std::printf("%s\t%d\t%d\t%d\t%g\t%g\t%g\t%g\t%d\t%g\t%g\t%d\t%d\n",
+                    c.name,contacts,requests,shot_id,distance,scale,c.low,c.high,seen.shots,shield,body,dead(),
+                    players[1].configuration.host.team==players[0].configuration.host.team);
         ++index;
     }
     int extra;
