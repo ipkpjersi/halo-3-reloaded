@@ -9,9 +9,7 @@ static int reason_mode()
     }
     return mode;
 }
-static s_brain_signal g_reason_read_live[16], g_reason_write[16];
-static const s_brain_signal (*g_reason_read_seen)[16] = &g_reason_read_live;
-#define g_reason_read (*g_reason_read_seen)
+static s_brain_signal g_reason_read[16], g_reason_write[16];
 static s_horizon g_horizon[16];
 static long g_reason_round=-1;
 static void reason_tick(long now,bool reset)
@@ -25,7 +23,7 @@ static void reason_tick(long now,bool reset)
     for (int p=0;p<16;p++) {
         const auto &m=g_obj_players[p];
         const auto &sig=g_reason_write[p];
-        g_reason_read_live[p]=m.present && m.alive && m.bot && sig.unit==m.unit &&
+        g_reason_read[p]=m.present && m.alive && m.bot && sig.unit==m.unit &&
             sig.side==m.side && reason_fresh(sig,now) ? sig : s_brain_signal{};
     }
 }
@@ -40,6 +38,10 @@ static float reason_distance(int p,const real_point3d &from,const real_point3d &
     if (walk>1e28f || now<g_pic_noway_until[p][b]) return -1;
     return walk>d ? walk : d;
 }
+// From here on, in the bots' turns: the board as each has heard it (mp_bots_moment.inl).
+static s_brain_signal (&g_reason_read_live)[16]=g_reason_read;
+static const s_brain_signal (*g_reason_read_seen)[16]=&g_reason_read_live;
+#define g_reason_read (*g_reason_read_seen)
 static bool reason_take_advice(int p,s_bot_task &mine,const s_bot_task &offer,
     const real_point3d &here,long now,float team)
 {

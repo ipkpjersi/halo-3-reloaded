@@ -1,4 +1,5 @@
-// How quick somebody is, and how quick he is just now. (Part of mp_bots.cpp. tests/bot_senses.cpp compiles it alone.)
+// How quick somebody is, and how quick he is just now. (Part of mp_bots.cpp and campaign_bots.cpp. tests/bot_senses.cpp
+// compiles it alone.)
 //
 // Everybody is somewhere between the quickest and the slowest: that is his own, and he keeps it. From one thing he
 // does to the next he drifts a little about it, a shade sharper for a while, then a shade slower, the way people have a
@@ -32,7 +33,12 @@ static void pace_step(s_bot_pace &p, float random, long now)
     p.now = p.now < 0.0f ? 0.0f : (p.now > 1.0f ? 1.0f : p.now);
 }
 
+static float pace_ms(const s_bot_pace &p, float quick_ms, float slow_ms)
+{
+    return quick_ms + (slow_ms - quick_ms) * p.now;
+}
+
 static long pace_ticks(const s_bot_pace &p, float quick_ms, float slow_ms)
 {
-    return (long)((quick_ms + (slow_ms - quick_ms) * p.now) * 0.03f + 0.5f); // 30 ticks a second
+    return (long)(pace_ms(p, quick_ms, slow_ms) * 0.03f + 0.5f); // 30 ticks a second
 }

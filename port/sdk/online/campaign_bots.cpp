@@ -352,6 +352,7 @@ extern "C" long port_campaign_bot_view_count(long local_player_count)
 
 // ---------------------------------------------------------------------------------------------------------------------
 #include "campaign_bot_skill.h"
+#include "mp_bots_pace.inl"
 
 // ---------------------------------------------------------------------------------------------------------------------
 // What a weapon is good for, read from its tag (a short form of Halo 3 Reloaded's bot_weapon_use)
@@ -531,6 +532,7 @@ struct s_bot_character {
     float reach;    // likes a longer fight, ranges further from the squad
     float patient;  // keeps its post, falls back sooner
     float flair;    // crouches and jumps more
+    float quick;   // 0..1: where it stands among people for reaction time (mp_bots_pace.inl)
 };
 
 struct s_campaign_orders {
@@ -549,7 +551,7 @@ struct s_bot_brain {
     long last_tick;        // the tick its action was last worked out for
     player_action action;  // that action (given again on the frames in between)
     int tier;              // 0..3
-    float react_ms;        // its own usual reaction time
+    s_bot_pace pace;       // its reaction time, drifting a little about its own usual
     s_bot_character character;
     float yaw, pitch;      // where it is looking
 
@@ -673,13 +675,10 @@ struct s_bot_brain {
 
 static s_bot_brain g_brains[4];
 
-// A person's reaction to something new: about their usual time, now and then a good deal slower.
-static long bot_react_ticks(const s_bot_brain &brain, float extra_ms)
+// How long it takes this bot to see something new and answer it, just now.
+static long bot_react_ticks(const s_bot_brain &brain)
 {
-    float spread = expf(bot_bell() * 0.18f);
-    float ms = brain.react_ms * spread + extra_ms;
-    if (bot_rand_float() < 0.06f)
-        ms *= 1.5f;
+    float ms = pace_ms(brain.pace, k_pace_quick_ms, k_pace_slow_ms);
     float tick_ms = game_time_globals->tick_length * 1000.0f;
     long ticks = (long)(ms / (tick_ms > 1.0f ? tick_ms : 33.3f) + 0.5f);
     return ticks < 1 ? 1 : ticks;
@@ -708,6 +707,7 @@ static void bot_character_make(long user_index, s_bot_character *character)
     character->reach = (float)((h >> 8) & 0xff) / 127.5f - 1.0f;
     character->patient = (float)((h >> 16) & 0xff) / 127.5f - 1.0f;
     character->flair = (float)((h >> 24) & 0xff) / 127.5f - 1.0f;
+    character->quick = (float)((h * 0x9E3779B9u) >> 16 & 0xffff) / 65535.0f;
 }
 
 static void bot_brain_reset(s_bot_brain &brain, long user_index, long unit_index, const unit_datum *unit)
@@ -718,11 +718,11 @@ static void bot_brain_reset(s_bot_brain &brain, long user_index, long unit_index
         brain.active = true;
         g_rng ^= (unsigned long)(user_index * 0x45d9f3b + game_time_get() * 2654435761u) | 1u;
         brain.tier = campaign_bot_tier(tls_game_globals()->options.campaign_difficulty);
-        brain.react_ms = k_bot_skill[brain.tier].react_ms + bot_rand_signed() * 5.0f;
         brain.last_tick = -1;
         bot_character_make(user_index, &brain.character);
+        pace_begin(brain.pace, brain.character.quick, game_time_get());
         bot_log("campaign-bot: u%ld is tier %d, %.0f ms, bold %.2f reach %.2f patient %.2f flair %.2f", user_index, brain.tier,
-            brain.react_ms, brain.character.bold, brain.character.reach, brain.character.patient, brain.character.flair);
+            pace_ms(brain.pace, k_pace_quick_ms, k_pace_slow_ms), brain.character.bold, brain.character.reach, brain.character.patient, brain.character.flair);
     }
     long now = game_time_get();
     memset(&brain.orders, 0, sizeof(brain.orders));
@@ -1133,6 +1133,8 @@ static void bot_think(long user_index, long player_index, player_action *action)
         const long walker = bot_leader_unit();
         bot_trail_update(walker, bot_unit(walker));
     }
+    if (now < brain.pace.tick || now - brain.pace.tick >= k_pace_beat)
+        pace_step(brain.pace, bot_rand_float(), now);
     const float dt = game_time_globals->tick_length > 0.0f ? game_time_globals->tick_length : (1.0f / 30.0f);
     const s_bot_skill &skill = k_bot_skill[brain.tier];
     const s_bot_hand &hand = k_bot_hand[brain.tier];
@@ -1171,7 +1173,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
             if (shooter) {
                 float raw = atan2f(shooter->object.position.y - my_pos.y, shooter->object.position.x - my_pos.x);
                 brain.hurt_yaw = wrap_yaw(raw + bot_rand_signed() * (0.26f + 0.12f * (float)(3 - brain.tier)));
-                long react = bot_react_ticks(brain, 0.0f);
+                long react = bot_react_ticks(brain);
                 brain.hurt_react_tick = now + react;
                 brain.hurt_turn_until_tick = now + react + 28;
                 real_point3d guess = my_pos;
@@ -1206,11 +1208,10 @@ static void bot_think(long user_index, long player_index, player_action *action)
     long target = bot_pick_target(user_index, brain, my_unit_index, mount, my_unit, eye, now, &tracker_yaw);
     if (target != NONE) {
         if (target != brain.target_unit) {
-            // Someone new: it takes a reaction time to take them in, a little less if it was fighting already.
-            bool switching = brain.target_unit != NONE && now - brain.target_lost_tick < 15;
+            // Someone new: it takes a reaction time to take them in.
             brain.target_unit = target;
             brain.target_seen_tick = now;
-            brain.target_ready_tick = now + bot_react_ticks(brain, switching ? -60.0f : 0.0f);
+            brain.target_ready_tick = now + bot_react_ticks(brain);
             brain.track_count = 0;
             brain.settle_due = true;
         }
@@ -1330,7 +1331,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
         if (brain.hazard_object != hazard->object_index) {
             brain.hazard_object = hazard->object_index;
             brain.hazard_seen_tick = now;
-            brain.hazard_notice_ticks = bot_react_ticks(brain, hazard->vehicle ? 0.0f : -40.0f);
+            brain.hazard_notice_ticks = bot_react_ticks(brain);
         }
         dodging = now - brain.hazard_seen_tick >= brain.hazard_notice_ticks;
         if (dodging && now - brain.hazard_seen_tick == brain.hazard_notice_ticks)
@@ -2003,14 +2004,14 @@ static void bot_think(long user_index, long player_index, player_action *action)
         now >= brain.melee_cooldown_tick)
     {
         flags |= 1ul << 5;
-        brain.melee_cooldown_tick = now + 25 + bot_react_ticks(brain, 0.0f);
+        brain.melee_cooldown_tick = now + 25 + bot_react_ticks(brain);
     }
     // Reload: a dry gun a reaction time after it goes dry; a low one when nobody is about, or ducked behind cover.
     if (!dry) {
         brain.empty_since_tick = 0;
     } else if (brain.empty_since_tick == 0) {
         brain.empty_since_tick = now;
-        brain.empty_ready_tick = now + bot_react_ticks(brain, 0.0f);
+        brain.empty_ready_tick = now + bot_react_ticks(brain);
     }
     bool low = has_magazine && rounds_loaded < use.magazine_max / 2;
     bool reloading = false;
@@ -2086,7 +2087,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
         if (offered) {
             if (brain.prompt_object != prompt.object_index) {
                 brain.prompt_object = prompt.object_index;
-                brain.prompt_seen_tick = now + bot_react_ticks(brain, 100.0f);
+                brain.prompt_seen_tick = now + bot_react_ticks(brain);
             }
             if (now >= brain.prompt_seen_tick && now >= brain.pickup_cooldown_tick && now >= brain.switch_cooldown_tick - 45) {
                 buttons |= 1u << 1;
