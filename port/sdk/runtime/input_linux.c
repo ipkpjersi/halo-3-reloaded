@@ -1,5 +1,6 @@
 // Linux host: packaged builds try SDL3 first. The fallback uses the kernel joystick API (linux/joystick.h),
-// read without blocking on each poll. A device that is missing or unplugged is looked for again every two seconds.
+// read without blocking on each poll. A device that is missing or unplugged is looked for again every two seconds,
+// without reopening the ones already known not to be gamepads (port_js_should_open).
 // Interface: port/sdk/input/port_input.h.
 //
 // Axes and buttons are mapped by the input codes the driver reports for each joystick index (JSIOCGAXMAP,
@@ -35,6 +36,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -714,15 +716,24 @@ static int update_pad(unsigned long user)
         int fallback_fd = -1, fallback_js = -1;
         // Steam Input may have exclusively grabbed the physical controller.
         const int steam = getenv("SteamAppId") || getenv("SteamGameId");
+        static port_js_node nodes[PORT_JS_SCAN_MAX];
         for (int js = 0; js < PORT_JS_SCAN_MAX; js++) {
             if (js_already_open(js))
                 continue;
             char path[32];
             format_js_path(path, sizeof(path), "/dev/input/js", js, "");
-            const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-            if (fd < 0)
+            struct stat node;
+            if (stat(path, &node) != 0 || !port_js_should_open(&nodes[js], (unsigned long long)node.st_ino,
+                                                               node.st_ctim.tv_sec, node.st_ctim.tv_nsec))
                 continue;
+            const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            if (fd < 0) {
+                port_js_rejected(&nodes[js], 0);
+                continue;
+            }
             const int rank = classify_gamepad(fd, js);
+            if (rank == 0)
+                port_js_rejected(&nodes[js], 1);
             if (rank == (steam ? 1 : 2)) {
                 chosen_fd = fd;
                 chosen_js = js;
