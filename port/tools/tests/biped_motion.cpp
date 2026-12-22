@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+using std::fabs;
 
 #ifndef _WIN32
 static unsigned _rotl(unsigned v, int n) { return (v << n) | (v >> (32 - n)); }
@@ -27,15 +28,23 @@ static clock_data timing = {30, 1.0f / 30};
 static clock_data *game_time_globals = &timing;
 
 struct c_character_physics_component {
-    enum { _mode_ground = 1, _mode_flying = 2 };
+    enum { _mode_ground = 1, _mode_flying = 2, _mode_dead = 3, _mode_melee = 6 };
     int m_mode = _mode_ground;
     unsigned m_flags = 2;
     int get_mode() { return m_mode; }
+    bool is_sentinel_mode() { return false; }
     c_character_physics_component *get_mode_ground() { return this; }
     float get_landing_velocity() { return 7.5f; }
 };
+struct object_datum {
+    unsigned physics_flags;
+    int definition_index;
+    long havok_component_index;
+    real_vector3d linear_velocity;
+};
 struct biped_datum {
-    struct { unsigned physics_flags; int definition_index; } object;
+    object_datum object;
+    struct { real_vector3d throttle; } unit;
     struct { c_character_physics_component physics; } biped;
 };
 struct biped_ground_program_state { signed char airborne_ticks, ticks_since_jump; };
@@ -54,6 +63,29 @@ static biped_ground_program_state state;
 static bool jumped, moved, predicted, recent_jump, air_call;
 static unsigned long contact_flags;
 static int damage_checks, landing_calls;
+static bool relaxed, in_air;
+static float magnitude_squared3d(const real_vector3d *v) { return v->i*v->i + v->j*v->j + v->k*v->k; }
+static biped_datum *object_get_and_verify_type(long, int) { return &actor; }
+static bool motor_system_is_relaxed(long) { return relaxed; }
+static bool motor_system_in_airborne_state(long) { return in_air; }
+static object_datum *object_get(long) { return &actor.object; }
+struct c_havok_component {
+    unsigned m_flags = 8;
+    int writes = 0, activation_requests = 0;
+    bool active = false;
+    long get_rigid_body_count() { return 1; }
+    void set_rigid_body_linear_velocity(long, const real_vector3d *) { ++writes; }
+    void set_rigid_body_angular_velocity(long, const real_vector3d *) { assert(false); }
+};
+static c_havok_component component;
+static c_havok_component *havok_velocity_component_get(long) { return &component; }
+static bool havok_component_has_active_entity(c_havok_component *c) { return c->active; }
+static void havok_component_activate_rigid_bodies(c_havok_component *c, int) { ++c->activation_requests; }
+static short havok_velocity_position_controlling_rigid_body_index(c_havok_component *) { return 0; }
+static bool havok_velocity_rigid_body_is_fixed(c_havok_component *, long) { return false; }
+static bool havok_velocity_rigid_body_is_keyframed(c_havok_component *, long) { return false; }
+struct header { int object_type; };
+static header *object_header_get(long) { static header h = {0}; return &h; }
 static biped_datum *biped_ground_unit_get(long) { return &actor; }
 static biped_datum *biped_airborne_object_get(long) { return &actor; }
 static biped_ground_program_state *biped_ground_state_get(biped_datum *) { return &state; }
@@ -153,10 +185,41 @@ static void check_clamp()
     assert(!clamp(true) && !started && result.i == change.i);
 }
 
+static void check_velocity_handoff()
+{
+    // Keep the body inactive and vary the caller's activation request independently.
+    const real_vector3d fall = {0, 0, -0.25f}, zero = {};
+    actor.unit.throttle = {};
+    assert(!biped_should_remain_active(0));
+    motor_system_biped_set_desired_velocities(0, &fall, nullptr, false);
+    assert(actor.object.linear_velocity.k == fall.k);
+    assert(component.writes == 0 && component.activation_requests == 0);
+
+    actor.unit.throttle.i = 0.02f;
+    assert(biped_should_remain_active(0));
+    motor_system_biped_set_desired_velocities(0, &fall, nullptr, true);
+    assert(component.writes == 1 && component.activation_requests == 1);
+    actor.object.physics_flags = 1U << 9;
+    motor_system_biped_set_desired_velocities(0, &zero, nullptr, true);
+    assert(actor.object.linear_velocity.k == 0);
+    assert(component.writes == 1 && component.activation_requests == 1);
+
+    actor.object.physics_flags = 0;
+    component.active = true;
+    motor_system_biped_set_desired_velocities(0, &fall, nullptr, false);
+    assert(component.writes == 2 && component.activation_requests == 1);
+    actor.unit.throttle = {};
+    in_air = true;
+    assert(biped_should_remain_active(0));
+    relaxed = true;
+    assert(!biped_should_remain_active(0));
+}
+
 int main()
 {
     check_fall_gate();
     check_motor_transitions();
     check_clamp();
-    std::puts("Biped fall gates, motor transitions, landing requests and velocity clamp passed");
+    check_velocity_handoff();
+    std::puts("Biped fall gates, transitions, landing, velocity clamp and inactive-body handoff passed");
 }
