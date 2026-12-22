@@ -1,6 +1,8 @@
 """Follow a synthetic damage request through player traits, vitality and recovery."""
 
-from source_fixture import ROOT, run
+import argparse
+
+from source_fixture import ROOT, run, source
 
 FUNCTIONS = {
     "blamlibxbox/sort.cpp": ("bsearch_elements",),
@@ -30,11 +32,26 @@ FUNCTIONS = {
         "game_uses_predicted_simulation", "damage_seconds_to_ticks_round", "damage_tick_rate",
         "damage_unit_get_player_index", "damage_compute_amount", "damage_data_new",
         "damage_global_get_material", "damage_vehicles_indestructible_variant", "compute_adjusted_body_damage",
-        "object_deplete_shield_internal", "object_kill", "damage_object_get_actual_body_vitality",
+        "damage_section_response_is_valid", "damage_update_section_damage",
+        "damage_update_get_owner", "damage_update_get_inherited_owner",
+        "object_deplete_shield_internal", "object_kill", "object_set_shield_depleted",
+        "damage_object_get_actual_body_vitality",
         "damage_player_is_immune_to_headshot", "apply_body_damage_to_damage_section",
         "object_damage_body", "object_damage_shield", "object_compute_damage_aftermath",
         "damage_game_primary_skull_test", "object_apply_damage_aftermath", "object_cause_damage",
         "object_damage_update_decay", "damage_update_restore_shield", "object_damage_update",
+    ),
+}
+
+SCRIPT_FUNCTIONS = {
+    "objectslibxbox/unit_scripting.cpp": (
+        "object_is_damage_locked", "unit_scripting_set_maximum_vitality",
+        "unit_scripting_set_current_vitality", "unit_scripting_list_set_maximum_vitality",
+        "unit_scripting_list_set_current_vitality",
+    ),
+    "blamlibxbox/hs_function.cpp": (
+        "unit_scripting_set_maximum_vitality_evaluate", "unit_scripting_set_current_vitality_evaluate",
+        "units_scripting_set_maximum_vitality_evaluate", "units_scripting_set_current_vitality_evaluate",
     ),
 }
 
@@ -45,12 +62,14 @@ def block(path, start, stop):
     return text[begin:text.index(stop, begin)] + "\n"
 
 
-if __name__ == "__main__":
+def declarations():
     # Reuse the actual field aliases and enum values. The stand-ins use native pointers.
     content = block("include/game/player_traits.h", "enum e_damage_resistance", "enum e_recharging_grenades")
     content += block("include/objects/object_types.h", "struct s_damage_owner {", "typedef char obj_types_size_object_id")
     content += block("include/objects/damage_data.h", "struct damage_proximity_object", "typedef char damage_data_size")
     content += block("include/objects/damage_aftermath_types.h", "struct s_damage_aftermath_result_data", "#endif")
+    content += block("include/models/model_damage_info.h", "struct s_damage_object_section_state {",
+                     "typedef char instantaneous_damage_response_size")
     content += block("tu/blamlibxbox/game_engine_player_traits.cpp", "static const float k_damage_resistance_default",
                      "float c_player_trait_shield_vitality::get_damage_resistance_percentage() const")
     content += block("tu/objectslibxbox/damage.cpp", "static const float damage_shield_max_resistance",
@@ -60,4 +79,14 @@ if __name__ == "__main__":
     content += block("tu/objectslibxbox/objects.cpp", "#if defined(_XBOX) && !defined(__clang__)\n"
                      "inline float c_player_trait_shield_vitality::get_maximum_shield_vitality",
                      "\n}") + "}\n"
-    run("vitality.cpp", FUNCTIONS, content)
+    content += "\n\n".join(source(FUNCTIONS))
+    content += "\nnamespace script {\n" + (ROOT / "port/tools/tests/vitality_script.h").read_text(encoding="utf-8")
+    content += "\n" + "\n\n".join(source(SCRIPT_FUNCTIONS)) + "\n}\n"
+    return content
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tsv", action="store_true", help="emit selected cases after all checks pass")
+    args = parser.parse_args()
+    run("vitality.cpp", {}, declarations() + ("#define VITALITY_TSV 1\n" if args.tsv else ""))

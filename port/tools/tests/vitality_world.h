@@ -82,11 +82,23 @@ struct damage_definition {
 };
 struct s_damage_effect_definition { damage_definition damage; float aoe_spike_damage_bump; } effect;
 struct s_damage_model_material { int damage_section; c_global_material_type material; } hit_material;
-struct s_damage_section { unsigned flags; float vitality, recharge_rate; } section;
+struct s_damage_section {
+    unsigned flags;
+    float vitality, recharge_rate, damage_stun_time;
+    s_tag_block responses;
+} section;
+struct s_instantaneous_damage_response {
+    float threshold, vitality, skip_fraction, delay;
+    long region_a, region_b, state_a, state_b, condition, condition_argument, delay_effect_marker;
+    unsigned flags;
+    reference delay_effect;
+} responses[3];
+struct object_region_information { long state; } region;
+void object_get_region_information(long,long *n,char **,char **,object_region_information **out) {
+    *n = 1;
+    *out = &region;
+}
 struct s_damage_node { int runtime_damage_part; };
-struct s_damage_object_section_state {
-    int delayed_response, response_index, flags, damage, recharge_delay_ticks;
-};
 struct s_model_damage_info {
     unsigned flags;
     float maximum_body_vitality, maximum_shield_vitality;
@@ -131,7 +143,12 @@ struct s_damage_object_datum {
     char body_damage_reset, shield_damage_reset;
     int shield_decay_timer;
     struct { int size, offset; } damage_sections;
+    s_damage_object_section_state state;
+    s_damage_owner damage_owner;
+    flag_word m_object_flags;
 } objects[2];
+using object_datum = s_damage_object_datum;
+constexpr int _object_data_flag_26 = 26;
 using unit_datum = s_damage_object_datum;
 struct s_object_header { long object_type; unit_datum *datum; } headers[2];
 auto object_header_get(long i) { assert(i >= 0 && i < 2); return headers+i; }
@@ -139,6 +156,7 @@ auto object_try_and_get_and_verify_type(long i,unsigned) { return object_header_
 #define OBJECT_GET(i,t,mask) (object_header_get(i)->datum)
 constexpr c_global_material_type k_global_material_type_invalid{-1};
 const s_damage_owner unknown{-1,-1,-1,0};
+const auto &k_damage_owner_unknown = unknown;
 auto damage_owner_unknown() { return &unknown; }
 void location_invalidate(s_location *l) { l->index = -1; }
 void damage_compute_damage_owner_from_object_index(long,s_damage_owner *o) { *o = unknown; }
@@ -156,7 +174,9 @@ struct observations {
     int shots, kills, section_depletions, model_changes, updates[2], wakes;
     int stat_requests, unit_requests, stat_player;
     float stat_damage;
-    float section_damage;
+    int response_count;
+    unsigned response_mask;
+    long response_owner;
     s_damage_aftermath_result_data aftermath;
 } seen;
 void port_bot_shot_landed(long,long,long) { ++seen.shots; }
@@ -208,8 +228,12 @@ void player_training_notify_kill(...) {}
 void weapon_report_kill(...) { assert(false); }
 void creature_damage_aftermath_apply(...) { assert(false); }
 void damage_section_deplete(...) { ++seen.section_depletions; }
-void damage_update_section_damage(const s_model_damage_info *,long,const s_damage_owner *,unsigned char,long,
-                                  float amount,long,s_damage_response_data *) { seen.section_damage = amount; }
+void damage_handle_section_response(const s_model_damage_info *,long,const s_damage_owner *owner,
+                                    unsigned char,long,long index,s_damage_response_data *) {
+    ++seen.response_count;
+    seen.response_mask |= FLAG(index);
+    seen.response_owner = owner->object_index;
+}
 bool vehicle_has_passengers(long,bool,bool,long,bool *,long *) { return passengers; }
 void unit_damage_aftermath_compute(...) {}
 void object_update_collision_culling(long) {}
@@ -228,8 +252,8 @@ int damage_reporting_info_get_type(int) { return 0; }
 float object_determine_rider_damage_scale(...) { assert(false); return 1; }
 void handle_vehicle_damage_transfer(...) { assert(false); }
 void area_of_effect_cause_damage_to_object_targets(...) { assert(false); }
-void damage_update_get_inherited_owner(...) { assert(false); }
-bool damage_section_response_is_valid(...) { assert(false); return false; }
-void damage_handle_section_response(...) { assert(false); }
+constexpr int _damage_section_response_delayed = 1;
+void damage_spawn_effect_from_marker_name(...) { assert(false); }
+void simulation_action_damage_section_response(...) { assert(false); }
 void object_destroy_internal(...) { assert(false); }
 void damage_update_kill_instantly(...) { assert(false); }

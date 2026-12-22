@@ -65,6 +65,11 @@ void reset(int rate = 30) {
     unit_def.model.index = 0;
     info = {};
     section = {};
+    region = {};
+    for (auto &r : responses) {
+        r = {};
+        r.delay_effect.index = r.region_a = r.region_b = NONE;
+    }
     hit_material = {0,{0}};
     model.materials = {1,&hit_material};
     model.damage_info = {1,&info};
@@ -87,6 +92,8 @@ void reset(int rate = 30) {
         o = {};
         o.parent = o.first_child_object_index = o.component_index = NONE;
         o.unit = {i,NONE,i,NONE,NONE,0,NONE,{NONE,NONE},0};
+        o.damage_sections = {sizeof(o.state),offsetof(s_damage_object_datum,state)};
+        o.damage_owner = unknown;
         headers[i] = {0,&o};
         object_initialize_vitality(i,nullptr,nullptr);
         players[i] = {};
@@ -362,7 +369,8 @@ void materials_and_sections() {
     section.flags = FLAG(0);
     section.vitality = 0.5f;
     fire(50);
-    assert(near(seen.section_damage,0.2f) && victim.body_vitality == 1);
+    // The single-precision reciprocal of 100 yields 50.999996 before truncation.
+    assert(victim.state.damage == 50 && victim.body_vitality == 1);
     assert(near(seen.aftermath.body_damage,0) && near(seen.aftermath.shield_damage,1.25f));
     fire(10);
     assert(victim.body_vitality == 1 && near(seen.aftermath.body_damage,0.1f));
@@ -415,6 +423,63 @@ void advance(int ticks) {
         object_damage_update(0);
     }
 }
+void section_responses(int rate) {
+    reset(rate);
+    section.vitality = 1;
+    section.flags = FLAG(0);
+    section.responses = {3,responses};
+    responses[0].threshold = responses[1].threshold = 0.5f;
+    fire(90);
+    assert(victim.state.flags == 3 && seen.response_count == 2 && seen.response_mask == 3);
+    assert(victim.state.damage == 0 && victim.body_vitality == 1);
+    fire(50);
+    assert(victim.state.flags == 7 && seen.response_count == 3 && seen.response_mask == 7);
+
+    reset(rate);
+    section.vitality = 1;
+    section.flags = FLAG(0);
+    section.responses = {1,responses};
+    responses[0].delay = 0.5f;
+    victim.damage_owner.set(1,1,1);
+    fire(140);
+    assert(victim.state.delayed_response == rate/2 && seen.response_count == 0);
+    advance(rate/2-1);
+    assert(victim.state.delayed_response == 1 && seen.response_count == 0);
+    advance(1);
+    assert(victim.state.flags == 1 && seen.response_count == 1 && seen.response_owner == 1);
+
+    reset(rate);
+    section.vitality = 1;
+    section.flags = FLAG(0);
+    section.responses = {1,responses};
+    responses[0].delay = 0.5f;
+    responses[0].region_a = 0;
+    responses[0].state_a = 1;
+    fire(140);
+    assert(victim.state.delayed_response == rate/2);
+    region.state = 1;
+    advance(rate/2);
+    assert(victim.state.delayed_response == 0 && seen.response_count == 0);
+
+    reset(rate);
+    section.vitality = 1;
+    section.flags = FLAG(0) | FLAG(2);
+    passengers = true;
+    fire(140);
+    assert(victim.state.damage == 254 && victim.body_vitality == 1);
+    reset(rate);
+    section.vitality = 1;
+    section.flags = FLAG(0);
+    section.recharge_rate = 0.5f;
+    section.damage_stun_time = 0.5f;
+    fire(90);
+    assert(victim.state.damage == 127);
+    advance(rate/2);
+    assert(victim.state.damage == 127 && victim.state.recharge_delay_ticks == 0);
+    advance(1);
+    assert(victim.state.damage == (rate == 30 ? 123 : 125));
+}
+
 void recovery(int rate) {
     reset(rate);
     fire(90);
@@ -467,6 +532,94 @@ void recovery(int rate) {
     assert(near(victim.shield_damage,0) && near(victim.shield_vitality,1));
 }
 
+void script_vitality() {
+    reset();
+    script::args[0].long_value = 0;
+    script::args[1].real_value = 25;
+    script::args[2].real_value = 20;
+    script::returns = 0;
+    script::ready = false;
+    script::unit_scripting_set_current_vitality_evaluate(0,1,true);
+    assert(script::returns == 0 && victim.body_vitality == 1);
+    script::ready = true;
+    script::unit_scripting_set_current_vitality_evaluate(0,1,false);
+    assert(script::returns == 1 && near(victim.body_vitality,0.25f));
+    assert(near(victim.shield_vitality,0.5f));
+    script::unit_scripting_set_maximum_vitality_evaluate(0,1,false);
+    assert(script::returns == 2 && victim.body_vitality == 1 && victim.shield_vitality == 1);
+    assert(victim.maximum_body_vitality == 25 && victim.maximum_shield_vitality == 20);
+    fire(25);
+    assert(near(victim.body_vitality,0.8f) && victim.shield_vitality == 0);
+    script::unit_scripting_set_current_vitality(0,75,30);
+    assert(victim.body_vitality == 1 && victim.shield_vitality == 1);
+    assert(!victim.m_damage_flags.test(_damage_shield_depleted));
+    script::unit_scripting_set_current_vitality(0,0,10);
+    assert(dead() && seen.kills == 1 && victim.shield_vitality == 0);
+    assert(seen.stat_requests == 0);
+    script::units_scripting_set_maximum_vitality_evaluate(0,1,true);
+    assert(dead() && victim.body_vitality == 0 && attacker.maximum_body_vitality == 25);
+    script::args[1].real_value = 5;
+    script::args[2].real_value = 0;
+    script::units_scripting_set_current_vitality_evaluate(0,1,true);
+    assert(dead() && victim.body_vitality == 0 && near(attacker.body_vitality,0.2f));
+    assert(attacker.shield_vitality == 0 && script::returns == 4);
+    reset();
+    script::unit_scripting_set_maximum_vitality(0,50,0);
+    script::unit_scripting_set_current_vitality(0,20,100);
+    assert(near(victim.body_vitality,0.4f) && victim.shield_vitality == 0);
+}
+
+#if defined(VITALITY_TSV)
+// Compare the observed event fields and the state left by a single synthetic shot.
+void sample(const char *scenario,float amount) {
+    float shield = victim.shield_vitality;
+    float body = victim.body_vitality;
+    fire(amount);
+    std::printf("%s\t%.9g\t%d\t%.9g\t%.9g\t%.9g\t%.9g\t%.9g\t%.9g\t%d\t%d\t%d\t%d\n",
+                scenario,amount,seen.shots,shield,victim.shield_vitality,body,victim.body_vitality,
+                seen.aftermath.shield_damage,seen.aftermath.body_damage,dead(),
+                int(seen.aftermath.flags & 1),seen.stat_requests,seen.stat_requests ? seen.stat_player : -1);
+}
+void report() {
+    std::puts("case\tbase_damage\tlanded_hook_calls\tshield_before\tshield_after\tbody_before\tbody_after"
+              "\tshield_response\tbody_response\tlocal_death_bit\taftermath_death_bit\tkill_stat_calls\tstat_player");
+    reset();
+    sample("shield only",10);
+    reset();
+    sample("spillover",50);
+    reset();
+    aim_at_head();
+    sample("precision at shield boundary",40);
+    reset();
+    aim_at_head();
+    sample("precision just over boundary",std::nextafter(40.0f,41.0f));
+    reset();
+    aim_at_head();
+    defence.m_headshot_immunity.m_value = 1;
+    sample("precision with immunity",41);
+    reset();
+    players[1].configuration.host.team = 0;
+    sample("friendly fire disabled",140);
+    reset();
+    editing = true;
+    sample("edited target",140);
+    reset();
+    defence.m_damage_resistance = _damage_resistance_200_percent;
+    sample("double resistance",140);
+    reset();
+    sample("ordinary lethal hit",140);
+    reset();
+    stats.m_stats_started = false;
+    sample("statistics stopped",140);
+    reset();
+    game.options.simulation_type = 4;
+    sample("forced predicted dispatch",140);
+    reset();
+    shot.flags |= FLAG(15);
+    sample("event bit 15",140);
+}
+#endif
+
 int main() {
     basic();
     absorption_matrix();
@@ -476,6 +629,14 @@ int main() {
     shield_routes();
     materials_and_sections();
     lethal();
-    for (int rate : {30,60}) recovery(rate);
-    std::puts("Team rules, damage routing, precision, resistance, material, death and recovery checks passed");
+    script_vitality();
+    for (int rate : {30,60}) {
+        section_responses(rate);
+        recovery(rate);
+    }
+#if defined(VITALITY_TSV)
+    report();
+#else
+    std::puts("Team rules, shields, precision, death, recovery, section and script checks passed");
+#endif
 }

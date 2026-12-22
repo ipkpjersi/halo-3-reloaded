@@ -9,6 +9,7 @@ Start with the question you need to answer. These notes follow the reconstructed
 | What about the 21 files without named address tags? | [Disc and TU2 matches, behaviour checks and confidence ratings](unit-reviews.md) |
 | How does reverse input become braking, and how does a tank turn? | [Gear changes, wheel requests, grip and damping](vehicle-reviews.md) |
 | Does a collision record mean a player took damage? | [Contact forces, boost, damage credit, prediction and melee](impact-reviews.md) |
+| Why can a landed shot leave health unchanged, or a death go uncredited? | [Team rules, shields, headshots, death requests and recovery](vitality-reviews.md) |
 | What if a function has no current source tag? | [Candidate search and manual review](source-candidates.md) |
 | Which system owns a callback, and when is it called? | [Lifecycle, zone transitions and shutdown](lifecycle.md) |
 | When can a mission script run, and which machine acts? | [Campaign script scheduling and dispatch](campaign.md) |
