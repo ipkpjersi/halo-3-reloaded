@@ -392,6 +392,64 @@ def check_journey(path):
                        "completed_affected": {}}, g)["fault"]["signal"] == "insufficient_launches"
 
 
+def check_teleports():
+    rows = []
+
+    def event(ms, name, *values):
+        rows.append([len(rows) + 1, ms, ms * 30 // 1000, name, list(values) + [0] * (4 - len(values))])
+
+    def motion(ms, slot=1, unit=42, z=100, move=0, vz=0, source=0x10000):
+        event(ms, "LOCAL_MOTION", slot, 0, 0, z)
+        event(ms, "SPEED", slot, 0, 0, vz)
+        event(ms, "CONTROL", slot, move, 0, unit | source)
+        event(ms, "TRAIT", slot, 1000, 1000, -1)
+
+    def windows():
+        return gd.teleport_windows(rows, gd.replay(rows)["movement"])
+
+    event(0, "MAP", 3010, 1, 1, 30)
+    event(5, "SCRIPT", 0, 12)
+    event(2050, "VOLUME", 13, 1, 42)
+    event(2100, "TELEPORT", 1, 1, 119)
+    motion(2200, slot=0, move=500)
+    motion(2400)
+    motion(2600)
+    motion(2800, move=500)
+    motion(3000, z=98, vz=-5)
+    motion(3200)
+    motion(3400, unit=43)
+    motion(3600)
+    w, = windows()
+    assert w["preceding_sequences"] == {"VOLUME": 3}
+    assert w["map"] == 3010 and w["unit"] == 42 and w["samples"] == 5
+    assert w["initial_still_samples"] == 3 and w["last_initial_still_ms"] == 700
+    assert w["first_move_input_ms"] == 700 and w["first_lower_z_ms"] == 900
+    assert w["first_sample_ms"] == 300 and w["last_sample_ms"] == 1100
+    for boundary in ("RESTORE", "WORLD", "MAP", "DEATH", "SPAWN", "TELEPORT"):
+        rows.clear()
+        event(100, "TELEPORT", 1, 1)
+        event(110, boundary, 1, 0)
+        motion(200)
+        assert windows()[0]["samples"] == 0
+    rows.clear()
+    event(100, "TELEPORT", 1, 1)
+    motion(200)
+    motion(20300)
+    assert windows()[0]["samples"] == 1
+    rows.pop(2)
+    assert windows()[0]["samples"] == 0
+    rows.clear()
+    event(100, "TELEPORT", 1, 1)
+    motion(500, source=0x20000)
+    motion(600)
+    event(700, "TELEPORT", 1, 1)
+    motion(800, z=-2147483648)
+    motion(900)
+    first, second = windows()
+    assert first["source"] == "remote" and first["samples"] == 1
+    assert second["samples"] == 0 and "first_lower_z_ms" not in second
+
+
 def check_review(folder, shared):
     import telemetry_review as tr
     from hit_evidence import BREC, HEADER
@@ -478,6 +536,7 @@ def check_review(folder, shared):
 
 def run(root):
     contract()
+    check_teleports()
     compile_probes(root)
 
     def launch(area, mode, test):
