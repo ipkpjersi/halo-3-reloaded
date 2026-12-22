@@ -89,8 +89,17 @@ void board_edges() {
     starting=false; d=rows_for();
     assert(d.count==3 && d.rows[0].place==blank && d.rows[0].score==blank);
     session_count=2;
+    starting=true; d=rows_for();
+    assert(row(d,0).session_player_index==0 && row(d,1).session_player_index==1);
+    assert(row(d,2).session_player_index==NONE && row(d,2).score==9);
     d=rows_for(3);
     assert(d.count==2 && d.rows[0].player_index==NONE && d.rows[0].score==blank);
+    board_start(true,2);
+    globals.ever_active_teams=1;
+    game_engine_adjust_player_score(handle(1),3);
+    d=rows_for();
+    assert(total(blue)==3 && d.rows[0].team_index==blue && d.rows[0].type==1);
+    assert(d.rows[0].score==0 && row(d,1).score==3);
     board_start(true,2);
     roster[0].configuration.host.team_index=NONE;
     d=rows_for();

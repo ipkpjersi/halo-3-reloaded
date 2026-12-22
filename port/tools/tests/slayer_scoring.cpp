@@ -69,6 +69,8 @@ void bonuses() {
     start(); slayer.m_leader_killed_points=2; slayer.m_elimination_points=3;
     slayer.m_headshot_points=4; slayer.m_killing_spree_points=5;
     award(1,0xf0,5); assert(points(1)==15); // both elimination flags count once
+    start(false); slayer.m_elimination_points=3;
+    award(1,1<<_game_engine_kill_flag_solo_elimination); assert(points(1)==4);
     start(); slayer.m_headshot_points=5; award(4,16,1,true); assert(points(4)==-1);
     start(); slayer.m_headshot_points=5; award(0,16,1,false); assert(points(0)==-1);
     start(); slayer.m_headshot_points=5; roster[0].flags=2;
@@ -82,12 +84,19 @@ void gates() {
     award(); engine.player_assisted_with_kill(handle(2)); assert(!logbook.changes);
     start(); slayer.m_assist_points=-1; engine.player_assisted_with_kill(NONE); assert(!logbook.changes);
     engine.player_assisted_with_kill(handle(2)); assert(points(2)==-1 && total(blue)==-1);
+    start();
+    roster[1].configuration.host.team_index=8;
+    assert(game_engine_adjust_player_score(handle(1),3));
+    tracker.adjust_player_stat(1,_statborg_entry_kills,1,NONE,true);
+    assert(points(1)==3 && logbook.requested==2 && !logbook.player[1][8]);
     start(); assert(!game_engine_adjust_player_score(NONE,1));
     roster[1].configuration.host.team_index=NONE; award();
     assert(points(1)==1 && !total(blue) && logbook.requested==2);
     assert(g_game_engine_score_cache[0].time==NONE && g_game_engine_score_cache[1].time==NONE && (globals.flags&1));
 }
 void team_rules() {
+    start(); game_engine_adjust_team_score_for_composition(blue);
+    assert(!logbook.changes && !logbook.custom);
     start(); rules.team_scoring_method=_team_scoring_method_none;
     finish(1);
     assert(points(1)==1 && total(blue)==0 && tracker.get_team_stat(blue,_statborg_entry_kills)==1);
@@ -143,6 +152,12 @@ unsigned long build(s_statborg_update &snapshot,unsigned long mask) {
     return mask;
 }
 void updates() {
+    start();
+    s_statborg_update flags_only{};
+    tracker.players[1].round_locked=1;
+    tracker.teams[blue].round_locked=1;
+    assert(build(flags_only,0x1ffffff)==0x20002);
+    assert(flags_only.players[1].flag && flags_only.teams[blue].flag && !build(flags_only,0x1ffffff));
     start(); hit(2,50); finish(1);
     s_statborg_update snapshot{};
     unsigned long requested=logbook.requested;
@@ -205,6 +220,7 @@ void delivery() {
     const auto host=rows_for();
     assert(host.rows[0].score==4 && row(host,0).score==-2 && row(host,2).score==3);
     board_start(true,3); game.options.game_simulation=4; game.game_finished=1;
+    assert(!transfer(snapshot,0,2048));
     assert(!transfer(snapshot,mask,24) && !transfer(snapshot,mask,25));
     assert(!tracker.m_finalized && !tracker.update_mask);
     unsigned long partial=transfer(snapshot,mask,210);
