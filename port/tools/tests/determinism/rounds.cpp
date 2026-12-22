@@ -81,6 +81,8 @@ static void game_engine_end_game(long) { std::abort(); }
 void game_engine_end_round_internal(bool);
 static void game_engine_end_round_with_winner(long, bool, long) { game_engine_end_round_internal(false); }
 
+// As in a run with diagnostics disabled, round events have no external sink.
+#define PD_EVENT(id, a, b, c, d) ((void)0)
 #include "engine.inl"
 
 int main(int argc, char **argv)

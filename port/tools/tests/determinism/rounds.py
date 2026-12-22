@@ -47,16 +47,16 @@ def extract(text):
     yield after[:after.index("    if (game_engine_globals->game_finished)")] + "}"
 
 
-def replay(text, film, minutes, tmp):
+def replay(text, flags, minutes, tmp):
     (tmp / "engine.inl").write_text("\n".join(extract(text)), encoding="utf-8")
     app = tmp / "rounds.exe"
     linker = ["-fuse-ld=lld", "-Wl,/threads:1"] if sys.platform == "win32" else []
     subprocess.run(["clang++", "-std=c++17", "-O1", "-fms-extensions", "-ffp-contract=off", "-fno-fast-math",
                     "-I", tmp, HERE / "rounds.cpp", *linker, "-o", app],
                    check=True, cwd=tmp, timeout=20)
-    raw = subprocess.check_output([app, str(minutes)], input=bytes(65 + flag for flag in film.flags), cwd=tmp, timeout=5)
+    raw = subprocess.check_output([app, str(minutes)], input=bytes(65 + flag for flag in flags), cwd=tmp, timeout=5)
     rows = [tuple(map(int, line.split())) for line in raw.splitlines()]
-    require(len(rows) == film.count and all(len(row) == len(KEYS) for row in rows), "incomplete timer output")
+    require(len(rows) == len(flags) and all(len(row) == len(KEYS) for row in rows), "incomplete timer output")
     return rows
 
 
@@ -79,6 +79,10 @@ def verify(rows, log):
     return changes
 
 
+def timing_digest(rows):
+    return sha256("".join(" ".join(map(str, row)) + "\n" for row in rows).encode()).hexdigest()
+
+
 def run(path, log, reference, root=ROOT):
     film = inspect_film(path)
     with path.open("rb") as stream:
@@ -93,16 +97,15 @@ def run(path, log, reference, root=ROOT):
     before = subprocess.check_output(["git", "show", ref + ":" + UNIT], cwd=root, timeout=10).decode()
     current = (root / UNIT).read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="n5-rounds-") as directory:
-        prior = replay(before, film, rules[265], Path(directory))
-        rows = replay(current, film, rules[265], Path(directory))
+        prior = replay(before, film.flags, rules[265], Path(directory))
+        rows = replay(current, film.flags, rules[265], Path(directory))
     for n, (expected, observed) in enumerate(zip(prior, rows), 1):
         for key, a, b in zip(KEYS, expected, observed):
             require(a == b, f"tick {n} {key} expected {a}, got {b}")
     changes = verify(rows, log)
-    digest = sha256("".join(" ".join(map(str, row)) + "\n" for row in rows).encode()).hexdigest()
     print(f"Timed round slice passed for {len(rows)} ticks, {ref[:12]} and local sources")
     print(f"Changes (tick, round, active) {changes}")
-    print(f"Eight-field SHA-256 {digest}")
+    print(f"Eight-field SHA-256 {timing_digest(rows)}")
 
 
 if __name__ == "__main__":

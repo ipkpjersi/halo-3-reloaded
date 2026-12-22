@@ -96,6 +96,25 @@ jobs:
         run: python -B port/tools/tests/keyboard_disposal.py
       - name: Check Windows Live HTTPS with Schannel v5, v4 and OpenSSL
         run: python -B port/tools/tests/live_schannel.py
+      - name: Configure Win64 engine test flags without linking the game
+        run: cmake -S port/build -B build-pc/engine-check -G Ninja --toolchain "$PWD/port/build/toolchains/x86_64-windows-msvc.cmake" -DHALO3_THINLTO=OFF
+      - name: Check voice memory, decoding buffers and allocation failure recovery
+        run: python -B port/tools/tests/native_audio.py build-pc/engine-check
+      - name: Check native reads, cancellation and storage paths
+        shell: pwsh
+        run: |
+          foreach ($test in 'native_streaming', 'modded_storage') {
+            clang -O1 -Wall -Wextra -Werror -fuse-ld=lld "-Wl,/threads:1" "port/tools/tests/$test.c" -o "build-pc/engine-check/$test.exe"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            & ".\build-pc\engine-check\$test.exe"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Check resource ownership, map changes and shutdown
+        run: python -B port/tools/tests/cache_ownership.py build-pc/engine-check
+      - name: Check saved rules, session formats and film layouts
+        run: python -B port/tools/tests/platform_compatibility.py build-pc/engine-check
+      - name: Check simulation trace capture and comparison with CPU fixtures
+        run: python -B port/tools/tests/determinism/test.py
   linux:
     runs-on: ubuntu-24.04
     steps:
@@ -116,6 +135,10 @@ jobs:
         run: |
           clang -O1 -Wall -Wextra -Werror port/tools/tests/sort_order.c -o "$RUNNER_TEMP/sort-order"
           "$RUNNER_TEMP/sort-order"
+      - name: Check cancellation of queued and active map reads
+        run: |
+          clang -std=gnu11 -pthread port/tools/tests/map_stream_queue.c -o "$RUNNER_TEMP/map-queue"
+          "$RUNNER_TEMP/map-queue"
       - name: Verify Linux crash addresses without raising a signal
         run: |
           clang -Wall -Wextra -Werror -ffunction-sections -Wl,--gc-sections port/tools/tests/linux_image_base.c \
