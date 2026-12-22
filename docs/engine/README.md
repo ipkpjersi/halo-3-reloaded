@@ -11,11 +11,13 @@ Start with the question you need to answer. These notes follow the reconstructed
 | Which contacts can become support? | [World step and contact lifetime](havok-contacts.md) |
 | When can object and rigid-body velocities disagree? | [Motor dispatch and component activation](motor-tables.md) |
 | Which velocity does a peer see and how are corrections selected? | [Network position corrections](position-corrections.md) |
+| Why do spawn requests, living counts and activation events disagree? | [Encounter placement and activation](encounters.md) |
+| Did a squad receive the order and when will it decide? | [Objectives, task assignment and HS status](objectives.md) |
 | What existing evidence can I reproduce? | [Offline checks](../../port/tools/tests/) and [diagnostics](../../port/tools/TELEMETRY.md) |
 
 ## Reproduce the map
 
-Run from the repository root with Python 3.9+ and Git. The index commands read source and print results. Redirect a table to a local TSV for filtering. The biped fixture also needs Clang++ and compiles two small CPU executables, one at a time.
+Run from the repository root with Python 3.9+ and Git. The index commands read source and print results. Redirect a table to a local TSV for filtering. The motion and AI fixtures also need Clang++ and compile small CPU executables one at a time.
 
 ```sh
 python -B port/tools/engine_map.py
@@ -29,6 +31,7 @@ python -B port/tools/tests/test_hs_index.py
 python -B port/tools/motor_index.py
 python -B port/tools/tests/test_motor_index.py
 python -B port/tools/tests/biped_motion.py
+python -B port/tools/tests/ai_decisions.py
 ```
 
 **Inventory** counts registrations. A name, an address, a matching evaluator body and a trace of its effects answer different questions. There are 1,099 tracked C++ files under `tu/` at this revision. The unit list reports which have direct references here. A single reference does not establish how much of a file is understood. Headers, host code, assembly, shaders and generated code need their own inventories before anyone can report whole-source coverage.
@@ -42,4 +45,4 @@ python -B port/tools/tests/biped_motion.py
 1. Trace the path from a failed or interrupted zone resource commit through retry, rollback and script wake-up. The [lifecycle trace](lifecycle.md) identifies where teardown has already happened.
 2. Follow packet acknowledgement and predictive entity remapping between [the prediction producers and correction consumer](position-corrections.md).
 3. Identify the producer of script slot 3 in compiled scenario syntax, if any. Check whether compilation removes the expression before dispatch.
-4. Extend the same method to encounters, AI orders and squad activation, starting at the AI update that precedes script execution in [the tick](campaign.md).
+4. Follow the actor's decision through behavior selection, control and the final action inputs. Compare the actor's command script with its assigned [objective](objectives.md).
