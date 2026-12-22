@@ -434,7 +434,7 @@ static void ui_layout(void) {
         links[count++] = (Widget){ IDC_BTN_REBUILD, WIDGET_LINK, 0, 0, 0, 0, L"Rebuild shaders",
             L"Try this if the picture looks wrong after a graphics driver update. It takes a few minutes.", 0, 0, 0 };
         links[count++] = (Widget){ IDC_LNK_IMPORT, WIDGET_LINK, 0, 0, 0, 0, L"Import saves",
-            L"Bring in your profile, sign-in and settings from another copy of the game or a backup folder.", 0, 0, 0 };
+            L"Bring in profiles, sign-ins, settings and missing campaign checkpoints. Existing checkpoints stay here.", 0, 0, 0 };
         links[count++] = (Widget){ IDC_BTN_IMPORT_360, WIDGET_LINK, 0, 0, 0, 0, L"Import 360 content",
             L"Choose Xbox 360 game variants, Forge maps and screenshots. Films and clips may not play.", 0, 0, 0 };
         links[count++] = (Widget){ IDC_BTN_DATA, WIDGET_LINK, 0, 0, 0, 0, L"Open data folder",

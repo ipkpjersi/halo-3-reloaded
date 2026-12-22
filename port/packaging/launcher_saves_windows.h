@@ -11,7 +11,7 @@
 //     replacing files of the same name, the old ones kept in import-backup-<time>;
 //   - and picks the gamertag those saves are for. The game's profile is found by the exact gamertag text (its XUID is
 //     a hash of it), so a launcher left on "Player 1", or a different spelling, would open a new empty profile.
-// What is copied: the profiles folder, live_account*.json (sign-ins), and halo3.ini (settings) without the folders
+// What is copied: profiles, missing campaign containers, live_account*.json and halo3.ini without the folders
 // its [paths] name, which are the other copy's. A data folder named by HALO3_DATA or --data (tests, developers) is
 // neither noted nor filled by itself. Everything copied is listed in import.log in the data folder.
 
@@ -43,6 +43,7 @@ typedef struct {
     int     changed;             // files copied or replaced
     int     replaced;
     int     kept;                // files this copy already had, left as they were
+    int     checkpoints;
     int     profile, signin, settings;  // what was brought in (or found already here, the same)
     FILE   *log;
 } SavesCopy;
@@ -510,6 +511,8 @@ static int saves_copy_ini(SavesCopy *c, const wchar_t *src) {
     return got;
 }
 
+#include "launcher_checkpoint_import.h"
+
 // Copies the saves `from` into this copy's data folder (see the top), and writes what was done to import.log.
 static void saves_bring_in(SavesCopy *c, const SavesFound *from, const wchar_t *why) {
     wchar_t log_path[PATH_CAP], here[PATH_CAP], pattern[PATH_CAP];
@@ -523,6 +526,7 @@ static void saves_bring_in(SavesCopy *c, const SavesFound *from, const wchar_t *
     if (from->profiles[0] && join_path(here, PATH_CAP, g_cfg.data_dir, L"profiles")) {
         c->profile |= saves_copy_tree(c, from->profiles, here, L"profiles", 0);
         c->profile |= saves_merge_catalog(c, from->profiles);
+        if (c->profile) saves_copy_checkpoints(c, from->root, g_cfg.data_dir);
     }
     WIN32_FIND_DATAW fd;
     HANDLE h = join_path(pattern, PATH_CAP, from->root, L"live_account*") ? FindFirstFileW(pattern, &fd)
@@ -556,7 +560,7 @@ static void saves_take_gamertag(const char *tag) {
 static void saves_what(const SavesCopy *c, wchar_t *out, size_t cap) {
     const wchar_t *parts[3];
     int n = 0;
-    if (c->profile) parts[n++] = L"profile";
+    if (c->profile) parts[n++] = c->checkpoints ? L"profile with checkpoints" : L"profile";
     if (c->signin) parts[n++] = L"sign-in";
     if (c->settings) parts[n++] = L"settings";
     if (n == 0) format_wide(out, cap, L"your saves");

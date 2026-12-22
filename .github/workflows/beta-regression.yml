@@ -85,6 +85,8 @@ jobs:
           clang -Wall -Wextra -Werror port/tools/tests/kbm_shared.c port/sdk/input/kbm_bindings.c port/sdk/input/kbm_context.c -o kbm_shared.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\kbm_shared.exe
+      - name: Check Windows campaign checkpoint imports
+        run: python -B port/tools/tests/checkpoint_import.py
       - name: Check direct map loading and offline replacements
         run: python -B port/tools/tests/map_sources.py
       - name: Check Xbox 360 packages and Forge saves
