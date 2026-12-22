@@ -21,6 +21,10 @@ The `functions`, `data`, `libraries`, `annotations`, `candidates` and `all` tabl
 - `owner` means the expected `tu/library/object.cpp` path, ignoring case and the library's build suffix. `other` means a different path. The owner takes priority. `+symbol` means literal agreement with the primary token. `+alias` means agreement with a listed alias only. A bare `owner` or `other` means only the address matched a named line in that group. All candidate tag locations at the address are preserved, including duplicates. `unnamed` has only bare address lines. `no-tag` has neither.
 - Treat even an exact spelling as a **source annotation**. An annotation cannot establish the emitted code, calling convention, availability in the host link or accuracy of the original symbol assignment. Shared code, aliases, alternate compilations, compiler-generated methods and whole-program optimization all complicate attribution.
 
+### Why the table matters
+
+An unfiltered lookup of `0x8263d8f8` returns **two** rows at RVA `0x63d8f8`. The function row names the Havok bridge. The data-owner row names `_RtlCheckStack12` with offset 560276. That offset is part of a data-owner record. Neither its symbol nor its owner matches the Havok file. To answer a function question, restrict the query to `functions` and inspect the signature. Never pick the first row or use the number of hits as a count of implementations.
+
 ## Baseline at `eac8057f`
 
 There are 24,509 named annotations over 19,456 distinct normalized addresses in 1,078 of the 1,099 tracked TU C++ files. The scanner also retains 108 unnamed lines, eight malformed lines and 42 old-build lines. Some named records describe data. Do not use the annotation count as a function count.

@@ -48,6 +48,9 @@ long Example::read() const throw()
 
     def test_current_havok_and_manual_review(self):
         index = si.index(si.annotations())
+        hits = [r for r in si.rows(si.ROOT, index, si.TABLES) if r["rva"] == "0x63d8f8"]
+        self.assertCountEqual([(r["kind"], r["state"]) for r in hits],
+                              [("functions", "owner"), ("data", "other")])
         functions = si.rows(si.ROOT, index, ["functions"])
         havok = Counter()
 
