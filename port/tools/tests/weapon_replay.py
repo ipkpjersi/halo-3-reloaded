@@ -164,7 +164,7 @@ def contacts(stages, rows, timers, effects):
         print("contact", row)
 
 
-def compile_weapon(tmp, bodies, name="weapon_replay.cpp"):
+def compile_weapon(tmp, bodies, name="weapon_replay.cpp", *, events=None):
     weapons = (ROOT / "tu/objectslibxbox/weapons.cpp").read_text(encoding="utf-8")
     macros = weapons[weapons.index("#define WEAPONS_UPDATE_TRIGGER_SET_STATE("):
                      weapons.index("static __forceinline void weapons_update_trigger_overcharged(")]
@@ -180,8 +180,9 @@ def compile_weapon(tmp, bodies, name="weapon_replay.cpp"):
         "objectslibxbox/actions.cpp": ("actions_unit_interrupt_reload",),
         "objectslibxbox/weapon_actions.cpp": ("weapon_actions_inventory_get_weapon",
                                             "weapon_actions_weapon_unready", "unit_action_weapon_put_away_end")}
-    (tmp / "events.inc").write_text(shot_events.records() + "\n".join(source(shot_events.FUNCTIONS)),
-                                    encoding="utf-8")
+    if events is None:
+        events = "\n".join(source(shot_events.FUNCTIONS))
+    (tmp / "events.inc").write_text(shot_events.records() + events, encoding="utf-8")
     (tmp / "recovery.inc").write_text("\n".join(source(helpers)), encoding="utf-8")
     return compile_fixture(name, tmp, bodies, ("-I", str(HERE)))
 

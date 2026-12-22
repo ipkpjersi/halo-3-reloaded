@@ -10,10 +10,11 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 
 
-def selections(functions):
+def selections(functions, *, read_unit=None):
     """Yield source coordinates and the exact body copied into a fixture."""
     for unit, names in functions.items():
-        text = (ROOT / "tu" / unit).read_text(encoding="utf-8")
+        text = (read_unit(unit) if read_unit else
+                (ROOT / "tu" / unit).read_text(encoding="utf-8"))
         for name in names:
             # A wrapped call in an if condition can begin a line with just indentation.
             # Require a return type before the function name.

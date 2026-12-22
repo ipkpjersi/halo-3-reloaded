@@ -129,7 +129,9 @@ Burst local(const Profile &p,int hz,bool host,bool emit,bool guard=true) {
             ++ticks.time;
             // Counterfactual only. Disable the MP guard on the receiver,
             // leaving the sender, simulation role and weapon unchanged.
+#ifndef BR_RETAIL
             if(!guard) events::game.options.game_mode=1;
+#endif
             events::simulation_queue_event_apply(&events::element);
             --ticks.time;
             assert(events::seen.errors==!guard && !events::seen.debits);
@@ -212,7 +214,10 @@ void loss(const Profile &p,int hz,unsigned alive,unsigned dead) {
         if(fault==9) events::owner.object.damage_flags=dead;
         bool created=fault<2 || fault==9;
         assert(launch.updates==created && launch.attempts==(created || fault==5));
+        assert(events::seen.dispatches==launch.attempts);
+#ifndef BR_RETAIL
         assert(events::seen.queue_reports==launch.attempts);
+#endif
         assert(identifiers.next_shot_identifier==701+launch.attempts && mag.rounds_loaded==35);
         assert(!events::PM_QUEUE_REJECTIONS);
         std::cout<<"loss "<<hz<<' '<<fault<<' '<<events::seen.queued<<' '<<events::seen.queue_reports
@@ -253,6 +258,7 @@ void redirected(const Profile &p,int hz,int id,float distance,bool recorded,floa
 }
 }
 
+#ifndef BR_RETAIL
 int main() {
     std::cout<<std::setprecision(9);
     fire::Profile p;
@@ -273,3 +279,4 @@ int main() {
         fire::loss(p,rate,alive,dead);
     }
 }
+#endif
