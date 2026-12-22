@@ -4,6 +4,8 @@ Use [encounter placement](encounters.md) to establish which squads exist and whe
 
 ## Three ways to request an assignment
 
+The [opcode comparison](script-names.md) identifies 391 as `ai_set_task`, 392 as `ai_set_objective` and 345 as `ai_flood_disperse`. Searching for the C++ symbol closest to the mission spelling can send you to the wrong body.
+
 | HS slot | Path | Failure semantics |
 | --- | --- | --- |
 | 391 [`ai_scripting_set_task_evaluate`](../../tu/blamlibxbox/hs_function.cpp#L5297) | AI index, objective string ID, task string ID | A missing nonzero task name clears **both** destination indices. |
@@ -12,7 +14,7 @@ Use [encounter placement](encounters.md) to establish which squads exist and whe
 
 [`ai_scripting_set_task`](../../tu/ailibxbox/objectives.cpp#L2662) resolves the first matching [`objectives_objective_get_by_name`](../../tu/ailibxbox/objectives.cpp#L2643) and, for nonzero names, [`objectives_objective_task_get_by_name`](../../tu/ailibxbox/objectives.cpp#L2652). Both name-based wrappers get true from the helper even if no squad was visited or a lookup failed. A failed lookup with a nonempty selection can **remove an existing assignment**.
 
-For the packed path, read [`ai_scripting_set_objective`](../../tu/ailibxbox/ai_script.cpp#L1026) from the beginning. It writes a timer, visits actors for type-specific handling including Flood morph, parasite ejection, kill or destroy, and makes a second pass for swarm dispersal. Only then does [`objective_index`](../../tu/ailibxbox/ai_script.cpp#L1074) face the type 5 and AI-enabled test for squad assignment. This unexpected combination is present in the reconstructed body. Its retail equivalence and the original name of this slot need independent evidence.
+For the packed path, read [`ai_scripting_set_objective`](../../tu/ailibxbox/ai_script.cpp#L1026) from the beginning. It writes a timer, visits actors for type-specific handling including Flood morph, parasite ejection, kill or destroy, and makes a second pass for swarm dispersal. Only then does [`objective_index`](../../tu/ailibxbox/ai_script.cpp#L1074) face the type 5 and AI-enabled test for squad assignment. [Assembly opcode 0x159](https://github.com/XboxChaos/Assembly/blob/456801a893aff4a3108ce5cb43f2526cd347c597/src/Blamite/Formats/Halo3/H3_Scripting.xml#L1463) and [C20's prototype](https://github.com/Sigmmma/c20/blob/35395a006ebfa9f04dc99bc1fd6090225679d18c/src/data/hsc/h3/functions.yml#L3197) support the Flood command name and its two AI arguments. Retail equivalence of the combined effects remains unverified.
 
 All three paths can call [`squad_set_objective`](../../tu/ailibxbox/objectives.cpp#L2375) with `temporary=false`. The function stores the new indices, moves squads between assigned and unassigned lists as required and invokes [`finalize_task_change`](../../tu/ailibxbox/objectives.cpp#L2424) on a non-temporary change relative to the saved assignment. Check the old and new list heads as well as the call result.
 

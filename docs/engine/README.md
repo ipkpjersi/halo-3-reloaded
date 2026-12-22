@@ -8,6 +8,7 @@ Start with the question you need to answer. These notes follow the reconstructed
 | What if a function has no current source tag? | [Candidate search and manual review](source-candidates.md) |
 | Which system owns a callback, and when is it called? | [Lifecycle, zone transitions and shutdown](lifecycle.md) |
 | When can a mission script run, and which machine acts? | [Campaign script scheduling and dispatch](campaign.md) |
+| Which command does an opcode run, and why are some names duplicated? | [Script names, opcodes and evaluator bodies](script-names.md) |
 | Why did a player move with no volume event? | [Trigger tests, player placement and Havok](placement.md) |
 | How does a biped go from unsupported to airborne? | [Fall timer, vertical velocity and landing](biped-motion.md) |
 | How does body type or tick length affect contact thresholds? | [Havok quality matrix and dispatcher cache](collision-quality.md) |
@@ -59,5 +60,5 @@ python -B port/tools/tests/actor_controls.py
 
 1. Trace the path from a failed or interrupted zone resource commit through retry, rollback and script wake-up. The [lifecycle trace](lifecycle.md) identifies where teardown has already happened.
 2. Follow packet acknowledgement and predictive entity remapping between [the prediction producers and correction consumer](position-corrections.md).
-3. Identify the producer of script slot 3 in compiled scenario syntax, if any. Check whether compilation removes the expression before dispatch.
+3. Check whether compilation rewrites [`cond` (slot 3)](script-names.md) before dispatch and which `cs_abort_on_*` opcodes it selects.
 4. Check [actor slot](actor-controls.md) reuse when a delayed controller update arrives after a checkpoint or a different unit has taken the slot.
