@@ -16,7 +16,9 @@ def source(functions):
         for name in names:
             # A wrapped call in an if condition can begin a line with just indentation.
             # Require a return type before the function name.
-            starts = list(re.finditer(r'^ *\w[\w "]* ' + re.escape(name) + r'\([^;{}]*\)\s*\{', text, re.M))
+            signature = (r'^ *\w[\w "]* (?:\* *)?' + re.escape(name)
+                         + r'\([^;{}]*\)\s*(?:const\s*)?\{')
+            starts = list(re.finditer(signature, text, re.M))
             if len(starts) != 1:
                 raise ValueError(f"Expected one body for {name} in {unit}")
             start = starts[0].start()

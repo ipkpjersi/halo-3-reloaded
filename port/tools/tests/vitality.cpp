@@ -1,0 +1,481 @@
+// Run complete object_cause_damage and object_damage_update bodies on two synthetic players.
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include <new>
+#include "objects/damage_response_data.h"
+#include "objects/object_damage_flags.h"
+
+#ifndef __forceinline
+#define __forceinline inline
+#endif
+#define MIN(a,b) ((a)<(b)?(a):(b))
+#define MAX(a,b) ((a)>(b)?(a):(b))
+#define PIN(x,a,b) MIN(MAX(x,a),b)
+#define TEST_BIT(x,i) (((x) >> (i)) & 1u)
+#define FLAG(i) (1u << (i))
+#define VALID_INDEX(i,n) ((i)>=0 && (i)<(n))
+#define BIG_ENDIAN_VIEW_INDEX(i,n) ((n)-1-(i))
+constexpr int NONE = -1;
+union real_vector3d { float values[3]; };
+struct real_point3d { float x,y,z; };
+real_vector3d up_axis{{0,0,1}}, *global_up3d = &up_axis;
+struct s_location { int index; };
+struct c_global_material_type {
+    short m_index;
+    bool operator==(c_global_material_type b) const { return m_index == b.m_index; }
+};
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-parameter"
+#pragma clang diagnostic ignored "-Wlogical-op-parentheses"
+#include "decisions.inc"
+#pragma clang diagnostic pop
+
+auto &victim = objects[0];
+auto &attacker = objects[1];
+auto &defence = players[0].traits.m_shield_vitality_traits;
+auto &offence = players[1].traits.weapons;
+auto &benefit = players[1].traits.m_shield_vitality_traits;
+s_damage_data shot;
+s_tag_block tables[2];
+bool near(float a,float b) { return std::fabs(a-b) < 0.00001f; }
+
+void reset(int rate = 30) {
+    game = {};
+    game.options.game_mode = 2;
+    game.options.simulation_type = 5;
+    game.options.determinism_version = 2;
+    engine_state = {};
+    engine_state.game_engine_index = 2;
+    engine_state.flags = 8;
+    game_engines[2] = &normal;
+    game_engines[7] = &juggernaut;
+    game_engines[10] = &infection;
+    jug_variant.allied = true;
+    infected = {};
+    allegiance = {};
+    players[2].configuration.host.team = 2;
+    passengers = editing = false;
+    time_data = {rate,1.0f/rate,300};
+    stats.m_stats_started = true;
+    seen = {};
+    unit_def.model.index = 0;
+    info = {};
+    section = {};
+    hit_material = {0,{0}};
+    model.materials = {1,&hit_material};
+    model.damage_info = {1,&info};
+    info.maximum_shield_vitality = 40;
+    info.maximum_body_vitality = 100;
+    info.sections = {1,&section};
+    info.shield_material_type = {1};
+    info.indirect_material_type = {0};
+    info.shield_stun_time = 2;
+    info.stun_time = 1;
+    info.shield_recharge_rate = 0.5f;
+    info.body_recharge_rate = 0.25f;
+    info.body_recharge_fraction = 0.75f;
+    tables[0] = tables[1] = {};
+    materials = {};
+    materials.damage_tables = {2,tables};
+    effect = {};
+    for (int i = 0; i < 2; ++i) {
+        auto &o = objects[i];
+        o = {};
+        o.parent = o.first_child_object_index = o.component_index = NONE;
+        o.unit = {i,NONE,i,NONE,NONE,0,NONE,{NONE,NONE},0};
+        headers[i] = {0,&o};
+        object_initialize_vitality(i,nullptr,nullptr);
+        players[i] = {};
+        players[i].unit_index = i;
+        players[i].configuration.host.team = i;
+    }
+    damage_data_new(&shot,0);
+    shot.owner_data.set(1,1,1);
+    shot.flags = 8; // projectile collision path sets mask 8, distinct from bit 8
+    shot.shot_id = 7;
+}
+
+void campaign() {
+    game.options.game_mode = 1;
+    engine_state.game_engine_index = 0;
+}
+
+void fire(float amount) {
+    effect.damage.damage_upper_bound = {amount,amount};
+    object_cause_damage(&shot,0,NONE,NONE,0,nullptr);
+}
+
+void basic() {
+    reset();
+    fire(10);
+    assert(near(victim.shield_vitality,0.75f) && victim.body_vitality == 1);
+    assert(seen.shots == 1 && shot.shot_id == NONE && seen.updates[0] == 128);
+    assert(near(seen.aftermath.shield_damage,0.25f));
+    fire(30);
+    assert(seen.shots == 1 && victim.shield_vitality == 0 && victim.body_vitality == 1);
+    assert(victim.m_damage_flags.test(_damage_shield_depleted) && seen.model_changes == 1);
+    fire(10);
+    assert(near(victim.body_vitality,0.9f) && seen.model_changes == 1);
+    reset();
+    fire(50);
+    assert(victim.shield_vitality == 0 && near(victim.body_vitality,0.9f));
+    assert(near(seen.aftermath.shield_damage,1.25f) && near(seen.aftermath.body_damage,0.1f));
+    assert(victim.current_shield_damage == 1 && near(victim.current_body_damage,0.1f));
+    assert(victim.unit.last_damage_time == 300);
+    assert(seen.updates[0] == (64|128));
+}
+
+bool dead() { return victim.m_damage_flags.test(_object_damage_body_depleted_bit); }
+void aim_at_head() {
+    section.flags = FLAG(7);
+    effect.damage.flags |= FLAG(1);
+}
+
+void absorption_matrix() {
+    // Independent expectation in absolute vitality units, over a range of trait pairs.
+    struct choice { int setting; float factor; };
+    const choice outgoing[] = {{_damage_modifier_zero,0}, {_damage_modifier_50_percent,0.5f},
+                               {_e_damage_modifier_percentage_setting_default,1}, {_damage_modifier_200_percent,2}};
+    const choice incoming[] = {{_damage_resistance_50_percent,0.5f},
+                               {_e_damage_resistance_percentage_setting_default,1},
+                               {_damage_resistance_200_percent,2}};
+    int count = 0;
+    for (auto out : outgoing) for (auto in : incoming) {
+        for (float shield : {0.0f,0.25f,0.5f,1.0f}) {
+            for (float amount : {0.0f,1.0f,9.0f,10.0f,20.0f,39.0f,40.0f,41.0f,50.0f,90.0f,140.0f,160.0f}) {
+                reset();
+                offence.m_damage_modifier = out.setting;
+                defence.m_damage_resistance = in.setting;
+                victim.shield_vitality = shield;
+                if (!shield) victim.m_damage_flags.set(_damage_shield_depleted,true);
+                fire(amount);
+                float effective = amount * out.factor / in.factor;
+                float remaining = 40*shield - effective;
+                float body = 100 + std::fmin(0.0f,remaining);
+                assert(near(victim.shield_vitality,std::fmax(0.0f,remaining)/40));
+                assert(near(victim.body_vitality,std::fmax(0.0f,body)/100));
+                assert(seen.stat_requests == int(dead()));
+                assert(dead() == (body <= 0));
+                ++count;
+            }
+        }
+    }
+    assert(count == 576);
+}
+
+void precision() {
+    reset();
+    aim_at_head();
+    fire(40);
+    assert(!dead() && seen.kills == 0 && !(seen.aftermath.flags & FLAG(6)));
+    assert(victim.shield_vitality == 0 && victim.body_vitality == 1);
+    fire(1);
+    assert(dead() && seen.kills == 1 && victim.body_vitality == 0);
+    assert((seen.aftermath.flags & (FLAG(0)|FLAG(6))) == (FLAG(0)|FLAG(6)));
+    assert((shot.reporting_info & 3) == 1 && seen.aftermath.response_metadata == 1);
+    reset();
+    aim_at_head();
+    fire(std::nextafter(40.0f,41.0f));
+    assert(dead() && seen.kills == 1);
+    reset();
+    aim_at_head();
+    defence.m_headshot_immunity.m_value = 1;
+    fire(41);
+    assert(!dead() && near(victim.body_vitality,0.99f));
+    reset();
+    aim_at_head();
+    campaign();
+    fire(41);
+    assert(!dead() && near(victim.body_vitality,0.99f));
+    reset();
+    aim_at_head();
+    campaign();
+    victim.unit.player_index = NONE;
+    fire(41);
+    assert(dead() && seen.shots == 0);
+    reset();
+    section.flags = FLAG(7);
+    fire(41);
+    assert(!dead() && near(victim.body_vitality,0.99f));
+    reset();
+    effect.damage.flags = FLAG(1);
+    fire(41);
+    assert(!dead() && near(victim.body_vitality,0.99f));
+}
+
+void protection() {
+    reset();
+    offence.m_damage_modifier = _damage_modifier_200_percent;
+    defence.m_damage_resistance = _damage_resistance_200_percent;
+    fire(50);
+    assert(near(victim.body_vitality,0.9f) && victim.shield_vitality == 0);
+    reset();
+    defence.m_damage_resistance = _damage_resistance_100000_percent;
+    fire(150);
+    assert(seen.shots == 1 && victim.shield_vitality == 1 && victim.body_vitality == 1);
+    effect.damage.flags = FLAG(20);
+    fire(150);
+    assert(dead());
+    reset();
+    players[1].configuration.host.team = 0;
+    offence.m_damage_modifier = _damage_modifier_200_percent;
+    shot.in_range = 1;
+    fire(10);
+    assert(seen.shots == 1 && !shot.in_range && victim.shield_vitality == 1);
+    game.options.game_variant.social_options_flags = 1;
+    fire(10);
+    assert(seen.shots == 1 && near(victim.shield_vitality,0.5f));
+    reset();
+    shot.owner_data.set(0,0,0);
+    players[0].traits.weapons.m_damage_modifier = _damage_modifier_200_percent;
+    fire(10);
+    assert(near(victim.shield_vitality,0.75f));
+    reset();
+    editing = true;
+    fire(90);
+    assert(seen.shots == 1 && shot.shot_id == NONE && victim.shield_vitality == 1);
+    reset();
+    shot.flags = FLAG(8);
+    players[1].configuration.host.team = 0;
+    offence.m_damage_modifier = _damage_modifier_200_percent;
+    fire(10);
+    assert(near(victim.shield_vitality,0.75f));
+}
+
+void teams_and_roles() {
+    reset();
+    assert(game_engine_has_teams() && game_engine_get_statborg() == &stats);
+    assert(game_team_is_ally(1,1) && game_team_is_enemy(0,1));
+    assert(game_team_is_enemy(NONE,NONE));
+    engine_state.flags = 0;
+    assert(!game_engine_has_teams() && game_engine_team_is_enemy(0,1));
+    for (int invalid : {-1,0,3,11}) { // 3 is deliberately unpopulated in this fixture.
+        engine_state.game_engine_index = invalid;
+        assert(!game_engine_running() && !game_engine_get_statborg());
+        assert(!game_engine_team_is_enemy(0,1));
+    }
+    reset();
+    engine_state.game_engine_index = 10;
+    for (unsigned mask=0; mask<256; ++mask) {
+        infected.zombie_teams = mask;
+        for (int a=0; a<8; ++a) for (int b=0; b<8; ++b) {
+            bool different = ((mask >> a) & 1) != ((mask >> b) & 1);
+            assert(game_team_is_enemy(a,b) == different);
+            assert(game_team_is_friendly(a,b) == !different);
+        }
+    }
+    infected.zombie_teams = 3;
+    fire(10);
+    assert(victim.shield_vitality == 1 && seen.shots == 1 && (seen.aftermath.flags & 16));
+    infected.zombie_teams = 2;
+    fire(10);
+    assert(near(victim.shield_vitality,0.75f) && !(seen.aftermath.flags & 16));
+    reset();
+    engine_state.game_engine_index = 7;
+    engine_state.jug.player_index = 2;
+    juggernaut_update_active_player_index();
+    assert(!game_engine_team_is_enemy(0,1) && game_engine_team_is_enemy(0,2));
+    engine_state.jug.player_index = 1;
+    fire(10);
+    assert(victim.shield_vitality == 1);
+    game.options.determinism_version = 1;
+    assert(game_engine_team_is_enemy(0,1));
+    game.options.determinism_version = 2;
+    juggernaut_update_active_player_index();
+    fire(10);
+    assert(near(victim.shield_vitality,0.75f));
+    engine_state.jug.state_status = 1;
+    juggernaut_update_active_player_index();
+    assert(engine_state.jug.active_player_index == NONE && !game_engine_team_is_enemy(0,1));
+    engine_state.jug.active_player_index = 9; // absent player
+    engine_state.jug.state_status = 0;
+    assert(game_engine_team_is_enemy(0,1));
+    reset();
+    campaign();
+    assert(!game_team_is_enemy(1,1) && game_team_is_enemy(1,2));
+    allegiance.relation_bits[0] = FLAG(18);
+    assert(game_team_is_enemy(1,2) && game_team_is_ally(1,2) && game_team_is_friendly(1,2));
+    allegiance.relation_bits[0] = 0;
+    allegiance.enemy_bits[0] = FLAG(18);
+    assert(!game_team_is_enemy(1,2) && !game_team_is_ally(1,2) && game_team_is_friendly(1,2));
+    assert(game_team_is_enemy(2,1));
+}
+
+void shield_routes() {
+    reset();
+    section.flags = FLAG(8);
+    fire(10);
+    assert(near(victim.body_vitality,0.9f) && victim.shield_vitality == 1);
+    reset();
+    shot.in_range = 1;
+    fire(10);
+    assert(near(victim.body_vitality,0.9f) && near(victim.shield_vitality,0.75f));
+    assert(seen.aftermath.flags & FLAG(10));
+    reset();
+    victim.m_damage_flags.set(_object_shield_over_charging_bit,true);
+    fire(150);
+    assert(!dead() && victim.body_vitality == 1 && victim.shield_vitality == 1);
+    reset();
+    victim.shield_vitality = 0.25f;
+    attacker.shield_vitality = 0.5f;
+    benefit.m_vampirism = 4;
+    fire(20);
+    assert(near(attacker.shield_vitality,0.625f) && seen.updates[1] == 128);
+    assert(near(victim.body_vitality,0.9f));
+    reset();
+    attacker.shield_vitality = 0.95f;
+    benefit.m_vampirism = 5;
+    fire(10);
+    assert(attacker.shield_vitality == 1);
+    reset();
+    attacker.shield_vitality = 0.5f;
+    benefit.m_vampirism = 5;
+    players[1].configuration.host.team = 0;
+    game.options.game_variant.social_options_flags = 1;
+    fire(10);
+    assert(near(victim.shield_vitality,0.75f) && attacker.shield_vitality == 0.5f);
+}
+
+void materials_and_sections() {
+    s_global_material_definition definitions[] = {{10,20},{30,40}};
+    s_damage_armor_modifier armor[] = {{10,2},{20,0.5f},{30,2},{40,1}};
+    s_damage_material_modifiers modifiers[] = {{3,4,armor},{4,1,armor}};
+    reset();
+    materials.materials = {2,definitions};
+    materials.material_count = 2;
+    tables[0] = {2,modifiers};
+    assert(damage_armor_table_lookup(3,4,10,20) == 2);
+    assert(damage_armor_table_lookup(3,4,30,40) == 2);
+    assert(damage_armor_table_lookup(1,9,10,20) == 1);
+    effect.damage.general_damage = 3;
+    effect.damage.specific_damage = 4;
+    fire(30);
+    assert(victim.shield_vitality == 0 && near(victim.body_vitality,0.8f));
+    campaign();
+    game.options.primary_skulls = FLAG(7);
+    assert(damage_armor_table_lookup(3,4,10,20) == 1);
+    reset();
+    section.flags = FLAG(0);
+    section.vitality = 0.5f;
+    fire(50);
+    assert(near(seen.section_damage,0.2f) && victim.body_vitality == 1);
+    assert(near(seen.aftermath.body_damage,0) && near(seen.aftermath.shield_damage,1.25f));
+    fire(10);
+    assert(victim.body_vitality == 1 && near(seen.aftermath.body_damage,0.1f));
+}
+
+void lethal() {
+    reset();
+    fire(140);
+    assert(dead() && seen.kills == 1 && (seen.aftermath.flags & 1));
+    assert(seen.stat_requests == 1 && seen.stat_player == 1 && seen.unit_requests == 1);
+    assert(near(seen.stat_damage,4.5f));
+    assert(victim.shield_vitality == 0 && victim.body_vitality == 0);
+    s_damage_response_data repeat{};
+    object_kill(0,&shot,&shot.owner_data,&repeat,true,0);
+    assert(seen.kills == 1 && repeat.flags == 0);
+    reset();
+    game.options.simulation_type = 4;
+    fire(140);
+    assert(dead() && seen.kills == 1 && !(seen.aftermath.flags & 1));
+    assert(seen.stat_requests == 0 && seen.unit_requests == 1);
+    reset();
+    stats.m_stats_started = false;
+    fire(140);
+    assert(dead() && seen.stat_requests == 0 && seen.unit_requests == 1);
+    reset();
+    shot.flags = FLAG(7);
+    fire(140);
+    assert(dead() && seen.stat_requests == 0 && seen.unit_requests == 1);
+    reset();
+    shot.flags = FLAG(15);
+    fire(140);
+    assert(!dead() && seen.kills == 0 && victim.body_vitality == 0);
+    reset();
+    victim.m_damage_flags.set(_object_damage_vitality_pinned_bit,true);
+    fire(160);
+    assert(!dead() && near(victim.body_vitality,0.0001f));
+    reset();
+    shot.flags = FLAG(2);
+    fire(1);
+    assert(dead() && seen.kills == 1 && victim.shield_vitality == 0);
+    reset();
+    passengers = true;
+    fire(140);
+    assert(!dead() && victim.m_damage_flags.test(_object_hanging_on_to_life_bit));
+}
+
+void advance(int ticks) {
+    for (int i=0; i<ticks; ++i) {
+        ++time_data.time;
+        object_damage_update(0);
+    }
+}
+void recovery(int rate) {
+    reset(rate);
+    fire(90);
+    assert(victim.shield_stun_ticks == 2*rate && victim.body_stun_ticks == rate);
+    assert(near(victim.body_vitality,0.5f));
+    advance(rate);
+    assert(victim.body_stun_ticks == 0 && near(victim.body_vitality,0.5f));
+    advance(rate);
+    assert(victim.shield_vitality == 0 && victim.shield_stun_ticks == 0);
+    assert(near(victim.body_vitality,0.75f));
+    advance(1);
+    assert(near(victim.shield_vitality,0.5f/rate));
+    assert(!victim.m_damage_flags.test(_damage_shield_depleted));
+    advance(2*rate);
+    assert(near(victim.shield_vitality,1) && near(victim.body_vitality,0.75f));
+    reset(rate);
+    defence.m_shield_recharge_rate = _shield_recharge_rate_200_percent;
+    fire(40);
+    assert(victim.shield_stun_ticks == rate);
+    advance(rate + rate/2);
+    assert(near(victim.shield_vitality,0.5f));
+    reset(rate);
+    defence.m_shield_recharge_rate = _shield_recharge_rate_zero;
+    fire(40);
+    advance(3*rate);
+    assert(victim.shield_vitality == 0 && victim.shield_stun_ticks == 0);
+    reset(rate);
+    defence.m_shield_recharge_rate = _shield_recharge_rate_negative_25_percent;
+    advance(rate);
+    assert(near(victim.shield_vitality,0.875f));
+    reset(rate);
+    game.options.simulation_type = 4;
+    fire(90);
+    advance(rate);
+    assert(victim.shield_stun_ticks == 2*rate && victim.body_stun_ticks == rate);
+    reset(rate);
+    victim.shield_stun_ticks = 0x7fff;
+    fire(10);
+    advance(rate);
+    assert(victim.shield_stun_ticks == 0x7fff && near(victim.shield_vitality,0.75f));
+    reset(rate);
+    fire(20);
+    advance(rate);
+    assert(near(victim.current_shield_damage,0) && near(victim.shield_damage,0.5f));
+    assert(near(victim.shield_vitality,0.5f));
+    advance(rate);
+    assert(near(victim.shield_damage,0.5f-1.0f/(2*rate)));
+    assert(near(victim.shield_vitality,0.5f));
+    advance(rate);
+    assert(near(victim.shield_damage,0) && near(victim.shield_vitality,1));
+}
+
+int main() {
+    basic();
+    absorption_matrix();
+    precision();
+    protection();
+    teams_and_roles();
+    shield_routes();
+    materials_and_sections();
+    lethal();
+    for (int rate : {30,60}) recovery(rate);
+    std::puts("Team rules, damage routing, precision, resistance, material, death and recovery checks passed");
+}
