@@ -1292,7 +1292,11 @@ struct s_bot_brain {
     long hurt_react_tick;             // reaction delay before turning toward incoming damage direction
     long hurt_turn_until_tick;
     real_point3d hurt_pos;            // about where the last hit came from (the same guess the cover search uses)
+    long hurt_by;                     // who that was, when it was nobody the bot could see (NONE: nobody to mind)
+    long hurt_by_tick;                // when he last hit it
+    bool hurt_untold;                 // not yet in its picture of the match
     bool retreat_early;               // broke off with shield to spare (mp_bots_cover.inl)
+    bool retreat_load;                // stepped out of sight to load an empty gun (mp_bots_stand.inl)
     bool settle_recharge;             // stopped somewhere out of sight after a fight until its shield is back
     float retreat_exit_shield;        // shield at which this retreat is over
     float hurt_yaw;
@@ -6921,6 +6925,8 @@ enum {
     _bot_ab_places = 2097152, // the map as places and a picture of where the enemy is (mp_bots_places.inl, mp_bots_picture.inl; off: as before)
     _bot_ab_patterns = 8388608, // match history, tactical openings and concealed approaches
     _bot_ab_team = 16777216,  // full simulation control match, since teammates share one set of jobs
+    _bot_ab_stand = 33554432, // a spot with cover a step away to fight from, chosen as the fight starts (mp_bots_stand.inl)
+    _bot_ab_hurt = 67108864,  // remembering where a hit from nobody in view came from (mp_bots_hurt.inl; off: as before)
 };
 
 static int bot_sim_ab_mask(void)
@@ -7991,6 +7997,8 @@ static void director_observe(int self, int other, const real_point3d &pos, long 
 #include "mp_bots_lifts.inl"
 #include "mp_bots_gaze.inl"
 #include "mp_bots_cover.inl"
+#include "mp_bots_hurt.inl"
+#include "mp_bots_stand.inl"
 #include "mp_bots_intent.inl"
 
 // A team's score in the game being played (flags taken, bombs set off, seconds in the hill).
@@ -8978,6 +8986,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
         brain.target_player_index = NONE;
         brain.recent_target_player_index = NONE;
         brain.last_attacker_abs = NONE;
+        brain.hurt_by = NONE;
         brain.hazard_object = NONE;
         brain.radar_player = NONE;
         brain.radar_ignore_player = NONE;
@@ -9195,6 +9204,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
         vitality->get_shield_recharge_rate_percentage() > 0.0f;
     float cur_body = my_unit->object.body_vitality;
     bool took_damage = (cur_shield < brain.last_shield - 0.02f || cur_body < brain.last_body - 0.02f);
+    const bool hurt_sense = !bot_ab_off(player_absolute_index, _bot_ab_hurt);
     if (cur_shield > 1.05f && brain.last_shield <= 1.05f)
         bot_control_note_pickup(g_obj_players[player_absolute_index & 15].side, my_pos, NONE, now_tick);
     float hurt_amount = (cur_shield < brain.last_shield ? brain.last_shield - cur_shield : 0.0f) +
@@ -9223,11 +9233,26 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
                     // walls or across the map into last_known_enemy_pos / chase_pos!
                     float raw_yaw = atan2f(au->position.y - my_pos.y, au->position.x - my_pos.x);
                     float jitter = bot_rand_signed() * (0.26f + 0.12f * (float)(3 - brain.skill_tier));
-                    brain.hurt_yaw = wrap_yaw(raw_yaw + jitter);
-                    long react = bot_react_ticks(player_absolute_index, brain.skill_tier, _bot_react_hurt,
-                        2 + skill.reaction_ticks / 2, now_tick);
-                    brain.hurt_react_tick = now_tick + react;
-                    brain.hurt_turn_until_tick = now_tick + react + 28;
+                    const float wedge = wrap_yaw(raw_yaw + jitter);
+                    if (hurt_sense && hurt_same_way(brain.hurt_yaw, wedge, brain.hurt_turn_until_tick, now_tick)) {
+                        // More of the same: already turning, or about to. Each one makes the direction a little surer.
+                        brain.hurt_yaw = wrap_yaw(brain.hurt_yaw + 0.35f * angle_diff(brain.hurt_yaw, wedge));
+                        if (brain.hurt_turn_until_tick < now_tick + 28)
+                            brain.hurt_turn_until_tick = now_tick + 28;
+                    } else {
+                        brain.hurt_yaw = wedge;
+                        long react = bot_react_ticks(player_absolute_index, brain.skill_tier, _bot_react_hurt,
+                            2 + skill.reaction_ticks / 2, now_tick);
+                        brain.hurt_react_tick = now_tick + react;
+                        brain.hurt_turn_until_tick = now_tick + react + 28;
+                    }
+                    if (hurt_sense) {
+                        // About where from: along the open line in the wedge, or the gunfire itself if that is near.
+                        real_point3d heard_at;
+                        const bool heard_him = hurt_heard(owner_abs, my_pos, now_tick, &heard_at);
+                        hurt_locate(my_eye, &brain.hurt_yaw, heard_him ? &heard_at : 0, &brain.hurt_pos);
+                        brain.threat_pos = brain.hurt_pos;
+                    } else {
                     // Synthetic directional threat probe clamped at nearest wall along hurt_yaw (8..12 wu) for cover geometry.
                     real_vector3d dir_ray = { cosf(brain.hurt_yaw) * 11.0f, sinf(brain.hurt_yaw) * 11.0f, 0.0f };
                     float wt = 1.0f;
@@ -9236,6 +9261,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
                     brain.threat_pos.y = my_pos.y + sinf(brain.hurt_yaw) * probe_d;
                     brain.threat_pos.z = my_pos.z;
                     brain.hurt_pos = brain.threat_pos;
+                    }
                 }
             }
         }
@@ -9394,6 +9420,8 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
         // to each one who shows.
         if (hitter_abs != NONE && (other_handle & 0xFFFF) == hitter_abs)
             hitter_in_view = true;
+        if ((other_handle & 0xFFFF) == brain.hurt_by)
+            brain.hurt_by = NONE; // (there he is)
         float score = dist;
         bool is_current = (other_handle == brain.target_player_index);
         bool weak = (eu->object.shield_vitality <= 0.30f);
@@ -9474,6 +9502,28 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
             best_threat = th;
         }
     }
+    // Hit by somebody it cannot see: kept in mind, and once the bot has taken it in, part of its picture of the match
+    // like anything else it has heard or been told (mp_bots_hurt.inl).
+    if (took_damage && hurt_sense && brain.last_attacker_abs != NONE && !hitter_in_view) {
+        if (brain.hurt_by != brain.last_attacker_abs || now_tick - brain.hurt_by_tick > 20)
+            brain.hurt_untold = true;
+        brain.hurt_by = brain.last_attacker_abs;
+        brain.hurt_by_tick = now_tick;
+    }
+    if (brain.hurt_by != NONE && (now_tick - brain.hurt_by_tick > k_hurt_memory || !plan_player_alive((int)brain.hurt_by)))
+        brain.hurt_by = NONE;
+    if (brain.hurt_by == NONE) {
+        brain.hurt_untold = false;
+    } else if (brain.hurt_untold && now_tick >= brain.hurt_react_tick) {
+        brain.hurt_untold = false;
+        const s_pic_know &known = g_pic_know[player_absolute_index & 15][brain.hurt_by & 15];
+        const bool knows_better = (known.tick > 0 && now_tick - known.tick <= (known.how <= _pic_told ? 60 : 20));
+        if (!knows_better && !bot_ab_off(player_absolute_index, _bot_ab_places))
+            picture_note((int)(player_absolute_index & 15), (int)(brain.hurt_by & 15), brain.hurt_pos, now_tick, _pic_heard);
+        tele_event(now_tick, player_absolute_index, "hurtfrom", (long)(vec_dist_2d(my_pos, brain.hurt_pos) * 100.0f),
+            knows_better ? 1 : 0);
+    }
+    const bool hurt_watch = (brain.hurt_by != NONE && now_tick >= brain.hurt_react_tick);
     // An enemy vehicle in view that the bot can do little to: kept in mind for a second after it was last seen.
     if (big.vehicle != NONE) {
         brain.big_tick = now_tick;
@@ -9589,6 +9639,10 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
         } else if (brain.has_last_known_enemy && now_tick - brain.target_lost_tick <= 300) {
             has_enemy_area = true;
             enemy_area_pos = brain.last_known_enemy_pos;
+            enemy_area_dist = vec_dist(my_pos, enemy_area_pos);
+        } else if (hurt_watch) {
+            has_enemy_area = true;
+            enemy_area_pos = brain.hurt_pos;
             enemy_area_dist = vec_dist(my_pos, enemy_area_pos);
         } else if (brain.radar_player != NONE && now_tick - brain.radar_seen_tick <= 90) {
             has_enemy_area = true;
@@ -10089,6 +10143,63 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
         brain.fight_spot_node = -1;
     }
 
+    // ---- 1c. Somewhere to fight from: a shot at him, and cover a step away (mp_bots_stand.inl) ----
+    s_bot_stand &stand = g_bot_stand[player_absolute_index & 15];
+    s_stand_view stand_view;
+    memset(&stand_view, 0, sizeof(stand_view));
+    real_point3d stand_others[4], stand_taken[16];
+    {
+        s_stand_view &v = stand_view;
+        const int self = (int)(player_absolute_index & 15);
+        const bool in_view = (best_enemy_unit != 0);
+        v.self = (int)player_absolute_index;
+        v.unit = me->unit_index;
+        v.enemy_unit = in_view ? best_enemy_unit_index : NONE;
+        v.now = now_tick;
+        v.pos = my_pos;
+        v.enemy = in_view ? enemy_pos : stand.enemy_at;
+        v.ideal = wep_ideal;
+        v.reach = wep_reach;
+        v.bold = temper.bold;
+        v.patient = temper.patient > 0.0f ? temper.patient : 0.0f;
+        v.others = stand_others;
+        v.taken = stand_taken;
+        const bool wanted = in_view && !movement_only && !bot_ab_off(player_absolute_index, _bot_ab_stand) &&
+            now_tick >= brain.retreat_until_tick && !in_vehicle && !carried && !objective_focus && !holding_melee_only &&
+            !primary_empty && !wep_use.support && best_threat.vehicle == NONE && !enemy_weak && brain.fight_spot_node < 0 &&
+            !task_inside && !(task_goto && task.weight >= 2) && best_enemy_dist > 4.0f &&
+            best_enemy_dist < stand_far(wep_ideal, wep_reach) + 4.0f &&
+            now_tick - brain.target_spotted_tick >= (brain.react_ticks > 0 ? brain.react_ticks : skill.reaction_ticks);
+        if (wanted && !stand.set && now_tick >= stand.think_tick) {
+            // The others it knows of from the last few seconds, and where its own side is standing.
+            for (int e = 0; e < 16 && v.other_count < 4; e++) {
+                const s_pic_know &k = g_pic_know[self][e];
+                if (e != self && e != (int)(best_enemy_handle & 0xFFFF) && k.tick > 0 && now_tick >= k.tick &&
+                    now_tick - k.tick <= 90 && g_obj_players[e].side != g_obj_players[self].side && plan_player_alive(e))
+                    stand_others[v.other_count++] = k.pos;
+            }
+            for (int m = 0; m < 16 && team_game; m++) {
+                const s_obj_player &mate = g_obj_players[m];
+                if (m == self || !mate.present || !mate.alive || mate.side != g_obj_players[self].side ||
+                    vec_dist_sq(mate.pos, my_pos) > 64.0f)
+                    continue;
+                stand_taken[v.taken_count++] = (g_bot_stand[m].set && g_bot_stand[m].unit == mate.unit)
+                    ? g_bot_stand[m].fire : mate.pos;
+            }
+            v.place_threat = places_sense ? g_pic_threat[self] : 0;
+            if (task.kind == _bot_task_guard) {
+                v.leash = &task.pos;
+                v.leash_radius = task.radius + 2.0f;
+            } else if (now_tick < brain.hold_until_tick && brain.hold_node >= 0 && brain.hold_node < g_nav.count) {
+                v.leash = &g_nav.nodes[brain.hold_node].pos;
+                v.leash_radius = 4.0f;
+            }
+        }
+        if (in_vehicle || carried || objective_focus)
+            stand_drop(stand, v.self, now_tick, _stand_left, 0);
+        stand_update(stand, v, in_view ? (best_enemy_handle & 0xFFFF) : NONE, wanted, in_view);
+    }
+
     // ---- 2. Staying alive: break off a losing fight and get behind cover ----
     bool retreating = (now_tick < brain.retreat_until_tick);
     bool know_threat = (brain.threat_pos.x != 0.0f || brain.threat_pos.y != 0.0f);
@@ -10096,7 +10207,8 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
     // breaks off from anyone who is not right on top of it, whatever state it is in.)
     if (!retreating && (!holding_melee_only || task.shy) && !(carried && !task.shy) && !in_vehicle && know_threat &&
         now_tick >= brain.cover_check_tick &&
-        now_tick - brain.retreat_started_tick > (task.shy ? 90 : 240) && !bot_ab_off(player_absolute_index, _bot_ab_retreat) &&
+        now_tick - brain.retreat_started_tick > (task.shy ? 90 : stand.set ? 120 : 240) &&
+        !bot_ab_off(player_absolute_index, _bot_ab_retreat) &&
         bot_intent_allow_cover_enter((int)player_absolute_index, me->unit_index, now_tick, can_recharge ? cur_shield : cur_body, task.shy))
     {
         bool threatened = (best_enemy_unit != 0 || recently_hit);
@@ -10143,6 +10255,9 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
         }
         if (team_sense && answer_sense && !objective_push)
             trade_bias += clampf((fight_odds - 0.5f)*2.0f, -0.5f, 0.4f);
+        // (Cover a step away costs next to nothing to use, so it is used sooner.)
+        if (stand.set && vec_dist_2d(my_pos, stand.hide) < 2.6f)
+            trade_bias -= 0.6f;
         bool wants_cover = keep_away || break_contact || (can_recharge && threatened && !finish_it && !winning &&
             bot_should_disengage_for_cover(cur_shield, best_enemy_unit != 0, enemy_shield,
                 best_enemy_dist, holding_melee_only, holding_objective, objective_push, recently_hit,
@@ -10151,6 +10266,9 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
                 // (Less bold against someone who has had the better of it all match.)
                 temper.bold + trade_bias - 0.6f * bot_char_wary_of((int)player_absolute_index,
                     best_enemy_unit ? (int)(best_enemy_handle & 0xFFFF) : (hitter_abs != NONE ? (int)hitter_abs : -1))));
+        // An empty gun and a corner beside it: loaded round the corner, not in front of him.
+        const bool load_only = (!wants_cover && stand.set && needs_reload && best_enemy_unit && !enemy_weak &&
+            !holding_objective && best_enemy_dist > 4.5f);
         // (With shield to spare it is only worth it for cover close by: a long run across the open with its back
         // turned is worse than fighting on.)
         const bool early_break = (wants_cover && !keep_away && cur_shield > 0.38f);
@@ -10166,7 +10284,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
             tele_event(now_tick, player_absolute_index, "wouldbreak", (long)(cur_shield * 100.0f),
                 best_enemy_unit ? (long)(best_enemy_unit->object.shield_vitality * 100.0f) : -1);
         }
-        if (wants_cover) {
+        if (wants_cover || load_only) {
             // Try immediate nearby geometry first (1.2..4.2 wu behind the closest wall, pillar, or crate) so bots
             // duck cleanly behind local cover instead of sprinting across open rooms to distant waypoints.
             const real_point3d *keep_near = (objective_focus && (task_goto || task_inside)) ? &task.pos : 0;
@@ -10181,9 +10299,11 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
                 if (vec_dist_sq(vis_enemy_pos[vi], brain.threat_pos) > 2.25f)
                     extra_t[extra_n++] = vis_enemy_pos[vi];
             }
-            bool got_cover = bot_find_local_cover(my_pos, brain.threat_pos, me->unit_index, keep_near, &cover_pos,
-                extra_t, extra_n, &need_crouch);
-            if (!got_cover) {
+            // (The spot it already has beside where it is fighting, if that is still out of his sight.)
+            const bool stepped_in = stand_way_out(stand, stand_view, brain.threat_pos, &cover_pos, &need_crouch);
+            bool got_cover = stepped_in || (!load_only && bot_find_local_cover(my_pos, brain.threat_pos, me->unit_index,
+                keep_near, &cover_pos, extra_t, extra_n, &need_crouch));
+            if (!got_cover && !load_only) {
                 need_crouch = false;
                 int from_node = nav_find_nearest_reachable(my_pos, me->unit_index, &brain, now_tick);
                 got_cover = find_cover_position(my_pos, brain.threat_pos, from_node, -1, &cover_pos, &cover_node, 0,
@@ -10196,9 +10316,12 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
                 if (early_break)
                     tele_event(now_tick, player_absolute_index, "break", (long)(cur_shield * 100.0f),
                         best_enemy_unit ? (long)(best_enemy_unit->object.shield_vitality * 100.0f) : -1);
-                brain.retreat_until_tick = now_tick + ((can_recharge || keep_away) ? 300 : 75);
+                if (stepped_in)
+                    tele_event(now_tick, player_absolute_index, "stepin", load_only ? 1 : 0, (long)(cur_shield * 100.0f));
+                brain.retreat_until_tick = now_tick + (load_only ? 110 : (can_recharge || keep_away) ? 300 : 75);
                 brain.retreat_started_tick = now_tick;
                 brain.retreat_early = early_break;
+                brain.retreat_load = load_only;
                 // (One burst down and out of sight is not a reason to wait for a full shield: see below.)
                 brain.retreat_exit_shield = (early_break && cur_shield > 0.62f) ? 2.0f : 0.75f;
                 brain.cover_repicks = 0;
@@ -10211,7 +10334,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
                 brain.route_tick = 0;
                 brain.hold_until_tick = 0;
                 brain.hold_on_arrival = false;
-                brain.cover_nade_pending = true;
+                brain.cover_nade_pending = !load_only;
                 retreating = true;
                 bot_intent_on_cover_enter((int)player_absolute_index, me->unit_index, now_tick);
                 tele_event(now_tick, player_absolute_index, "retreat", (long)(cur_shield * 100.0f),
@@ -10260,6 +10383,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
                 brain.hide_until_tick = now_tick + 300;
                 brain.retreat_started_tick = now_tick;
                 brain.retreat_early = false;
+                brain.retreat_load = false;
                 brain.retreat_exit_shield = 0.75f;
                 brain.cover_repicks = 0;
                 brain.cover_tried[0] = brain.cover_tried[1] = brain.cover_tried[2] = brain.cover_tried[3] = 0;
@@ -10305,7 +10429,15 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
         bool clear_of_pressure = !can_recharge && !task.shy &&
             ((!best_enemy_unit && now_tick - brain.last_damage_tick > 15) ||
                 now_tick - brain.retreat_started_tick >= 75);
-        if ((clear_of_pressure || cur_shield >= exit_shield || stepped_out) && now_tick >= brain.hide_until_tick &&
+        // In there to load: out again when the gun is, unless the shield has gone meanwhile.
+        const bool loading = (brain.retreat_load && needs_reload);
+        const bool loaded = (brain.retreat_load && !needs_reload && (!can_recharge || cur_shield > 0.45f));
+        if (brain.retreat_load && !needs_reload && !loaded) {
+            brain.retreat_load = false;
+            brain.retreat_until_tick = now_tick + 240;
+        }
+        if (!loading && (loaded || clear_of_pressure || cur_shield >= exit_shield || stepped_out) &&
+            now_tick >= brain.hide_until_tick &&
             !(task.shy && now_tick - brain.target_lost_tick < 60))
         {
             brain.retreat_until_tick = now_tick;
@@ -10750,7 +10882,16 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
     bool engage_to_fight_spot = false;
     bool engage_approach_route = false;
     if (best_enemy_unit && !running_to_cover && !rush_big) {
-        bool want_spot = (!retreating && !objective_focus && !holding_melee_only && !in_vehicle && g_nav.vantage_ready &&
+        if (stand.set && !retreating && !enemy_weak) {
+            brain.fight_spot_node = -1;
+            if (!stand.reached || vec_dist_2d(my_pos, stand.fire) > 1.8f) {
+                engage_target = stand.fire;
+                engage_to_fight_spot = true;
+            } else {
+                stand_ideal = best_enemy_dist; // (from here, whatever the distance)
+            }
+        }
+        bool want_spot = (!stand.set && !retreating && !objective_focus && !holding_melee_only && !in_vehicle && g_nav.vantage_ready &&
             likes_high_ground && best_enemy_dist > 4.5f && !enemy_weak && now_tick >= brain.hold_until_tick &&
             !(task_inside && task.kind == _bot_task_stand));
         if (!want_spot) {
@@ -10796,7 +10937,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
                 engage_to_fight_spot = true;
             }
         }
-        if (!engage_to_fight_spot && !retreating && !in_vehicle && g_nav.count > 0 &&
+        if (!engage_to_fight_spot && !stand.set && !retreating && !in_vehicle && g_nav.count > 0 &&
             !(task_inside && task.kind == _bot_task_stand) && now_tick >= brain.approach_blocked_until_tick)
         {
             float reach = wep_reach;
@@ -11299,6 +11440,23 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
             ct = g_nav.nodes[brain.fight_spot_node].pos;
         push_cand(_intent_chase, 3.5f + (brain.last_known_enemy_weak ? 0.9f : 0.0f), ct, _bot_mode_chase,
             false, false, false, false, false, 2);
+    }
+    // Out of sight beside its spot, or he has just ducked out of his: back to it, and watch where he was for a
+    // couple of seconds before going after him. (A bold one goes sooner; a man nearly down is gone after at once.)
+    if (stand.set && !best_enemy_unit && !retreating && !in_vehicle && !brain.last_known_enemy_weak &&
+        plan_player_alive((int)(stand.enemy & 15)))
+    {
+        if (stand.watch_tick == 0)
+            stand.watch_tick = now_tick;
+        if (now_tick - stand.watch_tick > 60 + (long)(45.0f * stand_view.patient)) {
+            stand_drop(stand, (int)player_absolute_index, now_tick, _stand_gone, 0);
+        } else {
+            const bool there = (vec_dist_2d(my_pos, stand.fire) < 0.7f);
+            push_cand(_intent_hold, 4.9f - 0.9f * temper.bold, stand.fire, _bot_mode_hold, there, false, false, false,
+                false, -2);
+        }
+    } else {
+        stand.watch_tick = 0;
     }
     if (has_action_spot) {
         real_point3d act_t = action_pos;
@@ -11999,6 +12157,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
                         brain.approach_blocked_until_tick = now_tick + 90;
                     } else if (to_fight_spot) {
                         brain.fight_spot_node = -1;
+                        stand_drop(stand, (int)player_absolute_index, now_tick, _stand_late, 90);
                     }
                     // Drawn there by the sound of a fight: leave it be for a few seconds.
                     if (exit_node < 0 && !best_enemy_unit && has_action_spot)
@@ -12827,9 +12986,16 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
         } else if (brain.guard_alert) {
             gc.has_threat = true;
             gc.threat_pos = brain.guard_alert_pos;
+        } else if (hurt_watch && brain.hurt_by_tick > brain.target_lost_tick) {
+            // Somebody over there shot at it a few seconds ago, and it has not found out who.
+            gc.has_threat = true;
+            gc.threat_pos = brain.hurt_pos;
         } else if (brain.has_last_known_enemy && now_tick - brain.target_lost_tick <= (pic_watch_count > 0 ? 120 : 240)) {
             gc.has_threat = true;
             gc.threat_pos = brain.last_known_enemy_pos;
+        } else if (stand.set) {
+            gc.has_threat = true;
+            gc.threat_pos = stand.enemy_at;
         }
         gc.has_enemy_area = has_enemy_area;
         gc.enemy_area_pos = enemy_area_pos;
@@ -13253,6 +13419,11 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
         } else if (press) {
             move_fwd = 1.0f;
             move_left = (float)brain.strafe_dir * 0.50f * strafe_scale;
+        } else if (i_am_weak && stand.set && vec_dist_2d(my_pos, stand.hide) < 3.2f && vec_dist_2d(my_pos, stand.hide) > 0.3f) {
+            // Shields popped with its corner beside it: round that.
+            const float rel = angle_diff(brain.yaw, atan2f(stand.hide.y - my_pos.y, stand.hide.x - my_pos.x));
+            move_fwd = cosf(rel);
+            move_left = sinf(rel);
         } else if (i_am_weak) {
             // Shields popped and no cover to run to -> angle diagonally backward/sideways!
             move_fwd = -0.80f;
@@ -13272,7 +13443,8 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
 
         // Corner peek-shooting: with a precision/explosive weapon at mid-long range next to a solid corner
         // (wall on one side, open on the other), rhythmically peek out to shoot and dip back behind the corner!
-        if (!holding_melee_only && !in_vehicle && !press && !back_smack_chance &&
+        const bool at_stand = (stand.set && stand.reached && vec_dist_2d(my_pos, stand.fire) <= 1.8f);
+        if (!holding_melee_only && !in_vehicle && !press && !back_smack_chance && !at_stand &&
             best_enemy_dist > 5.0f && (!wep_use.automatic || wep_use.explosive))
         {
             float cy_p = cosf(brain.yaw), sy_p = sinf(brain.yaw);
@@ -13304,7 +13476,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
             bool above = (my_pos.z > enemy_pos.z + 0.7f && best_enemy_dist < reach);
             bool holding_here = (now_tick < brain.hold_until_tick && brain.hold_node >= 0 &&
                 brain.hold_node < g_nav.count && best_enemy_dist < reach);
-            if ((above || holding_here) && move_fwd > 0.0f)
+            if ((above || holding_here || at_stand) && move_fwd > 0.0f)
                 move_fwd = 0.0f;
             if (task_inside && (task.area || duty == _dir_return)) {
                 // In the hill (the territory, the goal): the fight stays in it. A step that would take the bot out
@@ -13319,11 +13491,13 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
                     move_left = clampf(sinf(rel) * speed + (duty == _dir_return ? 0.0f : (float)brain.strafe_dir*0.3f), -1.0f, 1.0f);
                 }
             }
-            if (holding_here) {
+            if (holding_here || at_stand) {
                 // Drifted off the held spot while strafing: work back toward it.
-                const real_point3d &hp = g_nav.nodes[brain.hold_node].pos;
+                // (Closer in at a corner, or the strafing takes it out into the open.)
+                const real_point3d &hp = at_stand ? stand.fire : g_nav.nodes[brain.hold_node].pos;
+                const float drift = at_stand ? 0.8f : 1.6f;
                 float hx = hp.x - my_pos.x, hy = hp.y - my_pos.y;
-                if (hx * hx + hy * hy > 1.6f * 1.6f) {
+                if (hx * hx + hy * hy > drift * drift) {
                     float rel = angle_diff(brain.yaw, atan2f(hy, hx));
                     move_fwd = cosf(rel) * 0.8f;
                     move_left = clampf(sinf(rel) * 0.8f + (float)brain.strafe_dir * 0.3f, -1.0f, 1.0f);
