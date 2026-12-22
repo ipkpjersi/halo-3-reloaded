@@ -189,6 +189,7 @@ struct c_multi_unit_passenger_iterator {
 constexpr int _unit_seat_boarding_seat_bit = 1;
 constexpr int _achievement_we_re_in_for_some_chop = 1, _achievement_used_car_salesman = 2;
 struct observations {
+    long shot_owner, shot_victim, shot_identifier;
     int shots, kills, section_depletions, model_changes, updates[2], wakes;
     int stat_requests, unit_requests, stat_player;
     float stat_damage;
@@ -197,7 +198,12 @@ struct observations {
     long response_owner;
     s_damage_aftermath_result_data aftermath;
 } seen;
-void port_bot_shot_landed(long,long,long) { ++seen.shots; }
+void port_bot_shot_landed(long owner,long victim,long identifier) {
+    ++seen.shots;
+    seen.shot_owner=owner;
+    seen.shot_victim=victim;
+    seen.shot_identifier=identifier;
+}
 void simulation_action_object_update(long i,int mask) {
     assert(i >= 0 && i < 2);
     seen.updates[i] |= mask;

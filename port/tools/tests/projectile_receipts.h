@@ -71,7 +71,8 @@ void replay_contacts() {
             shot.reporting_info=static_cast<unsigned char>(reporting);
             real_vector3d plane{{normal,0,0}};
             object_cause_damage(&shot,0,NONE,NONE,area ? NONE : 0,area ? nullptr : &plane);
-            assert(shot.shot_id==NONE);
+            assert(shot.shot_id==NONE && seen.shots==i+1);
+            assert(seen.shot_owner==1 && seen.shot_victim==0 && seen.shot_identifier==shot_id);
         }
         float shield=40*victim.shield_vitality,body=100*victim.body_vitality;
         assert(near(shield,c.shield_left) && near(body,c.body_left));

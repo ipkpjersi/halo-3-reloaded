@@ -165,13 +165,16 @@ int main(int argc,char **) {
 #endif
     while (scan("%d %d %d",&id,&calls,&friendly)==3) {
         reset();
-        short fired=fire();
+        // These player slots and the ID are asserted at every damage callback
+        // in projectile_receipts.h. Keep the target present during the callback.
+        if (friendly) roster[1].configuration.host.team_index=0;
+        short fired=fire(1);
         assert(id==(calls ? fired : -1));
-        for (int i=0;i<calls;++i) land(fired,friendly ? 2 : 1);
+        for (int i=0;i<calls;++i) land(short(id),0,1);
         observe();
         tick+=60; observe();
         assert(records==1 && PM_SHOTS==1 && PM_HITS==(calls>0));
-        assert(g_shots.landed_all[0]==(calls>0 && !friendly));
-        std::printf("%d\t%lu\n",PM_HITS,g_shots.landed_all[0]);
+        assert(g_shots.landed_all[1]==(calls>0 && !friendly));
+        std::printf("%d\t%lu\n",PM_HITS,g_shots.landed_all[1]);
     }
 }
