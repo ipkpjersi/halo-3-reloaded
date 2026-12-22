@@ -29,7 +29,7 @@ def profile(c, d, indices):
     yield from c.unpack(d+0x406, "h")
     yield len(triggers)
     for t in triggers:
-        yield from c.unpack(t, "I4h4x2f2h2f2h4xf")
+        yield from c.unpack(t, "I5h2x2f2h2f2h4xf")
         yield from c.unpack(t+132, "3f")
     yield len(barrels)
     for b in barrels:
@@ -164,15 +164,7 @@ def contacts(stages, rows, timers, effects):
         print("contact", row)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("maps", type=Path)
-    args = parser.parse_args()
-    timers = set()
-    effects = set()
-    inputs = "".join(controls(args.maps, timers, effects)).encode("ascii")
-    stages = trigger_score.stages()
-    _, bodies, _ = next(stages)
+def compile_weapon(tmp, bodies, name="weapon_replay.cpp"):
     weapons = (ROOT / "tu/objectslibxbox/weapons.cpp").read_text(encoding="utf-8")
     macros = weapons[weapons.index("#define WEAPONS_UPDATE_TRIGGER_SET_STATE("):
                      weapons.index("static __forceinline void weapons_update_trigger_overcharged(")]
@@ -188,12 +180,23 @@ def main():
         "objectslibxbox/actions.cpp": ("actions_unit_interrupt_reload",),
         "objectslibxbox/weapon_actions.cpp": ("weapon_actions_inventory_get_weapon",
                                             "weapon_actions_weapon_unready", "unit_action_weapon_put_away_end")}
+    (tmp / "events.inc").write_text(shot_events.records() + "\n".join(source(shot_events.FUNCTIONS)),
+                                    encoding="utf-8")
+    (tmp / "recovery.inc").write_text("\n".join(source(helpers)), encoding="utf-8")
+    return compile_fixture(name, tmp, bodies, ("-I", str(HERE)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("maps", type=Path)
+    args = parser.parse_args()
+    timers = set()
+    effects = set()
+    inputs = "".join(controls(args.maps, timers, effects)).encode("ascii")
+    stages = trigger_score.stages()
+    _, bodies, _ = next(stages)
     with tempfile.TemporaryDirectory() as folder:
-        tmp = Path(folder)
-        (tmp / "events.inc").write_text(shot_events.records() + "\n".join(source(shot_events.FUNCTIONS)),
-                                        encoding="utf-8")
-        (tmp / "recovery.inc").write_text("\n".join(source(helpers)), encoding="utf-8")
-        exe = compile_fixture("weapon_replay.cpp", tmp, bodies, ("-I", str(HERE)))
+        exe = compile_weapon(Path(folder), bodies)
         rows = subprocess.run([exe], input=inputs, stdout=subprocess.PIPE, check=True).stdout
     print(rows.decode("ascii").replace("\r\n", "\n"), end="")
     contacts(stages, rows.decode("ascii"), timers, effects)

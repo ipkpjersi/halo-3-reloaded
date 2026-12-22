@@ -183,8 +183,13 @@ void point_from_line3d(const real_vector3d *a,const real_vector3d *b,float s,rea
     *r={a->i+s*b->i,a->j+s*b->j,a->k+s*b->k};
 }
 real_vector3d *perpendicular3d(const real_vector3d *v,real_vector3d *up) {
+#ifdef BR_TRACE
+    assert(v->i>.9f);
+    *up={-v->k,0,v->i};
+#else
     assert(v->k==0);
     *up={0,0,1};
+#endif
     return up;
 }
 void rotate_vector_about_axis(real_vector3d *v,const real_vector3d *axis,float s,float c) {
@@ -211,12 +216,17 @@ float projectile_definition_get_velocity_multiplier(...) { return 1; }
 float _real_random_range(unsigned long *,float low,float) { return low; }
 #ifdef WEAPON_REPLAY
 unsigned draw;
-void _random_vector_in_cone3d(unsigned long *,const char *,const char *,int,real_vector3d *,float lower,float upper,real_vector3d *out) {
+void _random_vector_in_cone3d(unsigned long *state,const char *,const char *,int,real_vector3d *,float lower,float upper,real_vector3d *out) {
+#ifdef BR_TRACE
+    cone::sample(state,lower,upper,out->i,out->j,out->k);
+#else
+    (void)state;
     // Fixed planar sample to compare cone bounds and carry a non-axial
     // placement into the scene. This is not the game's cone distribution.
     draw=1664525u*draw+1013904223u;
     float angle=lower+(upper-lower)*float(draw>>8)/16777216.f;
     *out={std::cos(angle),std::sin(angle),0};
+#endif
 #else
 void _random_vector_in_cone3d(unsigned long *,const char *,const char *,int,real_vector3d *,float lower,float upper,real_vector3d *) {
 #endif

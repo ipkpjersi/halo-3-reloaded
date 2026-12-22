@@ -53,7 +53,7 @@ struct Profile {
           >>def.misfire_start>>def.misfire_chance>>def.reload_interrupt_mode>>def.trigger_count;
         for (int i=0;i<def.trigger_count;++i) {
             auto &t=def.triggers[i];
-            in>>t.flags>>t.input>>t.behavior>>t.primary_barrel>>t.barrel_index
+            in>>t.flags>>t.input>>t.behavior>>t.primary_barrel>>t.barrel_index>>t.prediction_type
               >>t.autofire_time>>t.autofire_threshold>>t.secondary_action>>t.primary_action
               >>t.charging_time>>t.charged_time>>t.overcharged_action>>t.cancelled_trigger_throw
               >>t.release_time>>t.lock_time>>t.locked_time>>t.tracking_time;
@@ -150,13 +150,15 @@ struct Request {
             results[j]={x.projectile_id,false,-1,-1,{},x.conical_valid,x.conical_random_seed};
         }
     }
-    void deliver(bool swap=false,bool deny=false) const {
+    void enqueue(bool deny=false,bool missing=false,bool lost_target=false) const {
         events::reset(local ? 5 : 4);
         auto &x=events::definition.barrels[0];
         x.prediction_type=fire::bd.prediction_type;
         x.damage_reporting_type=fire::bd.damage_reporting_type;
         x.flags=fire::bd.flags;
         events::input.allocation_failure=deny;
+        events::input.missing_ref=missing;
+        events::input.lost_target=lost_target;
         events::simulation_action_weapon_fire(2,0,primary,results,count,local);
         if (!local) {
             assert(seen.sent==1);
@@ -174,7 +176,10 @@ struct Request {
                 &seen.reference,1,&allocation);
             assert(!allocation.block_data);
         }
-        assert(seen.queued==!deny);
+        assert(seen.queued==(!deny && !missing));
+    }
+    void deliver(bool swap=false,bool deny=false) const {
+        enqueue(deny);
         if(swap) events::weapon.item.object.definition_index=1;
         if(!deny) simulation_queue_event_apply(&element);
     }
@@ -412,6 +417,7 @@ void cadence(const Profile &p,int hz) {
     std::cout<<"cadence "<<p.name<<' '<<hz<<' '<<primary<<' '<<secondary<<' '<<first<<' '<<mag.rounds_loaded<<'\n';
 }
 }
+#ifndef BR_TRACE
 int main() {
     std::cout<<std::setprecision(9);
     fire::Profile p;
@@ -426,3 +432,4 @@ int main() {
         }
     }
 }
+#endif

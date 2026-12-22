@@ -155,6 +155,10 @@ const s_weapon_barrel_definition *simulation_game_weapons_fire_barrel_definition
 }
 void matrix4x3_transform_point(const real_matrix4x3 *m,const real_point3d *p,real_point3d *out) {
     *out=*p; out->x+=m->dx;
+#ifdef BR_TRACE
+    out->y+=node_y;
+    out->z+=node_z;
+#endif
 }
 void unit_set_facing(long u,const real_vector3d *,const real_vector3d *) { seen.unit=u; ++seen.facing; }
 #ifdef WEAPON_REPLAY

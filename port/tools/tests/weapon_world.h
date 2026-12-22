@@ -37,7 +37,7 @@ template<class E=int, class T=unsigned long, int N=32> struct c_flags {
 };
 struct s_projectile_targeting_data { long object_index; short model_target_index; };
 struct s_weapon_trigger_definition {
-    short behavior, input, primary_barrel, barrel_index, primary_action, secondary_action;
+    short behavior, input, primary_barrel, barrel_index, primary_action, secondary_action, prediction_type;
     long flags, charging_damage_response, charging_effect, cancelled_trigger_throw;
     long charging_damage, release_damage, release_effect, overcharged_action;
     float charging_time, charged_time, release_time, lock_time, locked_time;
