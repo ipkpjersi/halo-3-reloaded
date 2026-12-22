@@ -94,6 +94,8 @@ jobs:
           python -B port/tools/tests/shader_packages.py
       - name: Check virtual keyboard shutdown
         run: python -B port/tools/tests/keyboard_disposal.py
+      - name: Check that input is read after the frame wait
+        run: python -B port/tools/tests/input_wait.py
       - name: Check Windows Live HTTPS with Schannel v5, v4 and OpenSSL
         run: python -B port/tools/tests/live_schannel.py
   linux:
@@ -105,6 +107,7 @@ jobs:
           python3 -B port/tools/tests/forge_maps.py
           python3 -B port/tools/tests/shader_packages.py
           python3 -B port/tools/tests/pose_submission.py
+          python3 -B port/tools/tests/input_wait.py
           python3 -B port/tools/tests/signin_recovery.py
           python3 -B port/tools/tests/signin_account.py
           clang -fms-extensions -ffunction-sections -fdata-sections -Wl,--gc-sections -Iinclude \
@@ -128,5 +131,7 @@ jobs:
           python3 -B port/packaging/tests/test_import_360.py
           clang -Wall -Wextra -DHALO3_RELEASE_BUILD=1 $(pkg-config --cflags freetype2 dbus-1 x11) \
             port/packaging/launcher_linux.c -o "$RUNNER_TEMP/halo3-launcher" -lpthread -lm -ldl
+          clang -Wall -Wextra -Werror port/tools/tests/storage_write.c -o "$RUNNER_TEMP/storage-write"
+          (cd "$RUNNER_TEMP" && ./storage-write)
           clang -Wall -Wextra -Werror port/tools/tests/linux_pad.c -o "$RUNNER_TEMP/linux-pad"
           "$RUNNER_TEMP/linux-pad"
