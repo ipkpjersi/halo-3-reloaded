@@ -116,7 +116,68 @@ static void relief_cases() {
     escort.flexible=true; p.board[1]=accept.signal; standby={};
     p.tick(4); assert(p.board[1].kind==bm_cancel);
 }
+// A call is not heard on the tick it is made, nor is the answer.
+static void hearing()
+{
+    s_brain_signal heard{}, live{};
+    s_reason_ear ear{};
+    int drawn=0;
+    auto react=[&]() {drawn++; return 12L;};
+    live.unit=5; live.side=1; live.peer=-1;
+    reason_hear(heard,ear,live,10,react);
+    assert(heard.unit==5 && !drawn);
+    live.kind=bm_request; live.peer=3; live.peer_unit=30; live.since=11;
+    for (long t=11;t<23;t++) {
+        live.sent=t; live.position.x=(float)t;
+        reason_hear(heard,ear,live,t,react);
+        // (Where he is can be seen all along.)
+        assert(heard.kind==bm_idle && heard.sent==t && heard.position.x==(float)t);
+    }
+    live.sent=23;
+    reason_hear(heard,ear,live,23,react);
+    assert(heard.kind==bm_request && heard.peer==3 && heard.since==11 && drawn==1);
+    // Said and taken back before it was heard: both are heard, one after the other.
+    live.kind=bm_complete;
+    reason_hear(heard,ear,live,30,react);
+    live.kind=bm_idle; live.peer=-1; live.peer_unit=0;
+    for (long t=31;t<42;t++) {
+        reason_hear(heard,ear,live,t,react);
+        assert(heard.kind==bm_request);
+    }
+    reason_hear(heard,ear,live,42,react);
+    assert(heard.kind==bm_complete);
+    for (long t=43;t<=54;t++) reason_hear(heard,ear,live,t,react);
+    assert(heard.kind==bm_idle && drawn==3);
+    // A new life, or a match starting over, waits for nothing.
+    live.kind=bm_request; live.unit=6;
+    reason_hear(heard,ear,live,60,react);
+    assert(heard.kind==bm_request && !ear.due);
+
+    // Two bots who both take their time still come to an agreement.
+    Pair p;
+    s_brain_signal ears[2][16]{};
+    s_reason_ear due[2][16]{};
+    long asked=0, answered=0, moving=0;
+    for (long now=2;now<200 && !moving;now++) {
+        if (now==20) p.v[0].need=true;
+        for (int i=0;i<2;i++) {
+            for (int j=0;j<16;j++) {
+                if (i==j) ears[i][j]=p.board[j];
+                else reason_hear(ears[i][j],due[i][j],p.board[j],now,[&]() {return i?20L:16L;});
+            }
+            p.v[i].now=now;
+            p.a[i]=reason_decide(p.v[i],ears[i]);
+        }
+        for (int i=0;i<2;i++) p.board[i]=p.a[i].signal;
+        if (!asked && p.board[0].kind==bm_request) asked=now;
+        if (!answered && p.board[1].kind==bm_accept) answered=now;
+        if (answered) p.v[0].distance[1]=p.v[1].distance[0]-=0.1f;
+        if (p.board[1].kind==bm_moving && ears[0][1].kind==bm_moving) moving=now;
+    }
+    assert(asked==20 && answered>=asked+20 && answered<=asked+23 && moving);
+}
 int main(){
+    hearing();
     negotiation(); relief_cases();
     Pair p;
     p.request();

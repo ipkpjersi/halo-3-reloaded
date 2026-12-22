@@ -223,7 +223,8 @@ static void picture_refresh(int b, long now_tick, const real_point3d &my_pos, in
         // Firing near enough to hear: about where, if not exactly.
         for (int i = 0; i < BOT_MAX_ACTION_SPOTS; i++) {
             const s_bot_action_spot &sp = g_action_spots[i];
-            if (sp.source_player_abs != e || sp.tick <= 0 || sp.tick > now_tick || now_tick - sp.tick > 45)
+            if (sp.source_player_abs != e || sp.tick <= 0 || sp.tick > now_tick || now_tick - sp.tick > 45 ||
+                now_tick - sp.since < bot_hearing_ticks(b, sp.since))
                 continue;
             if (sp.tick <= k.tick + 20 || vec_dist_sq(my_pos, sp.pos) > 22.0f * 22.0f)
                 continue;

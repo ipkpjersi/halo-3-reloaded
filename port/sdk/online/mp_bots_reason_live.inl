@@ -96,5 +96,21 @@ static void reason_publish(int p,s_brain_answer answer,int winner,int predicted,
         tele_event(now,p,"priority",winner,s.task);
         if (!live) tele_event(now,p,"compare",winner,predicted);
     }
+    // (Simulation log: how long a call had been out when it was answered.)
+    if (exchange && (s.kind==bm_accept || s.kind==bm_decline || s.kind==bm_refer) && s.peer>=0)
+        sense_late(p,_late_help,now-g_reason_read[s.peer].since,now);
     g_reason_write[p]=s;
+}
+// The board as this player has it: his own messages as they are, everybody else's once he has heard them.
+static s_brain_signal g_reason_heard[16][16];
+static s_reason_ear g_reason_ears[16][16];
+static const s_brain_signal *reason_board(int p,long now)
+{
+    if (!bot_reflex_on(p)) return g_reason_read;
+    for (int i=0;i<16;i++) {
+        if (i==p) g_reason_heard[p][i]=g_reason_read[i];
+        else reason_hear(g_reason_heard[p][i],g_reason_ears[p][i],g_reason_read[i],now,
+            [&]() {return sense_react(p,_bot_react_call,now);});
+    }
+    return g_reason_heard[p];
 }

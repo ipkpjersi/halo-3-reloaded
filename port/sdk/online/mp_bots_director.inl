@@ -481,7 +481,7 @@ static void director_tick(long now)
             continue;
         auto &brain = g_brains[i];
         if (changed) {
-            brain.task_tick = 0;
+            sense_news(i, now);
             // In active mode this is a reason to ask again, not permission to
             // erase the player's route, vehicle choice or current commitment.
             if (reason_mode()==2) continue;

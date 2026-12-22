@@ -45,6 +45,9 @@ struct s_plan_fight {
 static s_plan_sighting g_plan_seen[18][16]; // [side slot][enemy]
 static s_plan_fight g_plan_fights[16];      // [player]
 static long g_plan_tick = -1, g_plan_scan_tick = -1;
+// Seen, and still to be called out to the side: taken in, put into words and heard, about a second.
+static s_plan_sighting g_plan_word[18][16];
+static long g_plan_word_due[18][16];
 
 // Sides that share what they see: teams (0..15), and the two sides of Infection or Juggernaut. -1: a free-for-all,
 // where nobody shares anything.
@@ -62,10 +65,31 @@ static void plan_note_sighting(int side, int enemy, const real_point3d &pos, lon
     int slot = plan_side_slot(side);
     if (slot < 0 || enemy < 0 || enemy >= 16)
         return;
-    s_plan_sighting &s = g_plan_seen[slot][enemy];
+    const bool at_once = (bot_sim_ab_mask() & k_bot_ab_reflex) != 0; // (one side, one voice: off for all)
+    s_plan_sighting &s = at_once ? g_plan_seen[slot][enemy] : g_plan_word[slot][enemy];
+    if (!at_once) {
+        if (s.tick != 0)
+            return; // (still saying where he was a moment ago)
+        g_plan_word_due[slot][enemy] = now_tick + 18 + (long)(bot_rand() % 19u);
+    }
     s.pos = pos;
     s.tick = now_tick > 0 ? now_tick : 1;
     s.weak = weak;
+}
+
+// What has been called out by now is what the side knows: where he was when he was seen.
+static void plan_words_tick(long now_tick)
+{
+    for (int slot = 0; slot < 18; slot++) {
+        for (int e = 0; e < 16; e++) {
+            s_plan_sighting &w = g_plan_word[slot][e];
+            if (w.tick == 0 || (now_tick < g_plan_word_due[slot][e] && now_tick >= w.tick))
+                continue;
+            if (now_tick >= w.tick && w.tick > g_plan_seen[slot][e].tick)
+                g_plan_seen[slot][e] = w;
+            w.tick = 0;
+        }
+    }
 }
 
 // True only when player slot `p` is present, has a live (non-hidden, non-dead) unit.
@@ -110,6 +134,7 @@ static void plan_scan_fights(long now_tick)
 {
     if (now_tick < g_plan_tick) {
         memset(g_plan_seen, 0, sizeof(g_plan_seen));
+        memset(g_plan_word, 0, sizeof(g_plan_word));
         memset(g_plan_fights, 0, sizeof(g_plan_fights));
         g_plan_scan_tick = -1;
     }

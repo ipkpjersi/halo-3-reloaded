@@ -7,8 +7,11 @@ static void team_player_tick(int p, const unit_datum *unit, long now)
     data = {};
     data.reserved = member.bot && (bot_order_holds(p) || bot_ab_off(p, _bot_ab_objective));
     data.regrab = member.bot && g_game.engine == _game_engine_ctf && now < g_brains[p].juggle_regrab_until;
-    float body = clampf(unit->object.body_vitality, 0.0f, 1.0f);
-    float shield = clampf(unit->object.shield_vitality, 0.0f, 1.0f);
+    // (As it was a third of a second ago: this is what his side makes of him.)
+    const auto &past = g_sense_past[p & 15];
+    const bool kept = past.unit == member.unit && past.tick == now;
+    float body = clampf(kept ? past.body[sense_slot(now, 10)] : unit->object.body_vitality, 0.0f, 1.0f);
+    float shield = clampf(kept ? past.shield[sense_slot(now, 10)] : unit->object.shield_vitality, 0.0f, 1.0f);
     data.fitness = 0.15f + body*0.40f + shield*0.45f;
     if (member.bot) {
         const auto &intent = g_bot_intent[p];

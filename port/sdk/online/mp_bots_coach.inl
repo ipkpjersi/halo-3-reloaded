@@ -54,7 +54,7 @@ static void director_broadcast(long now, const s_director_member *members)
     for (int p = 0; p < 16; ++p) {
         d.marked[p] = visible[p];
         if (changed && members[p].bot)
-            g_brains[p].task_tick = 0;
+            sense_news(p, now);
         if (!members[p].live)
             continue;
         for (int side = 0; side < 16; ++side) {

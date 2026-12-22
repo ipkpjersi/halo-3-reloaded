@@ -190,7 +190,8 @@ static bool travel_avoid_vehicle(s_bot_brain &brain, int self, long now, long un
         travel_step(pos, unit, r.sidestep_yaw, 0.72f, &step))
         return true;
     r.sidestep_until = 0;
-    if (!risk)
+    if (!bot_prompt_ready(self, brain.skill_tier, g_sense_self[self & 15].vehicle, risk ? risk->index : NONE,
+        _bot_react_hazard, now) || !risk)
         return false;
     float track = atan2f(risk->vel.j, risk->vel.i);
     float choice = fabsf(miss) > 0.12f ? (miss > 0.0f ? 1.0f : -1.0f)

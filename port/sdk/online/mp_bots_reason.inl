@@ -3,6 +3,8 @@
 enum e_brain_message { bm_idle, bm_request, bm_accept, bm_decline, bm_moving,
     bm_arrived, bm_cancel, bm_complete, bm_refer };
 enum e_brain_advice { ba_task=1, ba_lane=2, ba_converge=4, ba_priority=8 };
+// Ticks a call may go unanswered: the other one has to hear it, make up his mind and be heard in turn.
+static const long k_reason_patience=60;
 struct s_brain_refusal { long unit, until; };
 struct s_brain_signal {
     int kind, peer, goal, task, predicted, evidence;
@@ -149,7 +151,7 @@ static s_brain_answer reason_decide(const s_brain_view &v, const s_brain_signal 
         bool coming=reply && in[peer].kind==bm_moving;
         if ((!v.need && v.now-out.last_need>(coming?36:12)) || (reply && in[peer].kind==bm_arrived)) {
             send(bm_complete,peer); out.cooldown=v.now+45;
-        } else if (v.now-old.since>(coming?270:120) || (!reply && v.now-old.since>6) ||
+        } else if (v.now-old.since>(coming?270:120) || (!reply && v.now-old.since>k_reason_patience) ||
             (reply && (in[peer].kind==bm_decline || in[peer].kind==bm_cancel ||
                        in[peer].kind==bm_refer || in[peer].kind==bm_request))) {
             retry(peer);
@@ -246,5 +248,37 @@ static void reason_commit(s_brain_answer &answer,const s_brain_signal &old,
         s.relief=-1; s.relief_unit=0;
         s.kind=old.kind==bm_accept || old.kind==bm_moving ? bm_cancel : bm_decline;
         s.cooldown=now+30;
+    }
+}
+
+// What a teammate says is on the board on the tick he says it, and nobody has heard it yet. Where he is and how he is
+// doing can be seen; the message itself (a call, a yes, a no) gets to a listener when he has taken it in. `react` draws
+// how long that is, in ticks.
+struct s_reason_ear { s_brain_signal said; long due; };
+static void reason_message(s_brain_signal &to,const s_brain_signal &from)
+{
+    to.kind=from.kind; to.peer=from.peer; to.peer_unit=from.peer_unit;
+    to.since=from.since; to.progress=from.progress; to.best=from.best;
+    to.referral=from.referral; to.referral_unit=from.referral_unit;
+}
+template <class t_react>
+static void reason_hear(s_brain_signal &heard,s_reason_ear &ear,const s_brain_signal &live,long now,t_react react)
+{
+    if (!live.unit || heard.unit!=live.unit || heard.side!=live.side || ear.due>now+150) {
+        heard=live;
+        ear.due=0;
+        return;
+    }
+    s_brain_signal message=heard;
+    if (ear.due && now>=ear.due) {
+        message=ear.said;
+        ear.due=0;
+    }
+    heard=live;
+    if (live.kind==message.kind && live.peer==message.peer && live.peer_unit==message.peer_unit) return;
+    reason_message(heard,message);
+    if (!ear.due) {
+        ear.said=live;
+        ear.due=now+react();
     }
 }
