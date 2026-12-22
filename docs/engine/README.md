@@ -5,6 +5,7 @@ Start with the question you need to answer. These notes follow the reconstructed
 | Question | Route |
 | --- | --- |
 | Where does a retail address or an original Havok name lead? | [Source and metadata index](source-index.md) |
+| What about the 21 files without named address tags? | [Disc and TU2 matches, behaviour checks and confidence ratings](unit-reviews.md) |
 | What if a function has no current source tag? | [Candidate search and manual review](source-candidates.md) |
 | Which system owns a callback, and when is it called? | [Lifecycle, zone transitions and shutdown](lifecycle.md) |
 | When can a mission script run, and which machine acts? | [Campaign script scheduling and dispatch](campaign.md) |
@@ -32,6 +33,9 @@ Run from the repository root with Python 3.9+ and Git. The index commands read s
 python -B port/tools/engine_map.py
 python -B port/tools/engine_map.py --systems
 python -B port/tools/engine_map.py --units
+python -B port/tools/engine_map.py --reviews
+python -B port/tools/record_index.py
+python -B port/tools/tests/record_checks.py
 python -B port/tools/source_index.py
 python -B port/tools/source_index.py --havok
 python -B port/tools/tests/test_source_index.py

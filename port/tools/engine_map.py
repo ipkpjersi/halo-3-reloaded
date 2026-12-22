@@ -59,11 +59,31 @@ def references():
     return links
 
 
+def reviews(paths):
+    """Only explicit scope ratings count. A reference alone carries no rating."""
+    result = {}
+    levels = {"Unknown", "Identified", "Understood", "Verified", "Retail verified"}
+    for page in sorted(DOCS.glob("*-reviews.md")):
+        heading = ""
+        for number, line in enumerate(page.read_text(encoding="utf-8").splitlines(), 1):
+            if line.startswith("### "):
+                heading = line[4:]
+            if not line.startswith("**") or " · " not in line:
+                continue
+            m = re.fullmatch(r"\*\*([A-Za-z ]+)\*\* · \[[^\]]+\]\(\.\./\.\./(tu/[^#]+)#L\d+\)", line)
+            if not m or not heading or m[1] not in levels or m[2] not in paths or m[2] in result:
+                raise ValueError(f"Invalid or duplicate review in {page.name}:{number}")
+            result[m[2]] = m[1], heading, f"docs/engine/{page.name}:{number}"
+            heading = ""
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--systems", action="store_true", help="print the lifecycle table as TSV")
     output.add_argument("--units", action="store_true", help="print all tracked TU C++ files and map references")
+    output.add_argument("--reviews", action="store_true", help="print scoped evidence ratings for all TU files")
     args = parser.parse_args()
     fields, rows = systems(ROOT)
     writer = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
@@ -74,6 +94,12 @@ def main():
         return
     links = references()
     paths = subprocess.check_output(["git", "ls-files", "--", "tu/*.cpp"], cwd=ROOT, text=True).splitlines()
+    ratings = reviews(set(paths))
+    if args.reviews:
+        writer.writerow(["path", "rating", "scope", "review", "source_links"])
+        for path in paths:
+            writer.writerow([path, *ratings.get(path, ("Unassessed", "", "")), len(links.get(path, []))])
+        return
     if args.units:
         writer.writerow(["path", "map_references", "pages"])
         for path in paths:
@@ -82,6 +108,7 @@ def main():
         return
     print(f"{sum(map(len, links.values()))} checked source links. "
           f"{len(set(paths).intersection(links))} of {len(paths)} tracked TU C++ files referenced.")
+    print(f"{len(ratings)} files with scoped reviews. {len(paths) - len(ratings)} without ratings.")
     print(f"{len(rows)} systems. Callback counts include explicit empty procedures.")
     for field, values in zip(fields, zip(*rows)):
         print(f"{field}: {len(values) - values.count('NULL')} present, "

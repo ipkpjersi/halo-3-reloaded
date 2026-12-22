@@ -27,6 +27,8 @@ An unfiltered lookup of `0x8263d8f8` returns **two** rows at RVA `0x63d8f8`. The
 
 ## Baseline at `eac8057f`
 
+For the 21 files without a named tag, consult the [separate review ledger](unit-reviews.md). Use `python -B port/tools/record_index.py --find 0x577aa8` to search by a disc header address, TU2 address, filename or function. This lookup preserves both addresses and leaves the annotation counts below unchanged.
+
 There are 24,509 named annotations over 19,456 distinct normalized addresses in 1,078 of the 1,099 tracked TU C++ files. The scanner also retains 108 unnamed lines, eight malformed lines and 42 old-build lines. Some named records describe data. Do not use the annotation count as a function count.
 
 | Metadata group | Rows | Named tag in expected file | Named tag elsewhere only | Bare address only | No tag |
