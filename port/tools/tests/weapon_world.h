@@ -58,7 +58,9 @@ struct s_weapon_barrel_definition {
     float direction_error_lower, direction_error_upper, dual_error_lower, dual_error_upper, dual_error_minimum;
     float error_lower, error_upper, error_minimum, spread_angle, dual_damage_scale, crate_velocity;
 };
-struct s_weapon_magazine_definition { long flags; short rounds_loaded_maximum; };
+struct s_weapon_magazine_definition { long flags; short rounds_loaded_maximum, rounds_recharged, rounds_reload;
+    long chamber_effect, reload_effect;
+    float chamber_time; };
 struct s_tag_block { long count; };
 struct weapon_definition {
     c_flags<> m_flags;
@@ -66,7 +68,7 @@ struct weapon_definition {
     s_weapon_trigger_definition triggers[2];
     mutable s_weapon_barrel_definition barrels[2];
     struct : s_tag_block { s_weapon_magazine_definition data[2]; } magazines;
-    long overheated_effect, overheated_damage_effect, turn_on_effect, turn_off_effect;
+    long depleted_effect, overheated_effect, overheated_damage_effect, turn_on_effect, turn_off_effect;
     float heat_rate_scale, overheated_threshold, heat_recovery_threshold, heat_loss_age_scale;
     float heat_loss_per_second, overheated_heat_loss_per_second, turn_on_speed, turn_off_speed;
     float heat_detonation_threshold, heat_detonation_fraction, misfire_start, misfire_chance;
@@ -83,6 +85,12 @@ struct weapon_datum {
     unsigned short control_flags;
     unsigned char analog_trigger, previous_analog_trigger, trigger_reference, prediction_ticks, analog_value;
     signed char trigger_direction, trigger_ticks, current_state_ticks;
+    short weapon_state;
+    struct {
+        struct { void clear() {} } animation_id;
+        long animation_graph_index, animation_name, secondary;
+        float authored_time;
+    } first_person_emulation;
     short ready_ticks, time_184, ready_for_use_timer, turn_on_timer, queued_projectile_count;
     long tracked_object_index, target_time, overheated_effect_index, game_time_last_fired;
     float heat, age, predicted_age, f198, f1a0, current_power;
@@ -97,7 +105,8 @@ struct unit_datum {
     struct Fields {
         long player_index, actor_index, gunner_object_index, parent_seat_index;
         struct { short weapon_indices[2]; } current_weapon_set;
-        long weapon_object_indices[2];
+        long weapon_object_indices[4];
+        short current_weapon_index, secondary_weapon_index;
         s_aim_assist_targeting_result targeting;
     } unit;
 };
@@ -112,7 +121,7 @@ struct World {
     s_object_header headers[48];
     bool unlimited, boosting, paired;
     float roll;
-    long reserve, state_updates, empty, timers, reloads, interrupts, message, effect, detonations;
+    long state_updates, empty, reloads, interrupts, message, effect, detonations;
     long calls, last_barrel;
 } world;
 auto &w = world.weapon;
@@ -123,7 +132,7 @@ auto &bd = def.barrels[0];
 auto &trigger = def.triggers[0];
 struct { void *data; } header_table{world.headers}, *object_header_data = &header_table;
 struct { long time, ticks_per_second; } ticks, *game_time_globals = &ticks;
-struct { float trigger_mispredict_time; } g_network_configuration;
+struct { float trigger_mispredict_time, weapon_ticks_threshold, weapon_ticks_minimum, weapon_ticks_seconds; } g_network_configuration;
 struct { long last_loud_weapon_fire_time; } runtime;
 auto tls_object_runtime_globals() { return &runtime; }
 long datum_index_to_absolute_index(long i) { assert(i >= 0 && i < 48); return i; }
@@ -150,7 +159,7 @@ bool weapon_is_dual_wielded(long) { return world.paired; }
 float unit_get_weapon_dual_error_theta(long,long) { return world.paired ? 1.f : 0.f; }
 float unit_compute_boost_fraction(long) { return world.boosting ? 1.f : 0.f; }
 bool game_engine_player_has_infinite_ammo(long) { return world.unlimited; }
-long weapon_get_rounds_inventory(long,long,bool) { return world.reserve; }
+auto object_get(long i) { return object_header_get(i)->datum; }
 long game_tick_rate() { return ticks.ticks_per_second; }
 float game_tick_length() { return 1.f / game_tick_rate(); }
 float game_seconds_to_ticks_real(float s) { return game_tick_rate()*s; }
@@ -163,14 +172,19 @@ long _random(...) { return 0; }
 long random_range(...) { std::abort(); }
 void simulation_action_weapon_state_update(long) { ++world.state_updates; }
 void simulation_action_weapon_empty_click(long) { ++world.empty; }
-void weapon_set_state_update_timer(long) { ++world.timers; }
-void weapon_magazine_set_state(long, short i, short state) { w.magazines[i].state = state; }
 void weapons_unit_interrupt_motor_task(long,int) { ++world.interrupts; }
-void weapon_submit_reload_action(...) { ++world.reloads; }
+bool action_submit_event(long i,long action) {
+    assert(i==owner && action>=61 && action<=64);
+    ++world.reloads;
+    return true;
+}
+void simulation_action_unit_reload(long,bool,bool) {}
+bool player_is_on_local_machine(long p) { return p==6; }
+long first_person_weapon_state_from_message(short m) { return m; }
+void weapon_stop_first_person_sound(...) {}
 void weapon_send_message_to_unit(long, int id) { world.message = id; }
 long weapon_effect_new(long,long,long effect,float,float) { return world.effect = effect; }
 void weapon_detonate(long) { ++world.detonations; }
-void weapon_age(long,float age) { w.age += age; }
 template<class T> struct c_object_iterator {
     bool visited = false;
     void begin(int,int) {}
@@ -208,11 +222,15 @@ long object_ultimate_parent_get(...) { return NONE; }
 long director_get_perspective(...) { return NONE; }
 float transition_function_evaluate(...) { std::abort(); }
 int weapons_fire_weapon_type(...) { return 0; }
-int weapon_get_deterministic_first_person_animation_duration_ticks(...) { return 1; }
+int weapon_get_deterministic_first_person_animation_duration_ticks(long,long,int event) {
+    return event==0 ? 6 : event==3 ? 3 : 5;
+}
+#ifndef _MSC_VER
+#define __assume(x) assert(x)
+#endif
 bool game_is_multiplayer() { return true; }
 bool game_campaign_is_multiplayer() { return false; }
 bool weapon_update_first_person_emulation(...) { return false; }
-bool weapon_magazine_update(...) { return false; }
 bool weapon_owner_autoaimed_on_lockable_target(...) { return false; }
 bool weapon_tracked_on_something_trackable(...) { std::abort(); }
 bool weapon_trigger_can_begin_charging(...) { std::abort(); }

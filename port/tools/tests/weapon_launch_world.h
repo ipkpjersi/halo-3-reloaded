@@ -39,7 +39,8 @@ struct weapons_unit_datum_flat_view {
     object_datum object;
     long player_index, actor_index, gunner_object_index, parent_seat_index;
     decltype(unit_datum::unit.current_weapon_set) current_weapon_set;
-    long weapon_object_indices[2];
+    long weapon_object_indices[4];
+        short current_weapon_index, secondary_weapon_index;
     s_aim_assist_targeting_result targeting;
 };
 static_assert(sizeof(weapons_unit_datum_flat_view)==sizeof(unit_datum));
@@ -57,7 +58,7 @@ auto &weapons_create_result_at(c_static_array<s_simulation_action_projectile_fir
 struct Launch {
     int markers=1, notices=0, attempts=0, spawned=0, updates=0, replicated=0, events=0, results=0;
     int areas=0, cone_calls=0, aim_calls=0;
-    bool predicted=false, fail=false, queued=false, secondary=false, return_seed=false;
+    bool fail=false, queued=false, secondary=false, return_seed=false;
     bool block_crate=false, aim_ok=true, adjust_position=false;
     float cone_min=0, cone_max=0;
     real_vector3d motion{}, early{};
@@ -74,8 +75,8 @@ weapon_definition *weapon_definition_get(long index) {
     assert(index>=20 && index<=23);
     return reinterpret_cast<weapon_definition *>(&projectile_def);
 }
-bool game_simulation_predicted() { return launch.predicted; }
-bool game_is_predicted() { return launch.predicted; }
+auto tls_game_globals() { return game_globals; }
+bool game_is_predicted() { return simulation.options.simulation_type==4; }
 bool game_is_distributed() { return simulation.options.simulation_type==4 || simulation.options.simulation_type==5; }
 bool weapons_create_unit_is_dual_wielding(long) { return world.paired; }
 unsigned char weapons_create_reporting_info(unsigned char type, unsigned char mods) { return (type<<2)|mods; }
