@@ -70,7 +70,7 @@ real_vector3d *perpendicular3d(const real_vector3d *v, real_vector3d *r) {
 }
 void subtract_vectors3d(const real_vector3d *a,const real_vector3d *b,real_vector3d *r) { *r={a->i-b->i,a->j-b->j,a->k-b->k}; }
 void add_vectors3d(const real_vector3d *a,const real_vector3d *b,real_vector3d *r) { *r={a->i+b->i,a->j+b->j,a->k+b->k}; }
-void vector_from_points3d(const real_point3d *a,const real_point3d *b,real_vector3d *r) { *r={b->x-a->x,b->y-a->y,b->z-a->z}; }
+real_vector3d *vector_from_points3d(const real_point3d *a,const real_point3d *b,real_vector3d *r) { *r={b->x-a->x,b->y-a->y,b->z-a->z}; return r; }
 void add_points3d(const real_point3d *a,const real_point3d *b,real_point3d *r) { *r={a->x+b->x,a->y+b->y,a->z+b->z}; }
 void scale_point3d(const real_point3d *a,float s,real_point3d *r) { *r={a->x*s,a->y*s,a->z*s}; }
 void point_from_line3d(const real_point3d *a,const real_vector3d *b,float s,real_point3d *r) {
@@ -96,7 +96,7 @@ float angle_between_vectors3d(const real_vector3d *a,const real_vector3d *b) {
 }
 
 struct s_location { long id; };
-struct s_damage_owner { long object_index, player_index; };
+struct s_damage_owner { long object_index, player_index, team; };
 class c_global_material_type {
 public:
     long m_index;
@@ -130,9 +130,9 @@ struct projectile_definition {
     tag_ref impact_effect, object_impact_effect, detonation_sound, detonation_started, flyby_sound;
     tag_ref detonation_effect_ground, detonation_effect_airborne, super_detonation;
 };
-struct s_object_definition { tag_ref model; };
+struct s_object_definition { tag_ref model; unsigned long flags; };
 struct s_model_definition { block damage_info; };
-struct s_model_damage_info { c_global_material_type shield_material_type; };
+struct s_model_damage_info { c_global_material_type shield_material_type; unsigned long flags; };
 struct s_projectile_targeting_data { long object_index,model_target_index; };
 struct object_datum {
     long havok_component_index;
@@ -147,7 +147,10 @@ struct object_datum {
     union { bits m_physics_flags; unsigned long physics_flags; };
     bits flag_bits;
     unsigned long damage_flags, flags_d6;
-    struct { long player_index; } unit;
+    struct { long player_index,team; } unit;
+    struct { long braking_ticks; } vehicle;
+    float bounding_radius;
+    long damage_identifier,component_index,recycling_flags;
     real_matrix4x3 nodes[3];
 };
 struct s_projectile_object_datum : object_datum {
@@ -168,8 +171,8 @@ using unit_datum=s_projectile_object_datum;
 struct s_object_header { s_projectile_object_datum *datum; long object_type; };
 struct object_placement_data { long owner_object_index,player_index; real_point3d position; };
 struct s_water_physics_test_sphere_result { c_global_material_type material_type; };
-struct s_collision_test_flags { unsigned long object_flags; };
-constexpr s_collision_test_flags k_projectiles_collision_test_flags{1}, k_projectiles_fat_collision_test_flags{2};
+struct s_collision_test_flags { unsigned long object_flags,collision_flags; };
+constexpr s_collision_test_flags k_projectiles_collision_test_flags{1,0}, k_projectiles_fat_collision_test_flags{2,0};
 struct collision_result {
     long type, object_index, node_index, material_index, region_index, flags, structure_bsp_index;
     long instance_index,breakable_surface,breakable_surface_bit,surface_index,bsp_reference;
@@ -181,11 +184,18 @@ struct collision_result {
 };
 using translate_collision_result=collision_result;
 using detonate_collision_result=collision_result;
+struct damage_proximity_object { float radius; };
 struct s_damage_data {
-    long definition_index, flags, shot_id, ultimate_parent_index;
+    union { long definition_index,effect; };
+    long flags,shot_id,ultimate_parent_index,object_index,damage_identifier;
+    bool close,in_range;
+    damage_proximity_object *proximity;
+    real_vector3d initial_direction,cone_direction;
+    float weight,distance;
     unsigned char reporting_info;
-    float scale[1], shield_vitality;
-    s_damage_owner damage_owner;
+    union { float scale[3]; struct { float amount,shield_amount,cone_amount; }; };
+    float shield_vitality;
+    union { s_damage_owner damage_owner,owner_data; };
     real_point3d origin,position;
     real_vector3d direction;
     s_location location;
@@ -220,7 +230,7 @@ struct Scene {
     long requests, moves;
     long count, rays, offset_rays, hits, areas, surfaces, deletes, hides, attaches, events, widgets;
     long last_effect, last_ignored, last_self, last_flags, contact_count, emissions;
-    bool predicted, water, mover, use_physics;
+    bool predicted, water, mover, use_physics, resolve_blast;
     float roll, multiplier;
     unsigned long cone_seed;
 } scene;
@@ -287,6 +297,7 @@ bool collision_test_vector(s_collision_test_flags flags,bool,const real_point3d 
     scene.last_self=self;
     scene.last_flags=flags.object_flags;
     *hit={};
+    point_from_line3d(from,delta,1,&hit->point);
     hit->object_index=NONE;
     hit->location={9};
     if (delta->i==0) return false;
@@ -318,15 +329,18 @@ void damage_data_new(s_damage_data *d,long index) {
     *d={};
     d->definition_index=index;
     d->material_type={NONE};
-    d->ultimate_parent_index=NONE;
+    d->ultimate_parent_index=d->object_index=NONE;
+    d->scale[0]=d->scale[1]=d->scale[2]=1;
 }
 void object_cause_damage(s_damage_data *data,long i,long node,long region,long material,const real_vector3d *normal) {
     assert(scene.hits<24);
     scene.direct[scene.hits++]={*data,i,node,region,material,normal ? *normal : zero};
 }
-void area_of_effect_cause_damage(s_damage_data *data,long i,long) {
+namespace blast { long area_of_effect_cause_damage(s_damage_data *,long,long); }
+void area_of_effect_cause_damage(s_damage_data *data,long i,long ignore) {
     assert(scene.areas<24);
     scene.area[scene.areas++]={*data,i,NONE,NONE,NONE,{}};
+    if (scene.resolve_blast) blast::area_of_effect_cause_damage(data,i,ignore);
 }
 void breakable_surface_damage(long,long,long,long,s_damage_data *data,long) {
     assert(scene.surfaces<24);

@@ -1,4 +1,5 @@
 #include "projectile_world.h"
+#include "projectile_blast.h"
 // The original detonation signature reserves two unused inputs.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
@@ -7,6 +8,7 @@
 
 void reset(int rate=30) {
     scene=Scene{};
+    blast::state={};
     game.options={1,2,1};
     clock_data={100,rate};
     for (int i=0;i<12;++i) {
@@ -16,7 +18,7 @@ void reset(int rate=30) {
         o.ignore_object_index=o.target_object_index=o.targeting_data.object_index=NONE;
         o.gamestate_index=100+i;
         o.definition_index=11;
-        o.unit.player_index=o.havok_component_index=NONE;
+        o.unit.player_index=o.havok_component_index=o.component_index=NONE;
         o.node_matrices_offset=offsetof(object_datum,nodes);
         for (auto &node : o.nodes) node=*global_identity4x3;
         o.forward={1,0,0};
@@ -39,7 +41,7 @@ void reset(int rate=30) {
     p.definition_index=10;
     p.object_type=scene.headers[round_id].object_type=3;
     mapping={};
-    p.damage_owner={shooter,7};
+    p.damage_owner={shooter,7,1};
     p.location={9};
     p.collision_object=NONE;
     scene.last_effect=NONE;
@@ -213,6 +215,16 @@ void check_obstruction() {
         assert(scene.rays==(player && radius>=.0001f ? 3 : 1));
         assert(!scene.hits && !scene.deletes);
     }
+    reset();
+    def.collision_radius=1;
+    patch(4,other,0,-1);
+    launch();
+    assert(scene.hits==1 && scene.rays==3 && scene.direct[0].target==other);
+    reset();
+    def.targeting_flags|=1<<11;
+    def.collision_radius=1;
+    launch();
+    assert(!scene.hits && scene.rays==5 && near_value(p.position.x,10));
     real_point3d vertical{0,0,10},from[4],to[4];
     projectile_collision_build_fat_test_points(&origin,&vertical,1,4,from,to);
     assert(from[0].y==1 && from[1].y==-1 && from[2].x==1 && from[3].x==-1);
@@ -283,16 +295,108 @@ void check_timers();
 void check_combine();
 void check_distribution();
 
+void setup_blast(float cover, float core, float distance=4) {
+    reset();
+    scene.resolve_blast=true;
+    def.detonation_damage={31};
+    patch(2,NONE);
+    if (cover>=0) patch(4,NONE,0,0,0,cover);
+    auto &s=blast::state;
+    s.candidates[s.count++]=target;
+    s.effect.radius={2,6};
+    s.effect.damage.aoe_core_radius=core;
+    auto &victim=scene.objects[target];
+    victim.position={2+distance,0,0};
+    victim.unit.player_index=5;
+}
+
+void check_blast() {
+    for (float core : {0.f,.0001f,1.f})
+    for (float cover : {-1.f,.2f,.5f,1.f}) {
+        setup_blast(cover,core);
+        launch();
+        assert(scene.areas==1 && scene.area[0].target==NONE && scene.area[0].data.definition_index==31);
+        bool blocked=cover>=0 && (core<=.0001f || cover>=.5f);
+        assert(scene.hits==!blocked);
+        assert(blast::state.lines==(core==1 && blocked ? 4 : 1));
+        if (!blocked) {
+            auto &r=scene.direct[0];
+            assert(r.target==target && r.node==NONE && r.material==NONE);
+            assert(r.data.flags==0x10001 && r.data.shot_id==101);
+            assert(near_value(r.data.distance,4) && near_value(r.data.scale[0],.5f));
+            assert(near_value(r.data.position.x,2) && r.data.direction.i==1);
+        }
+    }
+    for (int d=1;d<=8;++d)
+    for (int radius=0;radius<=1;++radius) {
+        setup_blast(-1,0,float(d));
+        scene.objects[target].bounding_radius=float(radius);
+        launch();
+        int distance=d-radius;
+        assert(scene.hits==(distance<6));
+        if (scene.hits) {
+            auto &r=scene.direct[0].data;
+            float weight=distance<=2 ? 1.f : (6-distance)*.25f;
+            assert(near_value(r.distance,float(distance)) && near_value(r.amount,weight));
+        }
+    }
+    setup_blast(-1,0);
+    scene.objects[other].position={3,0,0};
+    blast::state.candidates[blast::state.count++]=other;
+    launch();
+    assert(scene.hits==2 && scene.direct[0].target==other && scene.direct[1].target==target);
+    assert(scene.direct[0].data.amount==1 && scene.direct[1].data.amount==.5f);
+    auto data=scene.area[0].data;
+    assert(blast::area_of_effect_cause_damage(&data,NONE,NONE)==target); // player preference
+    scene.hits=0;
+    data.damage_identifier=17;
+    assert(blast::area_of_effect_cause_damage(&data,NONE,other)==target);
+    assert(scene.hits==1 && scene.objects[target].damage_identifier==17);
+    assert(blast::area_of_effect_cause_damage(&data,NONE,other)==NONE && scene.hits==1);
+    setup_blast(-1,0);
+    scene.objects[target].first_child_object_index=other;
+    scene.objects[other].position={5,0,0};
+    scene.objects[other].physics_flags=1<<4;
+    launch();
+    assert(scene.hits==2 && scene.direct[1].target==other && scene.direct[1].data.amount==.75f);
+    setup_blast(-1,0);
+    blast::state.effect.effect_flags=1;
+    spawn();
+    p.damage_scale=.25f;
+    advance();
+    assert(scene.hits==1 && scene.direct[0].data.weight==.5f && scene.direct[0].data.amount==.25f);
+    setup_blast(-1,0);
+    blast::state.effect.damage.flags=8;
+    scene.objects[target].unit.team=p.damage_owner.team;
+    launch();
+    assert(!scene.hits);
+    setup_blast(-1,0);
+    blast::state.effect.effect_flags=2;
+    scene.objects[target].unit.player_index=NONE;
+    launch();
+    assert(!scene.hits);
+    setup_blast(-1,0);
+    def.targeting_flags|=1<<17;
+    scene.count=0;
+    patch(2,target);
+    launch();
+    assert(scene.hits==3 && scene.areas==2);
+    assert(scene.direct[0].data.definition_index==30);
+    assert(scene.direct[1].data.distance==0 && scene.direct[1].data.amount==1);
+    assert(scene.direct[2].data.distance==0 && scene.direct[2].data.amount==1);
+}
+
 #ifdef EXPORT_CONTACTS
 // One row per distinct request, including explicit zero-request cases.
-// These cases never configure area damage. The receiver checks all IDs.
+// Cases 11 onward use the actual area dispatcher. The receiver checks all IDs.
 void export_contacts() {
-    for (int id=0;id<11;++id) {
+    for (int id=0;id<15;++id) {
         reset();
         def.targeting_flags|=1<<4;
         def.maximum_damage_distance_default=8;
         float distance[]={6,4,2,2,9,9,2,2,2,2,2};
-        patch(distance[id],target);
+        if (id<11) patch(distance[id],target);
+        else setup_blast(id==11 ? -1.f : id==14 ? 1.f : .2f,id>=13 ? 1.f : 0.f);
         if (id==6) patch(1,NONE);
         if (id==7) game.options.game_simulation=4;
         conical_distribution pair{1,2,0,1};
@@ -301,15 +405,16 @@ void export_contacts() {
         bool distributed=false;
         unsigned short seed=0;
         projectile_initial_update(round_id,false,0,&distributed,&seed);
-        assert(!scene.areas && distributed==(id==10));
+        assert(scene.areas==(id>=11) && distributed==(id==10));
         std::printf("%d %ld %ld\n",id,scene.contact_count,scene.hits);
         for (int i=0;i<scene.hits;++i) {
             auto &r=scene.direct[i];
             auto &d=r.data;
-            std::printf("%ld %ld %ld %ld %ld %ld %ld %ld %ld %.9g %.9g %.9g %.9g %.9g\n",
+            std::printf("%ld %ld %ld %ld %ld %ld %ld %ld %ld %.9g %.9g %.9g %.9g %u %.9g %.9g %.9g\n",
                         r.target,r.node,r.region,r.material,d.definition_index,d.flags,d.shot_id,
                         d.damage_owner.object_index,d.damage_owner.player_index,d.scale[0],
-                        d.position.x,d.direction.i,r.normal.i,float(d.reporting_info));
+                        d.position.x,d.direction.i,r.normal.i,unsigned(d.reporting_info),
+                        d.distance,d.scale[1],d.scale[2]);
         }
     }
 }
@@ -324,6 +429,7 @@ int main() {
     check_timers();
     check_combine();
     check_distribution();
+    check_blast();
 #ifdef EXPORT_CONTACTS
     export_contacts();
 #else
@@ -509,6 +615,12 @@ void check_timers() {
     assert(!scene.areas);
     advance();
     assert(scene.areas==1 && scene.deletes==1);
+    reset();
+    def.maximum_travel_distance=2;
+    def.detonation_proximity=.5f;
+    def.detonation_effect_airborne={35};
+    launch();
+    assert(scene.rays==2 && scene.events==1 && (scene.last_flags&16) && scene.deletes==1);
     for (bool attached : {false,true}) {
         reset();
         response.response=3;
@@ -610,6 +722,12 @@ void check_distribution() {
         assert(!p.flags.test(_projectile_distributing_bit));
         for (int i=0;i<6;++i) assert(scene.direct[i].data.shot_id==101);
     }
+    reset();
+    conical_distribution stationary{2,2,0,1};
+    def.guided1=0;
+    def.conical_distribution={1,&stationary};
+    launch();
+    assert(!scene.rays && !scene.emissions && !scene.deletes);
     reset();
     scene.mover=true;
     launch();

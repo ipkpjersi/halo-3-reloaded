@@ -81,7 +81,7 @@ struct damage_definition {
     unsigned flags;
     int category, general_damage, specific_damage, side_effect, custom_response_label;
 };
-struct s_damage_effect_definition { damage_definition damage; float aoe_spike_damage_bump; } effect;
+struct s_damage_effect_definition { damage_definition damage; float aoe_spike_damage_bump; struct { float lower,upper; } radius; } effect;
 struct s_damage_model_material { int damage_section; c_global_material_type material; } hit_material;
 struct s_damage_section {
     unsigned flags;
@@ -125,7 +125,7 @@ struct s_model_damage_info {
 } info;
 struct unit_definition { reference model; s_tag_block seats; } unit_def;
 struct biped_definition { reference death_effect; } biped_def{{-1}};
-struct s_model_definition { s_tag_block materials, damage_info; } model;
+struct s_model_definition { s_tag_block materials, damage_info, targets; } model;
 void *tag_get(int type, long index) {
     switch (type) {
         case 0:
@@ -268,7 +268,26 @@ void creature_damage_aftermath_compute(...) { assert(false); }
 void game_results_try_and_grant_achievement(...) { assert(false); }
 int damage_reporting_info_get_type(int) { return 0; }
 void handle_vehicle_damage_transfer(...) { assert(false); }
+#if defined(IMPORT_CONTACTS)
+// Ordinary players have no extra model targets in the replay scene.
+void area_of_effect_cause_damage_to_object_targets(s_damage_data *,float,long,s_damage_response_data *);
+constexpr int MAXIMUM_MODEL_TARGETS_PER_MODEL=32;
+struct s_model_target {
+    long damage_section_index,marker_name;
+    float size,maximum_distance,cone_angle;
+};
+struct object_marker { struct { real_point3d position; real_vector3d forward; } matrix; };
+long object_get_markers_by_string_id(...) { assert(false); return 0; }
+void vector_from_points3d(...) { assert(false); }
+float normalize3d(...) { assert(false); return 0; }
+float arccosine(...) { assert(false); return 0; }
+float dot_product3d(...) { assert(false); return 0; }
+#ifndef _MSC_VER
+#define __assume(x) assert(x)
+#endif
+#else
 void area_of_effect_cause_damage_to_object_targets(...) { assert(false); }
+#endif
 constexpr int _damage_section_response_delayed = 1;
 void damage_spawn_effect_from_marker_name(...) { assert(false); }
 void simulation_action_damage_section_response(...) { assert(false); }

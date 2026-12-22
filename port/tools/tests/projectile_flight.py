@@ -1,6 +1,8 @@
 """Exercise the reconstructed projectile path against a tiny synthetic scene."""
 
-from source_fixture import run_cli
+import argparse
+
+from source_fixture import run, selections, source
 
 FUNCTIONS = {"objectslibxbox/projectiles.cpp": (
     "projectile_object_get_datum", "projectile_flag_test", "projectile_calculate_maximum_damage_distance",
@@ -31,5 +33,23 @@ FUNCTIONS = {"objectslibxbox/projectiles.cpp": (
 )}
 
 
+BLAST = {"objectslibxbox/damage.cpp": (
+    "damage_compare_float", "damage_area_distance_squared3d", "damage_area_point_in_sphere",
+    "area_effect_damage_consider_object", "area_effect_damage_test_obstruction",
+    "damage_handle_area_effect", "area_of_effect_cause_damage",
+)}
+
+
+def declarations():
+    return ("\n\n".join(source(FUNCTIONS)) + "\nnamespace blast {\n"
+            + "\n\n".join(source(BLAST)) + "\n}\n")
+
+
 if __name__ == "__main__":
-    run_cli("projectile_flight.cpp", FUNCTIONS, description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--coverage", action="store_true", help="report TU calls and branch outcomes")
+    if parser.parse_args().coverage:
+        from fixture_coverage import report
+        report("projectile_flight.cpp", declarations(), selections({**FUNCTIONS, **BLAST}))
+    else:
+        run("projectile_flight.cpp", {}, declarations())
