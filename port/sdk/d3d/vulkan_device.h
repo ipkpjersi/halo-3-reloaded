@@ -406,6 +406,8 @@ uint32_t PORT_MS_ABI port_vk_frame_count(void);
 uint32_t PORT_MS_ABI port_vk_frame_rate(void);
 /* Wall-clock elapsed time when uncapped or paced by the actual swapchain. */
 uint32_t PORT_MS_ABI port_vk_uses_wall_clock(void);
+/* Sample foreground game swaps. Pass zero to discard a partial window. */
+uint32_t PORT_MS_ABI port_vk_observe_cadence(uint32_t fps, uint32_t display_paced);
 
 /* The rate of the D3D device's vertical blanks (D3DDevice_SetVerticalBlankCallback), which pace the game's frames:
  * 60 Hz (the console's display) at HALO3_FPS=30, else HALO3_FPS (1000 for 0). The video mode keeps reporting 60 Hz: the

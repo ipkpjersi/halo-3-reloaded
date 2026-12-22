@@ -91,6 +91,76 @@ int main()
     CHECK(delivery.observe(144, ++blank) == 0);
     CHECK(delivery.observe(0, ++blank) == 0);
 
+    // An external limiter can lose less than one blank per short group.
+    // Sample both clocks, including integer counter rounding, for 8 seconds.
+    for (unsigned actual = 58; actual <= 60; ++actual) {
+        const long long frequency = 10000000;
+        s_frame_delivery short_only = {}, combined = {};
+        s_frame_cadence cadence = {};
+        for (unsigned i = 0; i <= 8 * actual; ++i) {
+            const long long now = i * frequency / actual;
+            const unsigned blank_index = i * 60 / actual;
+            const bool summary = cadence.observe(60, now, frequency);
+            CHECK(summary == (i > 0 && i % 60 == 0));
+            CHECK(short_only.observe(60, blank_index) == 0);
+            const bool expected = actual < 60 && i >= 120;
+            CHECK(combined.observe(60, blank_index, cadence.limited) == (expected ? 60u : 0u));
+            if (summary) {
+                CHECK(60.0 / cadence.mean > actual - 0.01 && 60.0 / cadence.mean < actual + 0.01);
+                CHECK(cadence.worst >= cadence.mean - 0.00001);
+            }
+        }
+        // A matched display already controls the clock.
+        CHECK(combined.observe(0, 0, cadence.limited) == 0);
+        // Finish any mixed window, then require recovery by the end of
+        // the first full window at the cap.
+        const unsigned recovery = (60 - cadence.samples) % 60 + 60;
+        for (unsigned i = 1; i <= recovery; ++i)
+            cadence.observe(60, 8 * frequency + i * frequency / 60, frequency);
+        CHECK(!cadence.limited);
+    }
+
+    // One target interval = 1000 ticks. Separate a small steady deficit
+    // from 59.94 Hz rounding, regular stalls and uneven delivery.
+    {
+        s_frame_cadence cadence = {};
+        long long now = 0;
+        cadence.observe(60, now, 60000);
+        for (unsigned i = 0; i < 180; ++i) {
+            cadence.observe(60, now += 1001, 60000);
+            CHECK(!cadence.limited);
+        }
+        for (unsigned i = 0; i < 180; ++i) {
+            cadence.observe(60, now += i % 60 ? 1000 : 3000, 60000);
+            CHECK(!cadence.limited);
+        }
+        for (unsigned i = 0; i < 180; ++i) {
+            cadence.observe(60, now += i % 2 ? 880 : 1190, 60000);
+            CHECK(!cadence.limited);
+        }
+        for (unsigned i = 0; i < 120; ++i)
+            cadence.observe(60, now += i % 2 ? 1010 : 1060, 60000);
+        CHECK(cadence.limited);
+        for (unsigned i = 0; i < 60; ++i)
+            cadence.observe(60, now += i ? 1035 : 5000, 60000);
+        CHECK(cadence.limited);
+        cadence.observe(144, ++now, 144000);
+        CHECK(!cadence.limited && !cadence.samples);
+        for (unsigned i = 0; i < 288; ++i)
+            cadence.observe(144, now += 1015, 144000);
+        CHECK(cadence.limited);
+        cadence.observe(144, now += 144000, 144000);
+        CHECK(!cadence.limited && !cadence.samples);
+        cadence.observe(144, now - 100, 144000);
+        CHECK(!cadence.samples);
+        cadence.observe(0, now, 144000);
+        CHECK(!cadence.rate);
+        cadence.observe(30, now, 144000);
+        CHECK(!cadence.rate);
+        cadence.observe(60, now, 0);
+        CHECK(!cadence.rate);
+    }
+
     CHECK(use_wall_clock(0, 0, false, 1));
     CHECK(!use_wall_clock(1000, 0, false, 1));
     CHECK(!use_wall_clock(30, 30, true, 2));
