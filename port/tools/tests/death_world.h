@@ -1,8 +1,7 @@
 // Only the player statistics and four-entry damage record layouts above come
 // from the headers. Player handles carry a generation, unit slots are dense.
 constexpr int NONE=-1;
-using e_game_team=int;
-constexpr int _game_team_none=-1;
+enum e_game_team { _game_team_none=-1, red=0, blue=1 };
 enum { _statborg_entry_kills, _statborg_entry_deaths, _statborg_entry_suicides,
        _statborg_entry_betrayals, _statborg_entry_assists };
 enum { _game_results_player_vs_player_statistic_kills, _game_results_player_vs_player_statistic_deaths,
@@ -10,7 +9,8 @@ enum { _game_results_player_vs_player_statistic_kills, _game_results_player_vs_p
 constexpr long handle(int slot) { return slot<0 ? NONE : 0x10000+slot; }
 long datum_index_to_absolute_index(long i) { return i&0xffff; }
 struct player_datum {
-    short identifier;
+    short identifier,lives,airborne_ticks;
+    int respawn_timer,respawn_penalty_ticks,flags,last_death_round_ticks;
     long unit_index,respawn_player_index;
     struct { struct { union { int team_index,team; }; } host; } configuration;
 } roster[8];
@@ -18,7 +18,10 @@ struct unit_datum {
     long definition_index;
     struct { long parent_object_index; unsigned long damage_flags; } object;
     struct {
-        long player_index,team,driver_object_index,gunner_object_index,killing_spree_time,killing_spree_count;
+        short parent_seat_index,current_weapon_index;
+        long weapon_object_indices[4];
+        e_game_team team;
+        long player_index,driver_object_index,gunner_object_index,killing_spree_time,killing_spree_count;
         s_unit_damage_record damage_records[4];
         unsigned char damage_record_flags[4];
     } unit;
@@ -47,10 +50,12 @@ int tick,hz;
 long game_time_get() { return tick; }
 long game_seconds_to_ticks_round(float f) { return long(f*hz+.5f); }
 float game_ticks_to_seconds(float t) { return t/hz; }
-struct Game { struct { int game_mode,determinism_version; } options; } game;
+struct Game { struct { int game_mode,determinism_version,game_simulation; } options; } game;
 struct Allegiance { unsigned long enemy_bits[8]; } allegiance;
 struct Mapping { int player_input_user_mapping[8]; } mapping;
-struct Globals { long game_engine_index,flags; } globals;
+struct s_game_engine_globals {
+    long game_engine_index,flags,round_start_time,active_teams,shared_team_lives[8];
+} globals,*game_engine_globals=&globals;
 struct Cache { long time; } g_game_engine_score_cache[2];
 auto tls_game_globals() { return &game; }
 auto tls_game_allegiance_globals() { return &allegiance; }
@@ -59,12 +64,16 @@ auto tls_player_mapping_globals() { return &mapping; }
 bool game_engine_running() { return true; }
 struct Observations {
     long killer,source,victim,info,inserted,grief,update_player,update_mask;
-    bool betrayal,direct;
+    bool betrayal;
+    long message,notice_flags,spree,event_cause,event_victim;
+    int time_messages[46],respawns,shared_updates;
     int notifications,pvp[2],counters[8][5],by_damage[8][5],assist_callbacks[8];
     int order,notify_order,death_order,assist_order,kill_order;
 } seen;
 struct c_game_engine {
-    bool team_is_enemy(int,int) const;
+    bool team_is_enemy(e_game_team,e_game_team) const;
+    long player_killed_player_get_kill_message(long,long,bool) const;
+    void player_killed_player(long,long,long,bool,KillFlags,long) const;
     long get_type() const { return globals.game_engine_index; }
     void player_assisted_with_kill(long i) const { ++seen.assist_callbacks[i&65535]; }
 } engine,*game_engines[11];
@@ -103,10 +112,4 @@ void game_results_insert_kill_event(long killer,long victim,unsigned char info) 
 void game_results_player_vs_player_statistic_increment(long a,long b,int kind,int n) {
     assert(n==1 && (kind==0 ? a : b)==(seen.killer&65535) && (kind==0 ? b : a)==0);
     ++seen.pvp[kind];
-}
-void game_engine_notify_player_killed(long killer,long source,long victim,bool betrayal,unsigned char info,bool direct) {
-    ++seen.notifications;
-    seen.notify_order=++seen.order;
-    seen.killer=killer; seen.source=source; seen.victim=victim;
-    seen.betrayal=betrayal; seen.info=info; seen.direct=direct;
 }

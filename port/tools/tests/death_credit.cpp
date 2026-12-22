@@ -1,30 +1,47 @@
-#include <cassert>
+#include <cstdlib>
+// Report a failing case to the test runner without a Windows assertion dialog.
+#define assert(condition) do { if (!(condition)) { \
+    std::fprintf(stderr,"%s:%d failed %s\n",__FILE__,__LINE__,#condition); std::exit(1); \
+} } while (false)
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include "objects/damage_reporting_types.h"
+#include "game/game_engine_kill_flags_types.h"
+#include "game/game_results_damage_type_description_types.h"
+template<class E,class T,int N> struct c_flags {
+    T bits;
+    c_flags(T value=0):bits(value) {}
+    void clear() { bits=0; }
+    void set(E bit,bool on) { if (on) bits|=1L<<bit; else bits&=~(1L<<bit); }
+    bool test(E bit) const { return (bits&(1L<<bit))!=0; }
+    T get_unsafe() const { return bits; }
+};
+using KillFlags=c_flags<e_game_engine_kill_flags,long,24>;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wsign-compare"
 #include "decisions.inc"
 #pragma clang diagnostic pop
 
 constexpr int sniper=(14<<2)|1;
-int team(int slot) { return slot<0 ? NONE : roster[slot].configuration.host.team_index; }
+e_game_team team(int slot) { return slot<0 ? _game_team_none : e_game_team(roster[slot].configuration.host.team_index); }
 void reset(int rate=30) {
     hz=rate; tick=hz*100;
-    game.options={2,2}; globals={1,8}; game_engines[1]=&engine;
-    seen={}; seen.inserted=seen.grief=seen.killer=NONE;
+    game.options={2,2,5}; globals={}; globals.game_engine_index=1; globals.flags=8;
+    globals.active_teams=3; override_message_id=NONE; game_engines[1]=&engine;
+    seen={}; seen.message=seen.event_cause=seen.inserted=seen.grief=seen.killer=NONE;
     tracker={};
     for (int i=0;i<10;++i) {
         objects[i]={0,units+i};
         auto &u=units[i]; u={};
         u.object.parent_object_index=NONE;
+        u.unit.parent_seat_index=u.unit.current_weapon_index=NONE;
         u.unit.player_index=i<8 ? handle(i) : NONE;
         u.unit.driver_object_index=u.unit.gunner_object_index=u.unit.killing_spree_time=NONE;
         for (auto &r:u.unit.damage_records) r={~0UL,0,NONE,NONE};
         if (i>=8) continue;
-        auto &p=roster[i]; p={}; p.identifier=1; p.unit_index=i; p.respawn_player_index=NONE;
-        p.configuration.host.team_index=u.unit.team=(i==0 || i==4 ? 0 : 1);
+        auto &p=roster[i]; p={}; p.identifier=1; p.lives=NONE; p.unit_index=i; p.respawn_player_index=NONE;
+        p.configuration.host.team_index=u.unit.team=(i==0 || i==4 ? red : blue);
         mapping.player_input_user_mapping[i]=NONE;
         tracker.stats[i].last_kill_time=NONE;
     }
@@ -61,7 +78,7 @@ void expect(int credit,int assists=0,bool exempt=false) {
 }
 void direct_credit() {
     reset(); finish(1);
-    expect(1); assert(seen.source==NONE && seen.direct && seen.info==sniper);
+    expect(1); assert(seen.source==NONE && seen.info==sniper);
     assert(seen.by_damage[1][0]==15 && seen.by_damage[1][4]==15 && seen.by_damage[0][1]==15);
     reset(); hit(2,100); hit(1,10); finish(1,90);
     expect(1,1<<2); assert(seen.source==1 && seen.info==sniper);
@@ -97,7 +114,7 @@ void indirect_credit() {
     assert(roster[0].respawn_player_index==NONE);
     for (int slot:{NONE,0,4}) {
         reset(); hit(2,30,1); hit(1,60,2); finish(slot);
-        expect(1,1<<2); assert(!seen.direct && !seen.info && seen.source==1);
+        expect(1,1<<2); assert(!seen.info && seen.source==1);
         assert(seen.by_damage[1][0]==1 && !seen.by_damage[1][4]);
     }
     reset(); hit(0,60); hit(2,25); finish(0);
@@ -148,7 +165,61 @@ void driver_assist() {
     reset(); roster[1].unit_index=NONE; units[1].unit.driver_object_index=2;
     finish(1); expect(1);
 }
+void notices() {
+    reset(); finish(NONE); expect(NONE);
+    assert(seen.message==13 && seen.event_cause==NONE && seen.event_victim==handle(0));
+    reset(); finish(NONE,10,false,1<<2); expect(NONE); assert(seen.message==35);
+    for (int code:{33,58}) {
+        reset(); finish(NONE,10,false,code<<2); expect(NONE);
+        assert(seen.message==NONE && seen.respawns==1);
+    }
+    reset(); finish(0); expect(0);
+    assert(seen.message==1 && roster[0].respawn_penalty_ticks==3*hz);
+    reset(); finish(4); expect(4);
+    assert(seen.message==2 && roster[4].respawn_penalty_ticks==7*hz);
+    reset(); finish(4,100,true); expect(4,0,true);
+    assert(seen.message==2 && roster[4].respawn_penalty_ticks==7*hz);
+    reset(); roster[0].respawn_timer=1; finish(4); expect(4);
+    assert(seen.message==2 && roster[4].respawn_penalty_ticks==0);
+    reset(); hit(1,20); finish(0); expect(1);
+    assert(seen.message==0 && !roster[0].respawn_penalty_ticks && !seen.notice_flags);
+    reset(); finish(1); expect(1);
+    assert(seen.message==43 && seen.event_cause==handle(1) && seen.time_messages[41]==1);
+    assert(seen.notice_flags==(1<<_game_engine_kill_flag_headshot) && seen.spree==1);
+    reset(); finish(1,100,false,(3<<2)|2); expect(1);
+    assert(seen.message==44 && seen.notice_flags==3 && seen.time_messages[42]==1);
+    reset(); finish(1,100,false,(27<<2)|2); expect(1);
+    assert(seen.message==42 && seen.notice_flags==(1<<_game_engine_kill_flag_sticky));
+    reset(); finish(1,100,false,2<<2); expect(1);
+    assert(seen.message==36 && seen.notice_flags==(1<<_game_engine_kill_flag_splatter));
+    reset(); override_message_id=77; finish(1); expect(1); assert(seen.message==77);
+    for (int rate:{30,60}) {
+        // PC delay. A missing current unit alone does not grant this message.
+        // With float(1/60), three ticks round slightly above 0.05f.
+        const int first=rate==30 ? 2 : 3;
+        for (int ticks:{first-1,first,first+1}) {
+            reset(rate); roster[1].unit_index=NONE; roster[1].airborne_ticks=ticks;
+            finish(1); expect(1);
+            assert(seen.message==(ticks>=first ? 51 : 43));
+            assert(seen.time_messages[37]==(ticks>=first));
+        }
+        reset(rate); roster[1].unit_index=NONE; roster[1].airborne_ticks=rate;
+        hit(1,20); finish(NONE); expect(1);
+        assert(seen.message==0 && !seen.time_messages[37]);
+    }
+    reset(); roster[0].lives=1; globals.shared_team_lives[0]=2; finish(1); expect(1);
+    assert(roster[0].lives==1 && globals.shared_team_lives[0]==1 && seen.shared_updates==1);
+    assert(seen.update_mask==0x200 && seen.respawns==1);
+    reset(); roster[0].lives=1; finish(1); expect(1);
+    assert(roster[0].lives==0 && !seen.shared_updates);
+    reset(); roster[0].lives=2; globals.shared_team_lives[0]=2; finish(1); expect(1);
+    assert(roster[0].lives==1 && !seen.shared_updates);
+    // Deliberate direct notification, bypassing the normal predicted aftermath gate.
+    reset(); game.options.game_simulation=4; roster[0].lives=1;
+    game_engine_notify_player_killed(handle(1),NONE,handle(0),false,sniper,true);
+    assert(roster[0].lives==1 && seen.message==NONE && seen.notifications==1 && seen.respawns==1);
+}
 int main() {
-    direct_credit(); indirect_credit(); boundaries(); history(); driver_assist();
-    std::puts("Killer selection, damage history, deaths, assists, driver credit and timing passed");
+    direct_credit(); indirect_credit(); boundaries(); history(); driver_assist(); notices();
+    std::puts("Killer selection, damage history, deaths, assists, driver credit, timing and notices passed");
 }
