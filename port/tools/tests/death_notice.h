@@ -27,10 +27,11 @@ void game_engine_handle_time_messages(int id,long,long,long,int *) {
 }
 void simulation_action_game_engine_globals_update(long mask) { assert(mask==2); ++seen.shared_updates; }
 void game_engine_setup_player_for_respawn(long i) { assert(i==handle(0)); ++seen.respawns; }
-bool game_engine_are_players_tied() { return true; }
 #ifdef SCORE_LIST
+bool game_engine_are_players_tied();
 long game_engine_get_player_place(long);
 #else
+bool game_engine_are_players_tied() { return true; }
 long game_engine_get_player_place(long) { return 1; }
 #endif
 long game_engine_teams_get_number_of_players_alive(int) { return 2; }

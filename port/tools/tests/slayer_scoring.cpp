@@ -3,6 +3,8 @@
 
 void start(bool teams=true) {
     reset();
+    stat_entity.entity_index=12; stat_index=0; coop=false;
+    standings={};
     limited=false; starting=true; pending_start=false; session_count=0;
     for (int i=0;i<8;++i) roster[i].player_identifier=i;
     slots=5; in_round=true; game.game_finished=0;
@@ -11,7 +13,7 @@ void start(bool teams=true) {
     rules.team_scoring_method=_team_scoring_method_sum;
     slayer.initialize();
     logbook={};
-    for (auto &cache:g_game_engine_score_cache) cache.time=tick;
+    for (auto &cache:g_game_engine_score_cache) cache.time=NONE;
 }
 int points(int i) { return game_engine_get_player_score(handle(i),false); }
 int total(int t) { return game_engine_get_scores_player_score(t,false); }
@@ -155,6 +157,7 @@ void updates() {
     assert(delta==0x1020002 && snapshot.flag && snapshot.players[1].flag && snapshot.teams[blue].flag);
     assert(build(snapshot,0x1ffffff)==0);
     start(); game.options.game_simulation=4;
+    for (auto &cache:g_game_engine_score_cache) cache.time=tick;
     assert(!stats_entity.update_game_entity(41,requested,sizeof(snapshot),&snapshot));
     assert(!points(1) && !tracker.update_mask && g_game_engine_score_cache[0].time==tick);
     assert(stats_entity.update_game_entity(42,1<<1,sizeof(snapshot),&snapshot));
@@ -175,6 +178,6 @@ void updates() {
 
 int main() {
     attribution(); bonuses(); gates(); team_rules(); rounds(); updates();
-    team_board(); tie_breaks(); board_edges();
+    team_board(); tie_breaks(); board_edges(); final_results(); request_gates();
     std::puts("Slayer points, assists, team totals, round locks, updates and scoreboard rows passed");
 }

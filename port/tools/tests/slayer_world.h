@@ -45,14 +45,24 @@ long player_try_and_get_player_index_from_absolute_player_index(long i) {
 template<class T> T *datum_get_typed(s_data_array *a,long i) { return datum_get<T>(a,i); }
 template<class T> struct c_data_iterator {
     int slot;
-    void begin(s_data_array *) { slot=-1; }
+    void begin(s_data_array * = nullptr) { slot=-1; }
     bool next() { return ++slot<slots; }
     T *get_datum() { return roster+slot; }
     long get_index() { return handle(slot); }
 };
 using c_player_in_game_iterator=c_data_iterator<player_datum>;
 void default_player_iterator_begin(c_player_in_game_iterator *it) { it->begin(player_data); }
-void simulation_action_game_statborg_update(unsigned long mask) { logbook.requested|=mask; ++logbook.changes; }
+void simulation_action_game_statborg_update(unsigned long);
+struct s_simulation_gamestate_entity_datum { long entity_index; } stat_entity;
+struct EntityTable { void *data; } entity_table{&stat_entity}, *g_simulation_gamestate_entity_data=&entity_table;
+bool coop;
+int stat_index;
+long game_engine_globals_get_statborg_gamestate_index() { return stat_index; }
+bool game_is_cooperative() { return coop; }
+void simulation_entity_update(long entity,long view,unsigned long mask) {
+    assert(entity==12 && view==NONE);
+    logbook.requested|=mask; ++logbook.changes;
+}
 void game_results_statistic_set(long player,int team,int stat,long value) {
     assert(stat>=0 && stat<16);
     if (player!=NONE) { assert(player>=0 && player<8); logbook.player[player][stat]=value; }

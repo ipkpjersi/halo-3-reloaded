@@ -110,3 +110,59 @@ void board_edges() {
     d=rows_for();
     assert(d.rows[0].player_index==handle(0) && d.rows[0].place==1 && d.rows[1].place==0);
 }
+
+void final_results() {
+    board_start(true,5);
+    slayer.m_assist_points=2; hit(2,50); finish(1);
+    game.game_finished=1; tracker.stats_reset_for_round_switch(); tracker.m_finalized=true;
+    game_engine_update_score_and_standing();
+    assert(standings.team[blue].writes==1 && standings.team[blue].score==3 && standings.team[blue].place==0);
+    assert(standings.team[red].writes==1 && standings.team[red].score==0 && standings.team[red].place==1);
+    assert(standings.player[1].score==1 && standings.player[1].place==1 && standings.player[2].score==2);
+    assert(logbook.player[1][2] && logbook.player[2][2] && logbook.player[3][2] && !logbook.player[0][2]);
+    auto d=rows_for();
+    assert(row(d,1).place==0 && row(d,1).score==1);
+    board_start(true,1);
+    game.game_finished=1; tracker.m_finalized=true;
+    game_engine_update_score_and_standing();
+    assert(standings.team[blue].writes==1 && standings.team[red].writes==1 && !logbook.player[0][2]);
+    board_start(false,3);
+    tracker.players[0].pending=tracker.players[1].pending=4;
+    tracker.players[2].pending=3;
+    game.game_finished=1; tracker.stats_reset_for_round_switch(); tracker.m_finalized=true;
+    game_engine_update_score_and_standing();
+    assert(standings.player[0].place==0 && standings.player[1].place==0 && standings.player[2].place==2);
+    assert(logbook.player[0][2]==1 && logbook.player[1][2]==1 && !logbook.player[2][2]);
+    assert(!game_engine_are_players_tied() && game_engine_choose_winner_index()==NONE);
+    board_start(false,2);
+    game.game_finished=1; tracker.m_finalized=true;
+    game_engine_update_score_and_standing();
+    assert(game_engine_are_players_tied() && !logbook.player[0][2] && !logbook.player[1][2]);
+    board_start(false,1);
+    game_engine_update_score_and_standing();
+    assert(!game_engine_are_players_tied() && logbook.player[0][2]);
+    board_start(false,2);
+    roster[1].flags=2; game_engine_update_score_and_standing();
+    assert(standings.player[1].writes==1 && !logbook.player[1][1] && !logbook.player[1][2]);
+}
+void request_gates() {
+    for (int test=0;test<5;++test) {
+        start();
+        if (test==0) game.options.game_simulation=1;
+        if (test==1) coop=true;
+        if (test==2) stat_entity.entity_index=NONE;
+        if (test==3) stat_index=NONE;
+        if (test==4) game.options.game_simulation=4;
+        tracker.adjust_player_stat(1,_statborg_entry_kills,1,8,true);
+        assert(!logbook.requested && tracker.m_player_stats[1][2]==1 && tracker.m_team_stats[blue][2]==1);
+    }
+    start(); roster[0].lives=1; globals.shared_team_lives[0]=1;
+    finish(1);
+    assert(seen.shared_updates==1 && points(1)==1 && roster[0].lives==1);
+    unit_record_damage(0,10,0,true,handle(1),blue,1,56);
+    assert(points(1)==1 && units[1].unit.killing_spree_count==1);
+    start(); slayer.m_leader_killed_points=3;
+    game_engine_adjust_player_score(handle(0),2);
+    finish(1);
+    assert(points(1)==4 && (seen.notice_flags&(1<<_game_engine_kill_flag_leader)));
+}

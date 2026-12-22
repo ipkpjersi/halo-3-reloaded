@@ -20,6 +20,10 @@ FUNCTIONS = {
         "game_engine_adjust_team_score_for_composition", "game_engine_get_scores_player_score",
         "game_engine_get_player_score", "game_engine_player_is_out_of_lives",
         "game_engine_use_final_scores", "game_engine_get_player_place", "game_engine_find_team_place",
+        "game_engine_team_activity_valid", "game_team_out_of_range", "team_is_ever_active",
+        "game_engine_get_team_place_inline", "game_engine_are_players_tied_place",
+        "game_engine_are_teams_tied", "game_engine_are_players_tied",
+        "game_engine_score_list_mode", "game_engine_update_score_and_standing",
         "game_engine_choose_winner_index", "game_engine_compare_teams", "game_engine_compare_players",
     ),
     "blamlibxbox/game_engine_scoring.cpp": (
@@ -38,6 +42,10 @@ FUNCTIONS = {
         "scoreboard_team_is_ever_active", "gui_screen_scoreboard_is_starting_up",
         "c_gui_scoreboard_data::scoreboard_sort_proc", "c_gui_scoreboard_data::update_for_scoreboard_mode",
         "c_gui_scoreboard_data::update",
+    ),
+    "networkinglibxbox/simulation_game_action.cpp": (
+        "simulation_game_action_in_range", "simulation_game_action_not_idle",
+        "simulation_action_game_statborg_update",
     ),
     "networkinglibxbox/simulation_game_statborg.cpp": (
         "c_simulation_game_statborg_entity_definition::build_updated_state_data",

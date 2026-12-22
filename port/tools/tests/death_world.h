@@ -60,7 +60,8 @@ int tick,hz;
 long game_time_get() { return tick; }
 long game_seconds_to_ticks_round(float f) { return long(f*hz+.5f); }
 float game_ticks_to_seconds(float t) { return t/hz; }
-struct Game { struct { int game_mode,determinism_version,game_simulation; } options; int game_finished; } game;
+struct Game { struct { int game_mode,determinism_version; union { int game_simulation,simulation_type; }; } options;
+    union { int game_finished,game_finished_state; }; } game;
 struct Allegiance { unsigned long enemy_bits[8]; } allegiance;
 struct Mapping { int player_input_user_mapping[8]; } mapping;
 struct Observations {

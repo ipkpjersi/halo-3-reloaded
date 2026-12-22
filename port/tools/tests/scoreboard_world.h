@@ -54,3 +54,15 @@ void gui_scoreboard_data_add_row(c_gui_scoreboard_data *d,long type,long index,l
     assert(d->count<24);
     d->rows[d->count++]={type,index,session,team,label(place),label(score),label(round_score),dead,left};
 }
+
+auto *game_globals=&game;
+constexpr int _game_results_statistic_games_completed=1,_game_results_statistic_games_won=2;
+struct Standing { int writes; long score,place; };
+struct FinalResults { Standing player[8],team[8]; } standings;
+void game_results_set_final_player_score_and_standing(long slot,long score,long place) {
+    assert(slot>=0 && slot<8);
+    auto &s=standings.player[slot]; s={s.writes+1,score,place};
+}
+void game_results_set_final_team_score_and_standing(e_game_team team,long score,long place) {
+    auto &s=standings.team[team]; s={s.writes+1,score,place};
+}

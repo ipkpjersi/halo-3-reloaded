@@ -27,7 +27,7 @@ constexpr int sniper=(14<<2)|1;
 e_game_team team(int slot) { return slot<0 ? _game_team_none : e_game_team(roster[slot].configuration.host.team_index); }
 void reset(int rate=30) {
     hz=rate; tick=hz*100;
-    game.options={2,2,5}; globals={}; globals.game_engine_index=1; globals.flags=8;
+    game.options={2,2,{5}}; globals={}; globals.game_engine_index=1; globals.flags=8;
     globals.active_teams=3; override_message_id=NONE; game_engines[1]=&engine;
     seen={}; seen.message=seen.event_cause=seen.inserted=seen.grief=seen.killer=NONE;
     tracker={};
