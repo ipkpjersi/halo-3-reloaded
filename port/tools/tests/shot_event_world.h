@@ -38,7 +38,7 @@ struct Config { struct { long delay_msec; } event_relevance[1]; } g_network_conf
 struct Identity { real_vector3d forward; } k_real_math_identity_matrix_storage;
 struct Player { int machine_index; } player;
 struct Cases {
-    bool cooperative,local,ready,maximum,missing_ref,lost_target;
+    bool cooperative,local,ready,maximum,missing_ref,lost_target,allocation_failure;
     long inventory;
 } input;
 struct Observations {
@@ -46,6 +46,7 @@ struct Observations {
     long reference,delay,forced,count,unit,object;
     unsigned long mask;
     bool predicted;
+    int effect_ids[4], sounds, material_lookups, deterministic;
     float x;
     s_simulation_weapon_fire_event_data event;
     s_predicted_weapon_fire_data hints[4];
@@ -76,12 +77,17 @@ long simulation_game_events_machine_identifier(long i) { return i; }
 long datum_index_to_absolute_index(long i) { assert(i>=0 && i<5); return i; }
 s_object_header *object_header_get(long i) { return headers+datum_index_to_absolute_index(i); }
 void *object_get_and_verify_type(long i,unsigned long) { return object_header_get(i)->datum; }
-void *tag_get(long,long) { return &definition; }
+struct EffectTag { long index; };
+struct projectile_definition {
+    struct { EffectTag material_effects; } object;
+    EffectTag detonation_started,object_impact_effect,impact_effect;
+} projectile;
+void *tag_get(long group,long) { return group ? (void *)&definition : (void *)&projectile; }
 long weapon_get_owner_unit_inventory_index(long) { return input.inventory; }
 long vehicle_get_ultimate_parent(long i) { return i; }
 long simulation_object_get_predictive_entity_internal(long i,bool) { return i==3 ? 103 : NONE; }
 long simulation_object_get_authoritative_entity_internal(long i,bool) { return i==3 ? 203 : NONE; }
-long simulation_entity_get_gamestate_index(long i) { return input.lost_target ? NONE : 10+i%100; }
+long simulation_entity_get_gamestate_index(long i) { return input.lost_target && i%100==3 ? NONE : 10+i%100; }
 long simulation_gamestate_entity_get_object_index(long i) { return i>=11 && i<=14 ? i-10 : NONE; }
 void simulation_game_build_predicted_aim_assist(const s_aim_assist_targeting_result *a,s_player_predicted_aim_assist *p) {
     p->target=a->target_object_index;
@@ -93,7 +99,11 @@ void simulation_event_build_entity_reference_indices(long n,const long *referenc
     assert(n==1 && cap==2);
     indices[0]=input.missing_ref ? NONE : 100+references[0];
 }
+struct s_replication_allocation_block;
+struct c_simulation_type_collection;
 struct c_simulation_event_handler {
+    c_simulation_type_collection *m_type_collection;
+    void process_incoming_event(long,const long *,long,s_replication_allocation_block *);
     void send_event(e_simulation_event_type,long n,long *ref,unsigned long mask,long size,const void *payload,long time) {
         assert(n==1 && size==sizeof(seen.event));
         seen.sent++; seen.reference=ref[0]; seen.mask=mask; seen.delay=time;
@@ -102,25 +112,27 @@ struct c_simulation_event_handler {
 };
 struct Distributed { c_simulation_event_handler event_handler; } distributed;
 struct Watcher { long get_machine_index_by_identifier(long i) { return i; } } watcher;
+struct s_simulation_queue_element;
 struct c_simulation_world {
+    void simulation_queue_allocate(int,long,s_simulation_queue_element **);
+    void simulation_queue_enqueue(s_simulation_queue_element *);
     int m_world_type;
     Distributed *m_distributed_world;
     Watcher *m_watcher;
     bool is_distributed() { return m_world_type==7 || m_world_type==8; }
 } world;
 c_simulation_world *simulation_game_events_get_world() { return &world; }
-void simulation_queue_event_insert(e_simulation_event_type,long n,long *ref,long size,void *payload) {
-    assert(n==1 && size==sizeof(seen.event));
-    seen.queued++; seen.reference=ref[0];
-    seen.event=*static_cast<s_simulation_weapon_fire_event_data *>(payload);
-}
-
 template<class T,int N> struct c_static_array {
     T entries[N];
     T &operator[](int i) { assert(i>=0 && i<N); return entries[i]; }
     T *get_elements() { return entries; }
 };
+struct c_bitstream;
 struct c_simulation_weapon_fire_event_definition {
+    long number_of_entity_references();
+    long payload_size();
+    void event_payload_encode(long,const void *,c_bitstream *,bool);
+    bool event_payload_decode(long,void *,c_bitstream *,bool);
     void prepare_event_data_for_gameworld(long,void *);
     bool apply_game_event(long,const long *,long,const void *);
 } receiver;
@@ -152,11 +164,38 @@ struct c_simulation_projectile_object_impact_effect_event_definition {
 } object_effect;
 struct c_global_material_type { long m_index; };
 bool tag_try_and_get_unsafe(long,long i) { return i==0; }
-c_global_material_type simulation_game_projectiles_material_from_index(long i) { return {i==7 ? 7 : NONE}; }
-real_matrix4x3 *simulation_game_projectiles_object_node_matrices(long i,long *n) {
-    assert(i==3); *n=1; return target.nodes;
+struct Materials { int material_count; } materials{8}, *global_game_globals=&materials;
+object_datum *simulation_game_projectiles_object_datum(long i) { assert(i==3); return &target; }
+enum { _effect_creation_node_bit, _effect_creation_deterministic_bit, _effect_type_impact,
+       _effect_type_attach, _sweetener_size_small };
+struct s_location {};
+struct s_effect_vector {};
+struct s_effect_creation_data {
+    struct Flags {
+        int value;
+        void clear() { value=0; }
+        void set(int i,bool b) { assert(b); value|=1<<i; }
+    } m_flags;
+    long structure_bsp_index,node_index,effect_vector_count,definition_index;
+    float scale_a,scale_b;
+    s_effect_vector *effect_vectors;
+};
+struct Sound { real_point3d position; int rotation; real_vector3d velocity; };
+struct s_projectile_sound_data { Sound sound; s_location location; };
+real_vector3d zero{}, *global_zero_vector3d=&zero;
+const c_global_material_type k_global_material_type_invalid{NONE};
+void scenario_location_from_point(s_location *,const real_point3d *p) { seen.x=p->x; }
+void build_common_effect_vectors(const real_point3d *,const real_vector3d *,const real_vector3d *,s_effect_vector *) {}
+void effect_creation_data_initialize(s_effect_creation_data *d) { *d={}; }
+void material_effect_find_effects(bool,const real_point3d *,long,c_global_material_type,c_global_material_type,
+                                  bool,int,int,long *ids) {
+    ++seen.material_lookups; ids[0]=60; ids[3]=61; ids[5]=62;
 }
-void projectile_create_scaled_impact_effect(long,float,float,const real_vector3d *,const real_point3d *p,
-        const real_vector3d *,c_global_material_type,bool attached,long i,long,bool,bool) {
-    assert(attached==(i==3)); ++seen.effects; seen.x=p->x; seen.object=i;
+void effect_new_from_creation_data(s_effect_creation_data *d) {
+    assert(d->effect_vector_count==7 && seen.effects<4);
+    seen.object=(d->m_flags.value&1) ? d->structure_bsp_index : NONE;
+    seen.deterministic+=(d->m_flags.value>>1)&1;
+    seen.effect_ids[seen.effects++]=d->definition_index;
 }
+void projectiles_impact_sound_rotation(int *,const real_vector3d *) {}
+void unattached_impulse_sound_new(long id,Sound *,float) { assert(id==60); ++seen.sounds; }

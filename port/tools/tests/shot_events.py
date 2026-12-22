@@ -14,10 +14,22 @@ FUNCTIONS = {
         "simulation_action_weapon_fire",
     ),
     "networkinglibxbox/simulation_game_weapons.cpp": (
+        "c_simulation_weapon_fire_event_definition::number_of_entity_references",
+        "c_simulation_weapon_fire_event_definition::payload_size",
+        "simulation_game_weapons_write_unit_vector", "simulation_game_weapons_read_unit_vector",
+        "c_simulation_weapon_fire_event_definition::event_payload_encode",
+        "c_simulation_weapon_fire_event_definition::event_payload_decode",
         "c_simulation_weapon_fire_event_definition::prepare_event_data_for_gameworld",
         "c_simulation_weapon_fire_event_definition::apply_game_event",
     ),
+    "networkinglibxbox/simulation_queue_events.cpp": (
+        "simulation_entity_references_get_gamestate_indices", "encode_event_to_buffer",
+        "simulation_queue_event_insert", "decode_event_from_buffer",
+    ),
+    "networkinglibxbox/simulation_world.cpp": ("simulation_queue_event_apply",),
+    "objectslibxbox/projectiles.cpp": ("projectile_create_scaled_impact_effect",),
     "networkinglibxbox/simulation_game_projectiles.cpp": (
+        "simulation_game_projectiles_object_node_matrices", "simulation_game_projectiles_material_from_index",
         "c_simulation_projectile_impact_effect_event_definition::apply_game_event",
         "c_simulation_projectile_object_impact_effect_event_definition::apply_game_event",
     ),
@@ -35,6 +47,10 @@ def records():
         result.append(text[text.index("struct s_simulation_" + first + "\n"):
                            text.index("struct s_simulation_" + after + "\n")])
     result.append((HERE / "shot_event_world.h").read_text(encoding="utf-8"))
+    result.append((HERE / "shot_queue.h").read_text(encoding="utf-8"))
+    handler = (ROOT / "include/simulation/simulation_event_handler_internals.h").read_text(encoding="utf-8")
+    start = handler.index("__forceinline void c_simulation_event_handler::process_incoming_event(")
+    result.append(handler[start:handler.index("\n}", start) + 2])
     return "\n".join(result) + "\n"
 
 
