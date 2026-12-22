@@ -10,6 +10,8 @@ Start with the question you need to answer. These notes follow the reconstructed
 | When can a mission script run, and which machine acts? | [Campaign script scheduling and dispatch](campaign.md) |
 | Why did a player move with no volume event? | [Trigger tests, player placement and Havok](placement.md) |
 | How does a biped go from unsupported to airborne? | [Fall timer, vertical velocity and landing](biped-motion.md) |
+| How does body type or tick length affect contact thresholds? | [Havok quality matrix and dispatcher cache](collision-quality.md) |
+| Which shape pair handler runs and which collider goes first? | [Agent registration and lookup](collision-dispatch.md) |
 | Which contacts can become support? | [World step and contact lifetime](havok-contacts.md) |
 | When can object and rigid-body velocities disagree? | [Motor dispatch and component activation](motor-tables.md) |
 | Which velocity does a peer see and how are corrections selected? | [Network position corrections](position-corrections.md) |
@@ -38,6 +40,8 @@ python -B port/tools/tests/test_hs_index.py
 python -B port/tools/motor_index.py
 python -B port/tools/tests/test_motor_index.py
 python -B port/tools/tests/biped_motion.py
+python -B port/tools/tests/collision_quality.py
+python -B port/tools/tests/collision_dispatch.py
 python -B port/tools/tests/ai_decisions.py
 python -B port/tools/behavior_index.py
 python -B port/tools/tests/test_behavior_index.py
