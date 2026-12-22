@@ -9,6 +9,7 @@ Start with the question you need to answer. These notes follow the reconstructed
 | What about the 21 files without named address tags? | [Disc and TU2 matches, behaviour checks and confidence ratings](unit-reviews.md) |
 | How does reverse input become braking, and how does a tank turn? | [Gear changes, wheel requests, grip and damping](vehicle-reviews.md) |
 | Does a collision record mean a player took damage? | [Contact forces, boost, damage credit, prediction and melee](impact-reviews.md) |
+| Can two landed shots and the same kill yield different assists? | [Follow a shield break from the trigger to the Slayer scoreboard](trigger-to-score.md) |
 | What happens between pulling the trigger and creating a projectile? | [Eligibility, burst timing, ammo, reload, charge and multiplayer dispatch](weapon-firing.md) |
 | Which target gets hit, and can cover stop a blast? | [Projectile travel, first contact, penetration and damage replay](projectile-flight.md) |
 | Does seeing a hit mean the host counted it or dealt damage? | [Fire events, authority, impact effects and shot statistics](shot-registration.md) |

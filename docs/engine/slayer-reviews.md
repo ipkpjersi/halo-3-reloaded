@@ -2,6 +2,8 @@
 
 The [death credit pass](death-credit.md) identifies the killer and helpers. Slayer decides what each action is worth. The game stores kills, assists and points separately, combines scores according to team rules, then calculates places and orders the visible rows. A scoreboard investigation needs to check each of those decisions.
 
+See the [two-shooter replay](trigger-to-score.md) for a case where moving only the finisher closer changes a teammate's assist and a custom team score while preserving the kill.
+
 ## From credit to points
 
 ### Starting Slayer values

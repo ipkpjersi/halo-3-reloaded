@@ -4,6 +4,8 @@
 
 Run `python -B port/tools/tests/weapon_firing.py` from the checkout root. Add `--coverage` for the [per-function results](fixture-coverage.md). The [driver](../../port/tools/tests/weapon_firing.py) extracts the checkout's code and trigger, barrel, magazine and fire-result records. [Cases](../../port/tools/tests/weapon_firing.cpp) use fresh synthetic inputs. All examples describe this reconstruction.
 
+The [joined replay](trigger-to-score.md) follows the weapon's generated shot ID, placement and damage multiplier through impact to a second player's kill and the resulting Slayer score.
+
 ## Follow a single round
 
 | Question | Observation in the isolated test |

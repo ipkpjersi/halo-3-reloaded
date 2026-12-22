@@ -50,6 +50,19 @@ The firing fixture observed 308 of 630 reported outcomes in [`weapon_update`](..
 
 The vitality fixture entered [`object_cause_damage`](../../tu/objectslibxbox/damage.cpp#L3825) 655 times and observed 84 of 150 reported outcomes in its body. Examples of gaps include assassination eligibility, named parent regions and live passenger transfer. The tests use synthetic data and substitute calls into other systems. Entering every selected function says nothing about the unselected functions, actual maps, Xbox parity or how often a path runs in play.
 
+## Joined replay
+
+Run `python -B port/tools/tests/trigger_score.py --coverage` for the [two-shooter replay](trigger-to-score.md). Four temporary executables pass observed values forward. The report's first column identifies the stage. The ordinary fixture test cases never run in this profile.
+
+| Stage | Selected functions entered | Condition outcomes seen / reported |
+| --- | ---: | ---: |
+| FIRE | 33 of 98 | 357 / 2,084 |
+| FLIGHT | 31 of 67 | 214 / 1,104 |
+| DAMAGE | 39 of 69 | 315 / 1,190 |
+| SCORE | 69 of 93 | 549 / 1,502 |
+
+Across those stages 168 distinct functions ran in 18 source files. Four functions appeared in two stages. Two entered functions were absent from the ten separate suites above. [`unit_damage_aftermath_apply`](../../tu/objectslibxbox/units.cpp#L4713) reached 60 of 176 condition outcomes and [`game_engine_player_damaged_player`](../../tu/blamlibxbox/game_engine_notifications.cpp#L1126) reached 4 of 8. Each ran 20 times. The combined distinct count is 409 functions in 39 files. Both additional functions belong to files with existing scoped ratings.
+
 ## Read a row
 
 * `path`, `line` and `symbol` identify the original definition. `calls` counts function entries, including repeated calls in a single case.
