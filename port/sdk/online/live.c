@@ -2391,7 +2391,7 @@ static int register_player_for(u64 xuid, const char *gamertag, const char *token
     if (new_instance && token && token[0] && guide_ingame_wanted() && motd_begin()) {
         startup = (char *)lan_host_pages_alloc(MOTD_RESPONSE_CAP);
         if (startup)
-            sb_str(&b, ",\"startupMotd\":true");
+            sb_str(&b, ",\"startupMotd\":true,\"startupPortrait\":true");
         else
             port_live_cancel_startup_motd();
     }

@@ -196,9 +196,14 @@ manager's other devices. The operator can reset a forgotten password without res
   break. Literal pipes take two bytes in the game. The optional image is a 476 × 190 baseline JPEG up to 60 KiB.
   Without an image, or after clearance or expiry, the corresponding files revert to the installed title storage.
   The game can cache them for ten minutes.
-- **Show full screen at startup** is off by default. It uses the same title, body and optional banner. Use at
-  most six lines of text, letting the game wrap long lines. Without an upload the popup is text only. The
-  first online player to sign in on an updated client requests the current snapshot on registration. The
+- **Show full screen at startup** is off by default. The New Transmission screen puts the announcement on
+  the right and artwork on the left. Use at most six lines of text, letting the game wrap long lines.
+  With `startupPopup: true`, the manager API accepts an optional `startupImage` on publish or schedule.
+  Supply a base64-encoded 320 × 480 baseline RGB JPEG up to 60 KiB. Keep important details out of the
+  rightmost 48 pixels where the panel overlaps. Clients requesting `startupPortrait: true` receive this
+  portrait when available. Otherwise the popup uses the uncut Service Record banner (`image`) or text
+  alone. The Service Record always uses its own wide image.
+  The first online player to sign in on an updated client requests the current snapshot on registration. The
   popup waits for the intro, loading screen and other Guide dialogs to finish. Dismiss it with Continue
   (A, Enter or a click), B or Escape. It appears at most once per game launch, even with split-screen users.
   A late response after the first main menu closes cannot open the popup. Editing or clearing an announcement
@@ -214,7 +219,7 @@ manager's other devices. The operator can reset a forgotten password without res
 `DATA_DIR/motd.json` holds the current and queued content. Changes use an atomic replacement and are logged by
 manager and action. The editor reads and writes `/admin/v1/motd` with a manager session and sends the last
 revision on every write. A stale edit gets HTTP 409. Refresh and review the new state before publishing again.
-Only the active short notification appears on `/status`. The full text and image go through title storage.
+Only the active short notification appears on `/status`. Title storage serves the text and wide banner.
 For a publication with `startupPopup: true`, a signed-in Halo 3 client sending both `newInstance: true` and
 `startupMotd: true` to `POST /xlive/v1/players` also receives `startupMotd` with the title, a base64 UTF-8
 body (`body64`), optional base64 JPEG (`image`), matching `broadcastId` and remaining `validForMs` when

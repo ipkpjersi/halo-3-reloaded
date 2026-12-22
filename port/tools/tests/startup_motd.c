@@ -37,6 +37,7 @@ static int live_http_request_auth(const char *method, const char *path, const ch
 {
     assert(!strcmp(method, "POST") && !strcmp(path, "/xlive/v1/players"));
     asked = strstr(body, "\"startupMotd\":true") != NULL;
+    assert(asked == (strstr(body, "\"startupPortrait\":true") != NULL));
     assert(!asked || (token && *token && strstr(body, "\"newInstance\":true")));
     assert(asked ? cap > 81920 : cap == 1024);
     assert(strlen(reply) < cap);
@@ -51,6 +52,7 @@ PORT_MS_ABI int guide_toast_post(int kind, const char *title, const char *text, 
 }
 int guide_ingame_live(void) { return visible; }
 int guide_ingame_wanted(void) { return wanted; }
+static int port_config_sharing_notice(void) { return 0; } // No unrelated beta logging toast in this fixture.
 int guide_interactive(void) { return interactive; }
 PORT_MS_ABI int guide_showing(void) { return g_guide.open; }
 int port_live_user_signed_in(u32 user) { return signed_in && user <= 1; }
