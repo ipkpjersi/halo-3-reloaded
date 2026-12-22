@@ -41,6 +41,88 @@ inline unsigned pose_period(float distance_sq, bool in_front, bool firing, bool 
     return distance_sq <= 1600 ? 12 : 30;
 }
 
+// Replication handles use a ten-bit slot and a salt. Always compare the full
+// handle before reusing history, including after a checkpoint or a deletion.
+enum { entity_slots = 1024 };
+inline unsigned entity_slot(long entity) { return entity & (entity_slots - 1); }
+
+struct pose_history {
+    long entity, sent, due;
+    unsigned sequence;
+    bool eligible(long handle, long now, long period)
+    {
+        if (entity != handle || !due || now < sent) {
+            entity = handle;
+            sent = 0;
+            due = now;
+            sequence = 0;
+        }
+        if (sent && sent + period < due) due = sent + period;
+        return now >= due;
+    }
+    void mark(long now, long period)
+    {
+        sent = now;
+        due = now + period;
+        sequence = sequence % 65535 + 1; // zero belongs to senders without sequence numbers
+    }
+};
+
+inline unsigned skipped_poses(unsigned prior, unsigned current)
+{
+    if (!prior || !current) return 0;
+    const unsigned delta = (current + 65535 - prior) % 65535;
+    return delta && delta < 32768 ? delta - 1 : 0;
+}
+
+// Age continues to accrue even for a new entity that missed the last budget.
+inline long pose_score(long overdue, long period)
+{
+    return overdue * 30 / period + 30 - period;
+}
+
+// Seat, position, orientation and both velocities use independent bits.
+// When an exit and its transform arrive together, let the motor detach first.
+inline unsigned long exit_motion(unsigned long mask, bool leaving, bool attached)
+{
+    return (mask & 0x8000) && leaving && attached ? mask & 0x36 : 0;
+}
+
+inline bool needs_refresh(bool detached, bool moving, unsigned long age_ms, bool pending,
+                          unsigned long since_request_ms, unsigned long since_any_ms)
+{
+    return (detached || (moving && age_ms >= 1250)) && since_any_ms >= 250 &&
+        (!pending || since_request_ms >= 2000);
+}
+
+struct refresh_history {
+    long entity, last, parent;
+    bool valid, detached;
+    void observe(long handle, long now, long attachment)
+    {
+        if (!valid || entity != handle || now < last) {
+            valid = true;
+            entity = handle;
+            last = now;
+            detached = false;
+        } else if (parent != -1 && attachment == -1) {
+            detached = true;
+        }
+        parent = attachment;
+        if (parent != -1) {
+            last = now;
+            detached = false;
+        }
+    }
+    long priority(long now, long period, bool requested) const
+    {
+        if (parent != -1) return 0;
+        const long age = now - last;
+        if (requested || detached) return 1000 + age;
+        return age < period ? 0 : age * 30 / period;
+    }
+};
+
 template<class T, unsigned N>
 struct recent_queue {
     T items[N];

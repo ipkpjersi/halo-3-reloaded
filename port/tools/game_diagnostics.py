@@ -118,6 +118,8 @@ def decode(data):
         name = EVENTS[code]
         item = {"seq": seq, "ms": ms, "tick": signed(tick), "event": name, "raw": values,
                 "values": dict(zip(FIELDS[name], values))}
+        if name == "COOP" and values[0] in WORLD_SYNC:
+            item["values"] = world_sample(values)
         if item != events.setdefault(seq, item):
             raise ValueError("event disagrees between retained copies")
     counts = {name: words[7936 + i] for i, name in enumerate(EVENTS[1:h[84] + 1], 1)}
@@ -337,11 +339,46 @@ def symptom(name, values):
     return None
 
 
+# COOP stages keep the numeric page format compatible with existing collectors.
+# Ages are local intervals. A resumed update need not be a reply to the hint.
+WORLD_SYNC = {
+    7: ("refresh_queued", "entity", "age_ticks", "update_mask"),
+    8: ("pose_late", "entity", "overdue_ticks", "period_ticks"),
+    9: ("refresh_requested", "entity", "gap_ms", "detached"),
+    10: ("position_resumed", "entity", "since_request_ms", "error_world_units_x1000"),
+    11: ("position_warp", "entity", "object_type", "error_world_units_x1000"),
+    12: ("position_gap", "entity", "gap_ms", "error_world_units_x1000"),
+    13: ("actor_slots_full", "local_unit", "update_number", "slots"),
+    14: ("seat_exit", "entity", "parent_entity", "seat"),
+    15: ("script_setter", "entity", "function", "result"),
+    16: ("vehicle_position", "entity", "gap_ms", "error_world_units_x1000"),
+    17: ("vehicle_state", "entity", "definition", "state"),
+    18: ("pose_budget", "view", "due", "sent"),
+    19: ("pose_gap", "entity", "gap_ms", "skipped_poses"),
+}
+
+
+def world_sample(values):
+    kind, *fields = WORLD_SYNC[values[0]]
+    result = dict(zip(fields, values[1:]), kind=kind, stage=values[0])
+    if kind == "vehicle_state":
+        result["transition"] = {1: "created", 2: "deleted", 3: "hidden", 4: "shown"}.get(result["state"], "unknown")
+    if kind == "pose_budget":
+        result["deferred"] = result["due"] - result["sent"]
+    if kind == "script_setter":
+        status = result.pop("result")
+        result["status"] = "expired" if status < 0 else "waiting" if not status else "applied"
+        if status > 0:
+            result["wait_ms"] = status - 1
+    return result
+
+
 def replay(rows):
     """Rebuild ordered observations without interpolating missing samples or mixing matches."""
     context, issues, crossings, movements = {}, [], {}, {}
     domains, by_event, phases = Counter(), Counter(), Counter()
     legs, samples, choices = [], [], {}
+    world = []
     fire, open_shots = [], {}
     detached = Counter()
     previous = segment = 0
@@ -364,6 +401,8 @@ def replay(rows):
         domains[DOMAIN[name]] += 1
         by_event[name] += 1
         a, b, c, d = values
+        if name == "COOP" and a in WORLD_SYNC:
+            world.append(dict(world_sample(values), map=map_id, segment=segment, seq=seq, tick=tick, ms=ms))
         if name == "MAP":
             map_id, mode = a, b
         elif name == "WORLD":
@@ -469,7 +508,8 @@ def replay(rows):
             issues.append(item)
         if name == "TRAVERSAL" and a in (2, 3):
             crossings.pop(b, None)
-    return {"symptoms": issues, "domains": dict(domains), "events": dict(by_event),
+    return {**({"world_sync": world} if world else {}),
+            "symptoms": issues, "domains": dict(domains), "events": dict(by_event),
             "frame_gap_phases": dict(phases), "traversals": legs, "decisions": list(choices.values()),
             "complete_motion_samples": len(samples), "movement": samples,
             "human_shots": fire, "unlinked_shot_events": dict(detached)}
@@ -534,7 +574,7 @@ def evidence_summary(evidence):
                 areas_with_all_types=sum(not v["absent"] for v in areas.values()), areas=areas)
 
 
-def tally_unique(intervals, timeline, rows):
+def tally_unique(intervals, timeline, rows, world=None):
     # A periodic page includes older pinned observations. Count each sequence once,
     # including late evidence from a hole inside a previously observed range.
     i = 0
@@ -544,6 +584,13 @@ def tally_unique(intervals, timeline, rows):
             i += 1
         if i == len(intervals) or seq < intervals[i][0]:
             rows[e["event"]] += 1
+            if world is not None and e["event"] == "COOP" and e["raw"][0] in WORLD_SYNC:
+                sample = e["values"]
+                world["samples"][sample["kind"]] += 1
+                for field in ("gap_ms", "since_request_ms", "overdue_ticks", "error_world_units_x1000",
+                              "deferred", "skipped_poses"):
+                    if field in sample:
+                        world["maxima"][field] = max(world["maxima"][field], sample[field])
 
 
 def session_index(paths):
@@ -700,6 +747,7 @@ def compare(left, right, minimum=30):
 
 def new_group():
     return {"sessions": 0, "pages": 0, "affected": Counter(), "outcomes": Counter(),
+            "world_sync": {"samples": Counter(), "maxima": Counter()},
             "event_totals": Counter(), "diagnostic_modes": Counter(), "hardware": Counter(),
             "completed": 0, "completed_affected": Counter(), "observed_ms": 0,
             "page_samples": Counter(), "event_types_seen": Counter(), "retained_types": Counter(),
@@ -720,6 +768,7 @@ def review(paths, baseline=None, current=None):
     for (session, _, _), pages in grouped.items():
         intervals, symptoms, warnings = [], set(), set()
         retained_types, unique_rows = set(), Counter()
+        world_stats = {"samples": Counter(), "maxima": Counter()}
         silent_only = False
         last, prior = None, None
         for _, _, _, path in sorted(pages):
@@ -731,7 +780,7 @@ def review(paths, baseline=None, current=None):
                 if clash:
                     raise ValueError("different events have the same session sequence")
             prior = {e["seq"]: e for e in r["timeline"]}
-            tally_unique(intervals, r["timeline"], unique_rows)
+            tally_unique(intervals, r["timeline"], unique_rows, world_stats)
             intervals = merge_ranges(intervals, prior)
             retained_types.update(e["event"] for e in r["timeline"])
             result = replay(trace(r, full=True))
@@ -763,6 +812,8 @@ def review(paths, baseline=None, current=None):
         evidence["metrics"].update(r["counters"].keys())
         all_calls.update(r["event_counts"])
         all_rows.update(unique_rows)
+        group["world_sync"]["samples"].update(world_stats["samples"])
+        group["world_sync"]["maxima"] |= world_stats["maxima"]
         group["outcomes"][r["state"]] += 1
         seen.update(retained_types)
         group["retained_types"].update(retained_types)

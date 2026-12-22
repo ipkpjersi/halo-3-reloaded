@@ -30,6 +30,9 @@
 #include "objects/damage.h"
 #include "simulation/game_interface/simulation_game_internal.h"
 #include "simulation/game_interface/simulation_game_objects.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "networking/simulation_campaign_state.h"
+#endif
 #include "simulation/simulation_encoding.h"
 #include "simulation/simulation_gamestate_entities.h"
 #include "render/render_lens_flares.h"
@@ -294,6 +297,9 @@ bool c_simulation_object_entity_definition::create_game_entity(long gamestate_in
             datum_get<s_simulation_gamestate_entity_datum>(
                 tls_simulation_gamestate_entity_data(), gamestate_index)->object_index = object_index;
             object_attach_gamestate_entity(created_object_index, gamestate_index);
+#if !defined(_XBOX) || defined(__clang__)
+            simulation_campaign_state_vehicle(object_data, _campaign_vehicle_created);
+#endif
             creation_data_local = creation_data_size_ref[0];
             result = true;
             if (creation_data_local != 0)
@@ -329,6 +335,9 @@ bool c_simulation_object_entity_definition::delete_game_entity(long entity_index
     long object_index = simulation_gamestate_entity_get_object_index(entity_index);
     if (object_index != -1 && this->gameworld_attachment_valid(entity_index))
     {
+#if !defined(_XBOX) || defined(__clang__)
+        simulation_campaign_state_vehicle(object_get(object_index), _campaign_vehicle_deleted);
+#endif
         if (!this->handle_delete_object(object_index))
         {
             object_detach_gamestate_entity(object_index, entity_index);

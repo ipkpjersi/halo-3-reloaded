@@ -220,6 +220,52 @@ static int gameplay()
     return 0;
 }
 
+static int world_sync()
+{
+    using namespace campaign_gameplay;
+    CHECK(entity_slot(42) != entity_slot(298) && entity_slot(1023) == 1023);
+    CHECK(entity_slot(0x3000002a) == entity_slot(42));
+    pose_history pose = {};
+    CHECK(pose.eligible(42, 100, 30));
+    CHECK(pose.eligible(42, 133, 30) && pose.due == 100);
+    CHECK(pose_score(133 - pose.due, 30) > pose_score(0, 3));
+    pose.mark(133, 30);
+    CHECK(pose.sequence == 1 && skipped_poses(0, 4) == 0 && skipped_poses(4, 0) == 0);
+    CHECK(skipped_poses(8, 11) == 2 && skipped_poses(65535, 1) == 0 && skipped_poses(65534, 2) == 2);
+    CHECK(skipped_poses(7, 7) == 0 && skipped_poses(7, 5) == 0);
+    pose.sequence = 65535;
+    CHECK(!pose.eligible(42, 134, 30) && pose.eligible(42, 136, 3));
+    pose.mark(136, 3);
+    CHECK(pose.sequence == 1);
+    CHECK(pose.eligible(0x3000002a, 137, 3) && pose.due == 137);
+    CHECK(pose.sequence == 0);
+    pose.mark(137, 3);
+    CHECK(pose.eligible(0x3000002a, 10, 3)); // revert
+
+    refresh_history motion = {};
+    motion.observe(42, 10, 19);
+    CHECK(!motion.priority(33, 6, true)); // never move a passenger independently
+    motion.observe(42, 34, -1);
+    CHECK(motion.detached && motion.priority(34, 90, false) > 0);
+    motion.observe(0x3000002a, 35, -1);
+    CHECK(!motion.detached && !motion.priority(36, 90, false));
+    CHECK(motion.priority(36, 90, true) > motion.priority(125, 90, false));
+    CHECK(motion.priority(125, 90, false) > 0);
+    motion.observe(0x3000002a, 5, -1);
+    CHECK(motion.last == 5 && !motion.priority(6, 90, false));
+    CHECK(exit_motion(0x8037, true, true) == 0x36);
+    CHECK(!exit_motion(0x36, true, true) && !exit_motion(0x8036, false, true));
+    CHECK(!exit_motion(0x8036, true, false));
+    CHECK(!needs_refresh(false, false, 5000, false, 0, 300));
+    CHECK(!needs_refresh(false, true, 1249, false, 0, 300));
+    CHECK(needs_refresh(false, true, 1250, false, 0, 300));
+    CHECK(needs_refresh(true, false, 0, false, 0, 250));
+    CHECK(!needs_refresh(true, false, 0, false, 0, 249));
+    CHECK(!needs_refresh(true, false, 500, true, 1999, 300));
+    CHECK(needs_refresh(true, false, 500, true, 2000, 300));
+    return 0;
+}
+
 static int enemy_poses()
 {
     using namespace campaign_gameplay;
@@ -243,7 +289,7 @@ static int enemy_poses()
 
 int main()
 {
-    int (*const tests[])() = { gameplay, enemy_poses, selection, log_travels, refuses_bad_input, goes_back_to_a_checkpoint, catching_up };
+    int (*const tests[])() = { gameplay, world_sync, enemy_poses, selection, log_travels, refuses_bad_input, goes_back_to_a_checkpoint, catching_up };
     for (auto test : tests)
         if (const int line = test())
             return line & 255 ? line : 255;

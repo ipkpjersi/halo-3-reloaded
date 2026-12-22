@@ -167,6 +167,30 @@ int main(int argc, char **argv)
         assert(g_page->header[DH_LAST_ACK] == packet.page.header[DH_NEXT]);
         return 0;
     }
+    if (!strcmp(argv[2], "world-sync")) {
+        port_diag_game(1234, 3010, 1);
+        PD_EVENT(PD_MAP, 3010, 1, 2, 30);
+        unsigned first = g_page->header[DH_NEXT];
+        PD_EVENT(PD_COOP, 7, 5, 90, 54);
+        PD_EVENT(PD_COOP, 7, 6, 91, 54); // rate limited separately
+        PD_EVENT(PD_COOP, 8, 261, 6, 3);
+        PD_EVENT(PD_COOP, 9, 261, 1280, 0);
+        PD_EVENT(PD_COOP, 10, 261, 73, 319);
+        PD_EVENT(PD_COOP, 11, 261, 0, 319);
+        PD_EVENT(PD_COOP, 12, 261, 1353, 319);
+        PD_EVENT(PD_COOP, 13, 337, 123, 16);
+        PD_EVENT(PD_COOP, 14, 261, 5, 11);
+        PD_EVENT(PD_COOP, 15, 5, 91, 0);
+        PD_EVENT(PD_COOP, 15, 5, 91, 201);
+        PD_EVENT(PD_COOP, 16, 5, 99, 64);
+        PD_EVENT(PD_COOP, 17, 5, 90, 3);
+        PD_EVENT(PD_COOP, 18, 1, 15, 8);
+        PD_EVENT(PD_COOP, 19, 261, 600, 2);
+        PD_EVENT(PD_COOP, 3, 302, 1, 0);
+        assert(g_page->header[DH_NEXT] == first + 15); // no spurious participant markers
+        assert(g_page->latest[PD_COOP].a == 3);
+        return 0;
+    }
     if (!strcmp(argv[2], "coop")) {
         // Map load: the netcode's own stage 1 in the same instant must not hide the fingerprint, in either order.
         port_diag_game(1234, 3120, 2);

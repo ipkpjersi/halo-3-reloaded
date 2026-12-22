@@ -4347,6 +4347,10 @@ void object_detach_from_node(long object_index, const real_matrix4x3 *node_matri
 void object_set_hidden(long object_index, bool hidden)
 {
     object_datum *object = ((object_datum *)object_get_and_verify_type(object_index, -1));
+#if !defined(_XBOX) || defined(__clang__)
+    if (object->object_type == _object_type_vehicle && hidden != (bool)TEST_BIT(object->flags, 0))
+        simulation_campaign_state_vehicle(object, hidden ? _campaign_vehicle_hidden : _campaign_vehicle_shown);
+#endif
     if (hidden && !TEST_BIT(object->flags, 0)) {
         if (object_is_connected_to_map(object_index))
             object_connect_lights_recursive(object_index, true, false, false, false);
