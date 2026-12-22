@@ -43,8 +43,29 @@ int main() {
     int hz,at,id,scene_id;
     while(std::cin>>path>>hz) {
 #ifdef DAMAGE
+        if(path=="bounds") {
+            std::string kind,name;
+            float lo,hi;
+            std::cin>>kind>>name>>lo>>hi;
+            std::cout<<"bounds "<<hz<<' '<<kind<<' '<<name;
+            for(float scale:{0.f,.5f,1.f}) {
+                reset(hz);
+                info.maximum_shield_vitality=512;
+                object_initialize_vitality(0,nullptr,nullptr);
+                effect.damage.damage_lower_bound=lo;
+                effect.damage.damage_upper_bound={hi,hi};
+                shot.scale[0]=scale;
+                real_vector3d plane{{-1,0,0}};
+                object_cause_damage(&shot,0,NONE,NONE,0,&plane);
+                float loss=512*(1-victim.shield_vitality);
+                assert(seen.shots==1 && std::fabs(loss-(lo+(hi-lo)*scale))<.001f);
+                std::cout<<' '<<loss;
+            }
+            std::cout<<'\n';
+            continue;
+        }
         if(path=="pistol") {
-            reset();
+            reset(hz);
             effect.damage.damage_lower_bound=4;
             effect.damage.damage_upper_bound={7,7};
             std::cin>>shot.scale[0];
@@ -56,6 +77,27 @@ int main() {
         }
 #endif
 #ifdef FLIGHT
+        if(path=="radius") {
+            std::string name;
+            float inner,outer,core;
+            std::cin>>name>>inner>>outer>>core;
+            float distance=(inner+outer)*.5f;
+            std::cout<<"radius "<<hz<<' '<<name;
+            for(float cover:{-1.f,.05f,5.f}) {
+                setup_blast(-1,core,distance);
+                clock_data={100,hz};
+                blast::state.effect.radius={inner,outer};
+                if(cover>=0) patch(2+distance*.5f,NONE,0,0,0,cover);
+                launch();
+                assert(scene.areas==1 && scene.hits<=1);
+                if(cover<0) assert(scene.hits==1);
+                if(cover>1) assert(!scene.hits);
+                if(scene.hits) assert(near_value(scene.direct[0].data.scale[0],.5f));
+                std::cout<<' '<<scene.hits;
+            }
+            std::cout<<'\n';
+            continue;
+        }
         if(path.find("_grenade")!=std::string::npos) { timer(path,hz); continue; }
 #endif
         std::cin>>at>>id>>scene_id;
@@ -108,7 +150,7 @@ int main() {
         int contact,hits;
         std::cin>>contact>>hits;
         if(id==701) {
-            reset();
+            reset(hz);
             info.maximum_shield_vitality=12;
             object_initialize_vitality(0,nullptr,nullptr);
             effect.damage.damage_upper_bound={6,6};
@@ -136,7 +178,7 @@ int main() {
         int contact,calls;
         float shield,body;
         std::cin>>contact>>calls>>shield>>body;
-        if(id==701) { reset(); engine.next_shot_identifier=701; }
+        if(id==701) { credit_rate=hz; reset(); engine.next_shot_identifier=701; }
         tick=101+at;
         int before=PM_HITS;
         if(!predicted) {

@@ -46,7 +46,8 @@ bool game_is_ui_shell() { return false; }
 bool game_engine_in_round() { return running; }
 bool game_engine_running() { return running; }
 bool game_engine_get() { return running; }
-long game_tick_rate() { return 30; }
+long credit_rate=30;
+long game_tick_rate() { return credit_rate; }
 long game_time_get() { return tick; }
 bool port_is_virtual_bot_player_id(int *id) { return *id==1; }
 bool port_diag_enabled() { return true; }

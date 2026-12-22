@@ -29,6 +29,9 @@ struct projectile_definition {
     struct { int count; } conical_distribution;
     float initial_velocity;
 } projectile_def;
+#ifdef REPLAY_HANDS
+projectile_definition other_projectile_def;
+#endif
 struct vehicle_definition { unsigned long flags; } vehicle_def;
 struct cache_file_tag_instance { void *definition; } global_tag_instances[12];
 struct actor_datum { long combat_aim_mode; } actor;
@@ -78,6 +81,9 @@ weapon_definition *weapon_definition_get(long index) {
     if (index==10) return &def;
     if (index==11) return reinterpret_cast<weapon_definition *>(&world.unit_def);
     assert(index>=20 && index<=23);
+#ifdef REPLAY_HANDS
+    if (index==21) return reinterpret_cast<weapon_definition *>(&other_projectile_def);
+#endif
     return reinterpret_cast<weapon_definition *>(&projectile_def);
 }
 auto tls_game_globals() { return game_globals; }

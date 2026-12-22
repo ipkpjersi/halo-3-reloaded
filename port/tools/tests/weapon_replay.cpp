@@ -80,7 +80,7 @@ struct Profile {
         data=def;
         return true;
     }
-    void start(int hz,int mode,int barrel=0) const {
+    void start(int hz,int mode) const {
         reset(hz);
         draw=2007;
         simulation.options={mode,2};
@@ -90,9 +90,13 @@ struct Profile {
         shooters[1]={};
         def=data;
         mag.predicted_rounds_loaded=mag.rounds_loaded=def.magazines.data[0].rounds_loaded_maximum;
-        projectile_def.initial_velocity=speed[barrel];
-        projectile_def.targeting_flags=flags[barrel];
-        projectile_def.reporting_type=report[barrel];
+        for(int i=0;i<def.barrel_count;++i) {
+            auto &projectile=i ? other_projectile_def : projectile_def;
+            projectile={};
+            projectile.initial_velocity=speed[i];
+            projectile.targeting_flags=flags[i];
+            projectile.reporting_type=report[i];
+        }
     }
 };
 }
@@ -115,7 +119,7 @@ void barrels(const fire::Profile &p) {
     for(int i=0;i<p.data.barrel_count;++i) {
         std::cout<<"barrel "<<p.name<<' '<<p.level<<' '<<i;
         for(int hz:{30,60}) for(int mode:{1,4,5}) {
-            p.start(hz,mode,i);
+            p.start(hz,mode);
             auto &x=fire::def.barrels[i];
             auto &l=fire::launch;
             int before=fire::mag.rounds_loaded;
@@ -266,7 +270,7 @@ void burst(const fire::Profile &p,int hz) {
 
 void pistol(const fire::Profile &p,int hz) {
     for(int duration:{1,hz/2,hz,hz+1}) for(bool shield:{false,true}) {
-        p.start(hz,1,1);
+        p.start(hz,1);
         fire::world.unit.unit.targeting={{4},{0},1};
         fire::world.parent.object.shield_vitality=shield;
         fire::world.parent.object.maximum_shield_vitality=1;
@@ -366,7 +370,7 @@ void failures(const Profile &p,int hz) {
     }
     if(p.data.misfire_chance<=0) return;
     for(int i=0;i<p.data.barrel_count;++i) for(float roll:{0.f,.5f}) {
-        p.start(hz,1,i);
+        p.start(hz,1);
         w.age=.95f;
         world.roll=roll;
         weapon_barrel_fire(gun,i,false);

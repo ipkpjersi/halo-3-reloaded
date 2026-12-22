@@ -43,25 +43,39 @@ def profile(c, d, indices):
         yield int(projectile != -1)
         if projectile != -1:
             checked(c.read(b+0x98, 4) == b"proj", "expected projectile")
-            p = c.va(struct.unpack_from(">I", indices, (projectile & 65535)*8+4)[0])
+            p = reference(c, indices, b+0xa4)
             yield from c.unpack(p+0xf8, "I")
             yield from c.unpack(p+0x1a8, "B")
             yield from c.unpack(p+0x23c, "f")
             if c.read(b+0x94, 1) == b"\x06":
-                effect, = c.unpack(p+0x1fc, "i")
-                checked(effect != -1, "expected pistol impact")
-                j = c.va(struct.unpack_from(">I", indices, (effect & 65535)*8+4)[0])
+                j = reference(c, indices, p+0x1fc)
+                checked(j is not None, "expected pistol impact")
                 expected = (4., 7., 7.) if b == barrels[0] else (400., 400., 400.)
                 checked(c.unpack(j+28, "3f") == expected, "pistol bounds")
             if c.read(b+0x94, 1) == b"\x0b":
                 checked(c.unpack(p+0xf8, "I")[0] == 32 and c.read(p+0x1a8, 1) == b"\x0b", "BR projectile")
-                effect, = c.unpack(p+0x1fc, "i")
-                checked(effect != -1 and c.read(p+0x1f0, 4) == b"jpt!", "expected BR damage")
-                j = c.va(struct.unpack_from(">I", indices, (effect & 65535)*8+4)[0])
+                j = reference(c, indices, p+0x1fc)
+                checked(j is not None and c.read(p+0x1f0, 4) == b"jpt!", "expected BR damage")
                 checked(c.unpack(j+28, "3f") == (0., 6., 6.), "different BR damage bounds")
 
 
-def controls(folder, timers):
+def reference(c, indices, at):
+    index, = c.unpack(at, "i")
+    if index != -1:
+        return c.va(struct.unpack_from(">I", indices, (index & 65535)*8+4)[0])
+
+
+def sample(c, indices, p, key, effects):
+    for label, offset in (("direct", 0x1fc), ("blast", 0x164)):
+        j = reference(c, indices, p+offset)
+        if j:
+            checked(c.read(p+offset-12, 4) == b"jpt!", "damage group")
+            lower, upper, maximum = c.unpack(j+28, "3f")
+            checked(upper == maximum, "variable damage range")
+            effects.add((label, key, lower, upper, *c.unpack(j, "2f"), *c.unpack(j+24, "f")))
+
+
+def controls(folder, timers, effects):
     profiles = {}
     for level, kind, name, c, d, indices in inventory(folder):
         key = name.split("\\")[-1]
@@ -70,9 +84,14 @@ def controls(folder, timers):
             lo, hi = c.unpack(d+0x10c, "2f")
             area = int(c.unpack(d+0x164, "i")[0] != -1)
             timers.add((key, start, lo, hi, area))
+            sample(c, indices, d, key, effects)
         if kind != b"weap":
             continue
         data = tuple(profile(c, d, indices))
+        for i, b in enumerate(block(c, d+0x45c, 308)):
+            p = reference(c, indices, b+0xa4)
+            if p:
+                sample(c, indices, p, f"{key}.{i}", effects)
         if data:
             profiles.setdefault((name.split("\\")[-1], data), []).append(level)
     checked(profiles, "no barrel definitions")
@@ -80,7 +99,7 @@ def controls(folder, timers):
         yield " ".join(map(str, (name, levels[0], *data))) + "\n"
 
 
-def contacts(stages, rows, timers):
+def contacts(stages, rows, timers, effects):
     shots = [line.split() for line in rows.splitlines() if line.startswith("round ")]
     checked(len(shots) == 30, "expected one BR profile")
     checked(len(timers) == 4, "expected four grenade profiles")
@@ -90,6 +109,10 @@ def contacts(stages, rows, timers):
             checked(rays["host", hz, ident] == rays["client", hz, ident], "paired placement")
             checked(rays["remote", hz, ident] == rays["delayed", hz, ident], "delay changed placement")
     data = []
+    for label, key, lo, hi, inner, outer, core in sorted(effects):
+        if label == "blast" and outer > inner:
+            for hz in (30, 60):
+                data.append(f"radius {hz} {key} {inner} {outer} {core}")
     for name, start, lo, hi, area in sorted(timers):
         for hz in (30, 60):
             data.append(f"{name} {hz} {start} {lo} {hi} {area}")
@@ -106,17 +129,21 @@ def contacts(stages, rows, timers):
             checked(stage == label, "stage order")
         if stage == "DAMAGE":
             data.extend(f"pistol {hz} {scale}" for _, _, hz, scale in scales)
+            for label, key, lo, hi, *_ in sorted(effects):
+                for hz in (30, 60):
+                    data.append(f"bounds {hz} {label} {key} {lo} {hi}")
         with tempfile.TemporaryDirectory() as folder:
             exe = compile_fixture("weapon_contacts.cpp", Path(folder), bodies, ("-D"+stage, "-I", str(HERE)))
             rows = subprocess.run([exe], input=("\n".join(data)+"\n").encode("ascii"),
                                   stdout=subprocess.PIPE, check=True).stdout
         data = []
         for line in rows.decode("ascii").splitlines():
-            if line.startswith(("fuse ", "floor ")):
+            if line.startswith(("fuse ", "floor ", "bounds ", "radius ")):
                 print(line)
             else:
                 data.append(line)
         checked(len(data) == 120, "missing burst records")
+    hits = 0
     for row in data:
         path, hz, at, ident, scene, contact, calls, shield, body, count = row.split()
         if ident == "701":
@@ -142,7 +169,8 @@ def main():
     parser.add_argument("maps", type=Path)
     args = parser.parse_args()
     timers = set()
-    inputs = "".join(controls(args.maps, timers)).encode("ascii")
+    effects = set()
+    inputs = "".join(controls(args.maps, timers, effects)).encode("ascii")
     stages = trigger_score.stages()
     _, bodies, _ = next(stages)
     weapons = (ROOT / "tu/objectslibxbox/weapons.cpp").read_text(encoding="utf-8")
@@ -168,7 +196,7 @@ def main():
         exe = compile_fixture("weapon_replay.cpp", tmp, bodies, ("-I", str(HERE)))
         rows = subprocess.run([exe], input=inputs, stdout=subprocess.PIPE, check=True).stdout
     print(rows.decode("ascii").replace("\r\n", "\n"), end="")
-    contacts(stages, rows.decode("ascii"), timers)
+    contacts(stages, rows.decode("ascii"), timers, effects)
 
 
 if __name__ == "__main__":
