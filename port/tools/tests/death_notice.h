@@ -5,7 +5,8 @@ struct c_game_variant { int suicide_penalty_seconds,betrayal_penalty_seconds; } 
 auto notifications_current_game_variant() { return &variant; }
 int game_tick_rate() { return hz; }
 float game_tick_length() { return 1.f/hz; }
-bool game_engine_in_round() { return true; }
+bool in_round=true;
+bool game_engine_in_round() { return in_round; }
 auto game_engine_get() { return &engine; }
 auto game_engine_get_statborg() { return &tracker; }
 long override_message_id;
@@ -27,7 +28,11 @@ void game_engine_handle_time_messages(int id,long,long,long,int *) {
 void simulation_action_game_engine_globals_update(long mask) { assert(mask==2); ++seen.shared_updates; }
 void game_engine_setup_player_for_respawn(long i) { assert(i==handle(0)); ++seen.respawns; }
 bool game_engine_are_players_tied() { return true; }
+#ifdef SCORE_LIST
+long game_engine_get_player_place(long);
+#else
 long game_engine_get_player_place(long) { return 1; }
+#endif
 long game_engine_teams_get_number_of_players_alive(int) { return 2; }
 struct c_player_with_unit_iterator {
     struct { s_data_array *data; long absolute_index,index; } iterator;
