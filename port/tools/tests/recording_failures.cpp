@@ -28,7 +28,7 @@ static int port_config_bot_telemetry() { return mode; }
 static unsigned port_config_bot_telemetry_epoch() { return epoch; }
 static void port_write_error(const char *) {}
 static void bot_shots_close_all() {}
-static unsigned port_storage_data_write(const char *path, const void *, unsigned)
+static unsigned port_storage_data_write_unflushed(const char *path, const void *, unsigned)
 {
     if (calls++ == failed_chunk) return 112;
     written.emplace_back(path);
