@@ -38,7 +38,7 @@ function checkBlf({ head, body }, expected) {
     assert.strictEqual(body[eof + 16], 0);
 }
 
-module.exports = async function testMotd({ call, rawStorageBytes, dir, storageDir, a, guest }) {
+module.exports = async function testMotd({ call, rawStorageBytes, dir, storageDir, a, b, guest }) {
     const data = path.join(dir, 'data');
     const email = 'community@example.test';
     const manage = (command, address = email) => execFileSync(process.execPath,
@@ -102,6 +102,7 @@ module.exports = async function testMotd({ call, rawStorageBytes, dir, storageDi
     assert.strictEqual(authHeaders['cache-control'], 'no-store');
     assert.strictEqual(authHeaders['access-control-allow-origin'], origin.Origin);
     assert.strictEqual(initial.manager, email);
+    assert.deepStrictEqual(initial.startupFrequencies, ['launch', 'once', 'daily']);
     assert.strictEqual(initial.current, null);
     assert.strictEqual(initial.scheduled, null);
     let state = initial, auth = first;
@@ -198,6 +199,37 @@ module.exports = async function testMotd({ call, rawStorageBytes, dir, storageDi
     assert.strictEqual(state.scheduled, null);
     assert.strictEqual((await storage('en/motd.bin')).body.toString(), 'original');
     assert.match((await storage('jpn/blue_motd_image.jpg', '12070')).head, /404/);
+    const receipts = { ...startup, startupReceipts: true };
+    const once = { ...message, startupPopup: true, startupFrequency: 'once' };
+    await save({ ...once, startupFrequency: 'weekly' }, 400);
+    await save({ ...once, startupPopup: false }, 400);
+    await save({ ...once, broadcast });
+    const viewId = (await register(receipts)).startupMotd.viewId;
+    assert.ok(viewId && viewId === state.current.startupId);
+    assert.strictEqual((await register(receipts)).startupMotd.viewId, viewId, 'unopened popup remains eligible');
+    await register({ startupSeen: viewId });
+    assert.strictEqual((await register(receipts)).startupMotd, undefined);
+    assert.strictEqual((await heartbeat()).id, state.current.broadcast.id, 'notification remains independent');
+    const [otherStatus, other] = await call('POST', '/xlive/v1/players',
+        { ...receipts, xuid: b.xuid, machineId: b.machineId, macAddress: b.macHex }, b.token);
+    assert.strictEqual(otherStatus, 200);
+    assert.strictEqual(other.startupMotd.viewId, viewId, 'separate player');
+    await save({ action: 'stop' });
+    await save({ ...once, action: 'schedule', startsAt: Date.now() + 60000 });
+    assert.strictEqual((await register(receipts)).startupMotd, undefined, 'editing the queue leaves current views intact');
+    await save({ action: 'cancel' });
+    await save({ ...once, startupFrequency: 'daily' });
+    await register({ startupSeen: viewId });
+    const dailyId = (await register(receipts)).startupMotd.viewId;
+    assert.notStrictEqual(dailyId, viewId, 'stale acknowledgement cannot hide a replacement');
+    await register({ startupSeen: dailyId });
+    assert.strictEqual((await register(receipts)).startupMotd, undefined, 'daily limit');
+    await save(once);
+    assert.ok((await register(startup)).startupMotd, 'legacy clients can still receive a limited popup');
+    assert.strictEqual((await register(startup)).startupMotd, undefined, 'legacy delivery counts once');
+    await save({ ...once, startupFrequency: 'launch' });
+    for (let i = 0; i < 2; ++i)
+        assert.ok((await register(receipts)).startupMotd, 'every launch');
     const body = 'a'.repeat(509);
     await save({ action: 'publish', title: 'A', body });
     checkBlf(await storage('en/motd.bin'), 'A\r' + body);

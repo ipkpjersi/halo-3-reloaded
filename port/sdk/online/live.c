@@ -2370,7 +2370,7 @@ static int register_player_for(u64 xuid, const char *gamertag, const char *token
     for (int i = 0; i < 6; i++)
         machine_id |= ((u64)mac[i]) << ((5 - i) * 8);
 
-    char body[832];
+    char body[960];
     sbuf b;
     sb_init(&b, body, sizeof(body));
     sb_str(&b, "{\"xuid\":\"");
@@ -2394,6 +2394,13 @@ static int register_player_for(u64 xuid, const char *gamertag, const char *token
             sb_str(&b, ",\"startupMotd\":true");
         else
             port_live_cancel_startup_motd();
+    }
+    if (startup)
+        sb_str(&b, ",\"startupReceipts\":true");
+    const int receipt = token && token[0] && __atomic_load_n(&g_motd_ack, __ATOMIC_ACQUIRE) && g_motd.xuid == xuid;
+    if (receipt) {
+        sb_str(&b, ",\"startupSeen\":");
+        sb_json_str(&b, g_motd_view_id);
     }
     if (token != 0 && token[0] != 0) { // an account's player (not a guest): what they are doing, for their friends
         char activity[PORT_LIVE_ACTIVITY_MAX], look[PORT_LIVE_LOOK_MAX];
@@ -2424,6 +2431,8 @@ static int register_player_for(u64 xuid, const char *gamertag, const char *token
     char *resp = startup ? startup : small;
     int status = live_http_request_auth("POST", "/xlive/v1/players", body, token, resp, startup ? MOTD_RESPONSE_CAP : sizeof(small));
     const int registered = status >= 200 && status < 300;
+    if (receipt && registered)
+        __atomic_store_n(&g_motd_ack, MOTD_ACK_NONE, __ATOMIC_RELEASE);
     if (startup)
         motd_finish(startup, xuid, registered);
     if (registered && token != 0 && token[0] != 0) {
@@ -2563,6 +2572,8 @@ static void heartbeat_thread(void *arg)
             next_heartbeat = now;
         if (u0)
             presence_refresh_if_wanted(now);
+        if (motd_heartbeat_due())
+            next_heartbeat = now;
         if (now >= next_heartbeat) {
             next_heartbeat = now + LIVE_HEARTBEAT_MS * 1000ull;
             __atomic_store_n(&g_live.activity_changed, 0, __ATOMIC_RELEASE); // this heartbeat carries it

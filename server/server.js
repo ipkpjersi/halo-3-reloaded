@@ -424,6 +424,10 @@ for (const signal of ['SIGTERM', 'SIGINT'])
             clearTimeout(friendsTimer);
             writeFriendsFile();
         }
+        if (motdViewsTimer) {
+            clearTimeout(motdViewsTimer);
+            writeMotdViews();
+        }
         if (achievementsTimer) {
             clearTimeout(achievementsTimer);
             writeAchievementsFile();
@@ -728,6 +732,7 @@ function maintenanceNotice() {
 // One live Service Record announcement and one optional successor. Resolve both on read, so the same boundaries
 // apply to storage and heartbeats even if a start or expiry passed while the server was down.
 const MOTD_FILE = path.join(DATA_DIR, 'motd.json');
+const STARTUP_FREQUENCIES = ['launch', 'once', 'daily'];
 const MANAGER_ROUTE = /^\/admin\/v1\/(motd|login|logout|password)$/;
 let motd = { current: null, scheduled: null, revision: 'empty' };
 try {
@@ -735,6 +740,9 @@ try {
     if (typeof saved?.revision !== 'string') invalidMotd('Missing revision.');
     for (const item of [saved.current, saved.scheduled]) {
         if (item === null) continue;
+        if (item.startupFrequency !== undefined && (!STARTUP_FREQUENCIES.includes(item.startupFrequency) ||
+            (item.startupFrequency !== 'launch' && !item.startupId)))
+            invalidMotd('Invalid stored startup frequency.');
         if (!Number.isSafeInteger(item?.startsAt) || !Number.isSafeInteger(item.expiresAt) ||
             typeof item.title !== 'string' || typeof item.body !== 'string' || (item.image && !validMotdImage(item.image)))
             invalidMotd('Invalid stored announcement.');
@@ -756,6 +764,51 @@ function motdAt(time) {
     if (current?.broadcast?.expiresAt && time >= current.broadcast.expiresAt)
         current = { ...current, broadcast: null };
     return { current, scheduled };
+}
+
+// Only one publication can be active. Keep its per-account receipt times out
+// of editor responses and revisions, and batch writes separately from accounts.
+const MOTD_VIEWS_FILE = path.join(DATA_DIR, 'motd-views.json');
+let motdViews = new Map(), motdViewsId = null, motdViewsTimer = null;
+try {
+    const saved = JSON.parse(fs.readFileSync(MOTD_VIEWS_FILE, 'utf8'));
+    if (saved.id && saved.id === motdAt(now()).current?.startupId) {
+        motdViews = new Map(saved.views.filter(([xuid, seen]) => HEX16.test(xuid) && Number.isSafeInteger(seen)));
+        motdViewsId = saved.id;
+    } else if (saved.id) {
+        writeMotdViews(); // The publication ended while the server was down.
+    }
+} catch (e) {
+    if (e.code !== 'ENOENT') log('Ignoring invalid motd-views.json:', e.message);
+}
+
+function writeMotdViews() {
+    motdViewsTimer = null;
+    try {
+        const tmp = MOTD_VIEWS_FILE + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify({ id: motdViewsId, views: [...motdViews] }), { mode: 0o600 });
+        fs.renameSync(tmp, MOTD_VIEWS_FILE);
+    } catch (e) {
+        log('Unable to save MOTD views:', e.message);
+        motdViewsTimer = setTimeout(writeMotdViews, 30000);
+    }
+}
+
+function startupDue(message, xuid, time) {
+    if (!message.startupId || message.startupId !== motdViewsId) return true;
+    const seen = motdViews.get(xuid);
+    return seen === undefined || (message.startupFrequency === 'daily' && time - seen >= 86400000);
+}
+
+function recordStartupView(message, xuid, time) {
+    if (message.startupId !== motdViewsId) {
+        motdViewsId = message.startupId;
+        motdViews.clear();
+    }
+    // A retried heartbeat must not move the rolling 24-hour deadline.
+    if (!startupDue(message, xuid, time)) return;
+    motdViews.set(xuid, time);
+    if (!motdViewsTimer) motdViewsTimer = setTimeout(writeMotdViews, 200);
 }
 
 function activeNotice(current = motdAt(now()).current) {
@@ -977,8 +1030,17 @@ function routeMotd(session, input) {
         if (input.revision !== motdRevision(state))
             throw new HttpError(409, 'conflict', 'The announcement changed. Refresh and review it before saving.');
         switch (input.action) {
-        case 'publish': state.current = makeMotd(input, manager, time); break;
-        case 'schedule': state.scheduled = makeMotd(input, manager, time); break;
+        case 'publish':
+        case 'schedule': {
+            const item = makeMotd(input, manager, time);
+            const frequency = input.startupFrequency === undefined ? 'launch' : input.startupFrequency;
+            if (!STARTUP_FREQUENCIES.includes(frequency) || (!item.startupPopup && frequency !== 'launch'))
+                invalidMotd('Choose a valid startup popup frequency.');
+            if (item.startupPopup) item.startupFrequency = frequency;
+            if (frequency !== 'launch') item.startupId = crypto.randomUUID();
+            state[input.action === 'publish' ? 'current' : 'scheduled'] = item;
+            break;
+        }
         case 'clear': state.current = null; break;
         case 'cancel': state.scheduled = null; break;
         case 'stop':
@@ -994,7 +1056,7 @@ function routeMotd(session, input) {
         log('motd', manager, input.action, next.revision);
     }
     return [200, { ...state, revision: motdRevision(state), manager, csrf: session.csrf, serverTime: time,
-        maintenance: !!maintenanceNotice() }];
+        startupFrequencies: STARTUP_FREQUENCIES, maintenance: !!maintenanceNotice() }];
 }
 
 // What a player is doing, as their game says with each heartbeat ("activity": {"text": "FFA Slayer on Construct",
@@ -1033,7 +1095,7 @@ function onlinePlayers() {
     });
 }
 
-function routePlayers(req, body) {
+function routePlayers(req, body, res) {
     const xuid = upper(body.xuid || '');
     const machineId = upper(body.machineId || '');
     if (!HEX16.test(xuid) || !HEX16.test(machineId))
@@ -1068,10 +1130,13 @@ function routePlayers(req, body) {
     const { current, scheduled } = motdAt(time);
     const notice = activeNotice(current);
     const reply = notice ? { notice } : {};
+    if (req.title === TITLE && current?.startupId && body.startupSeen === current.startupId)
+        recordStartupView(current, xuid, time);
     // Old clients have a 1 KiB response buffer. Only a new, explicitly capable Halo 3 client gets the larger
     // reply, once at registration. Send one consistent snapshot of the copy and art, independent of the
     // Service Record's ten-minute cache. Base64 keeps actual line breaks intact in the game's small JSON reader.
-    if (req.title === TITLE && body.newInstance === true && body.startupMotd === true && current?.startupPopup === true) {
+    if (req.title === TITLE && body.newInstance === true && body.startupMotd === true &&
+        current?.startupPopup === true && startupDue(current, xuid, time)) {
         const until = Math.min(current.expiresAt || Infinity, scheduled?.startsAt || Infinity);
         reply.startupMotd = {
             title: current.title,
@@ -1080,6 +1145,18 @@ function routePlayers(req, body) {
             ...(current.broadcast ? { broadcastId: current.broadcast.id } : {}),
             ...(Number.isFinite(until) ? { validForMs: Math.min(until - time, 0x7fffffff) } : {}),
         };
+        if (current.startupId) {
+            if (body.startupReceipts === true) reply.startupMotd.viewId = current.startupId;
+            else {
+                // Earlier popup clients cannot acknowledge opening the Guide.
+                // Count completed delivery, never a connection closed mid-response.
+                res.once('finish', () => {
+                    const delivered = now();
+                    if (res.statusCode === 200 && motdAt(delivered).current?.startupId === current.startupId)
+                        recordStartupView(current, xuid, delivered);
+                });
+            }
+        }
     }
     return [200, reply];
 }
@@ -3251,7 +3328,7 @@ async function handleApi(req, res, raw) {
         return routeAccounts(req, body);
     }
     if (m === 'POST' && p === '/xlive/v1/players')
-        return routePlayers(req, body);
+        return routePlayers(req, body, res);
     if (m === 'POST' && p === '/xlive/v1/relay/ticket')
         return routeRelayTicket(req);
     if (m === 'POST' && p === '/xlive/v1/achievements')
@@ -4676,6 +4753,11 @@ const storage = net.createServer((sock) => {
 
 setInterval(() => {
     const t = now();
+    if (motdViewsId && motdAt(t).current?.startupId !== motdViewsId) {
+        motdViews.clear();
+        motdViewsId = null;
+        if (!motdViewsTimer) writeMotdViews();
+    }
     for (const [sid, s] of sessions)
         if (!online(s.hostXuid) && t - s.created > PLAYER_TIMEOUT_MS)
             deleteSession(sid, 'host offline');
