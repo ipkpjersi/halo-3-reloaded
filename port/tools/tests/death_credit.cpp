@@ -1,0 +1,154 @@
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include "objects/damage_reporting_types.h"
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wsign-compare"
+#include "decisions.inc"
+#pragma clang diagnostic pop
+
+constexpr int sniper=(14<<2)|1;
+int team(int slot) { return slot<0 ? NONE : roster[slot].configuration.host.team_index; }
+void reset(int rate=30) {
+    hz=rate; tick=hz*100;
+    game.options={2,2}; globals={1,8}; game_engines[1]=&engine;
+    seen={}; seen.inserted=seen.grief=seen.killer=NONE;
+    tracker={};
+    for (int i=0;i<10;++i) {
+        objects[i]={0,units+i};
+        auto &u=units[i]; u={};
+        u.object.parent_object_index=NONE;
+        u.unit.player_index=i<8 ? handle(i) : NONE;
+        u.unit.driver_object_index=u.unit.gunner_object_index=u.unit.killing_spree_time=NONE;
+        for (auto &r:u.unit.damage_records) r={~0UL,0,NONE,NONE};
+        if (i>=8) continue;
+        auto &p=roster[i]; p={}; p.identifier=1; p.unit_index=i; p.respawn_player_index=NONE;
+        p.configuration.host.team_index=u.unit.team=(i==0 || i==4 ? 0 : 1);
+        mapping.player_input_user_mapping[i]=NONE;
+        tracker.stats[i].last_kill_time=NONE;
+    }
+}
+void hit(int slot,float amount,int age=0,int source=-2,int report=11<<2) {
+    assert(age>=0 && age<=tick);
+    tick-=age;
+    unit_record_damage(0,amount,0,false,handle(slot),team(slot),source==-2 ? slot : source,report);
+    tick+=age;
+}
+void finish(int slot,float amount=100,bool flag=false,int report=sniper) {
+    tracker.record_kill(0,handle(slot),team(slot),report,amount,flag);
+}
+void expect(int credit,int assists=0,bool exempt=false) {
+    bool credited=credit!=NONE;
+    bool teammate=credited && credit!=0 && team(credit)==team(0);
+    bool kill=credited && team(credit)!=team(0);
+    assert(seen.killer==handle(credit) && seen.victim==handle(0) && seen.notifications==1);
+    assert(seen.inserted==(kill ? handle(credit) : NONE));
+    assert(seen.betrayal==(teammate || credit==0));
+    assert(seen.pvp[0]==credited && seen.pvp[1]==credited);
+    assert(seen.notify_order<seen.death_order);
+    if (kill) assert(seen.kill_order<seen.notify_order);
+    if (assists) assert(seen.notify_order<seen.assist_order && seen.assist_order<seen.death_order);
+    for (int i=0;i<8;++i) {
+        auto &s=seen.counters[i];
+        assert(s[_statborg_entry_deaths]==(i==0));
+        assert(s[_statborg_entry_kills]==(kill && credit==i));
+        assert(s[_statborg_entry_suicides]==(i==0 && credit==0));
+        assert(s[_statborg_entry_betrayals]==(teammate && !exempt && credit==i));
+        assert(s[_statborg_entry_assists]==((assists>>i)&1));
+        assert(seen.assist_callbacks[i]==s[_statborg_entry_assists]);
+    }
+}
+void direct_credit() {
+    reset(); finish(1);
+    expect(1); assert(seen.source==NONE && seen.direct && seen.info==sniper);
+    assert(seen.by_damage[1][0]==15 && seen.by_damage[1][4]==15 && seen.by_damage[0][1]==15);
+    reset(); hit(2,100); hit(1,10); finish(1,90);
+    expect(1,1<<2); assert(seen.source==1 && seen.info==sniper);
+    reset(); hit(2,5); hit(1,10); finish(1,90);
+    expect(1,1<<2); // 40% of the earlier 10, not the final 90
+    reset(); hit(1,100); hit(2,40); hit(3,40.01f); hit(4,200); finish(1);
+    expect(1,1<<3);
+    reset(); hit(2,40); hit(3,41); finish(1,100);
+    expect(1,1<<3); assert(seen.source==NONE);
+    reset(); hit(2,.4f); hit(3,.41f); finish(1,.01f);
+    expect(1,1<<3);
+    reset(); hit(1,0); hit(2,90); finish(1);
+    expect(1);
+    reset(); hit(1,10,7*hz); hit(2,5,20*hz); finish(1);
+    expect(1,1<<2); assert(seen.source==1);
+    reset(); hit(1,20); hit(2,50); roster[2].identifier=2; finish(1);
+    expect(1);
+    reset(); hit(1,20); roster[1].identifier=2; finish(1);
+    expect(NONE);
+    reset(); units[0].unit.player_index=NONE; finish(1);
+    assert(!seen.notifications && seen.inserted==NONE && !seen.death_order && !seen.kill_order);
+}
+void indirect_credit() {
+    reset(); finish(NONE); expect(NONE);
+    reset(); finish(0); expect(0);
+    reset(); finish(4); expect(4);
+    assert(seen.grief==NONE && roster[0].respawn_player_index==handle(4) && seen.update_mask==1024);
+    reset(); mapping.player_input_user_mapping[4]=0; finish(4); expect(4);
+    assert(seen.grief==handle(4));
+    reset(); roster[0].respawn_player_index=handle(3); finish(4); expect(4);
+    assert(roster[0].respawn_player_index==handle(3) && !seen.update_mask);
+    reset(); finish(4,100,true); expect(4,0,true);
+    assert(roster[0].respawn_player_index==NONE);
+    for (int slot:{NONE,0,4}) {
+        reset(); hit(2,30,1); hit(1,60,2); finish(slot);
+        expect(1,1<<2); assert(!seen.direct && !seen.info && seen.source==1);
+        assert(seen.by_damage[1][0]==1 && !seen.by_damage[1][4]);
+    }
+    reset(); hit(0,60); hit(2,25); finish(0);
+    expect(0,1<<2);
+    reset(); hit(4,60); hit(2,24); finish(4); expect(4);
+    reset(); hit(4,100); finish(NONE); expect(NONE);
+    reset(); hit(3,60,5); hit(2,60,1); finish(NONE); expect(3,1<<2);
+    reset(); hit(1,60); hit(2,10); roster[1].identifier=2; finish(NONE); expect(2);
+}
+void boundaries() {
+    for (int rate:{30,60}) {
+        for (int d:{-1,0,1}) {
+            reset(rate); hit(1,50,6*rate+d); finish(NONE); expect(d<0 ? 1 : NONE);
+            reset(rate); hit(1,50,6*rate+d); finish(2,100); expect(2,1<<1);
+            reset(rate); tracker.stats[1].last_kill_time=tick-4*rate-d;
+            tracker.stats[1].multikill_count=2;
+            finish(1); expect(1);
+            assert(tracker.stats[1].multikill_count==(d<=0 ? 3 : 1));
+        }
+        reset(rate); tick=5*rate; hit(1,50,1); finish(NONE); expect(NONE);
+        reset(rate); tick=6*rate; hit(1,50,1); finish(NONE); expect(1);
+    }
+}
+void history() {
+    auto &u=units[0].unit;
+    reset(); hit(1,12,30,1); hit(1,8,1,7,9);
+    assert(u.damage_records[0].damage==20 && u.damage_records[0].object_index==1);
+    assert(u.damage_records[0].time==(unsigned long)tick-1 && u.damage_record_flags[0]==9);
+    hit(3,4,0,1); assert(u.damage_records[0].damage==24 && u.damage_records[0].player_index==handle(1));
+    assert(u.damage_records[1].player_index==NONE);
+    reset(); hit(1,100,30); hit(2,30,20); hit(3,10,5); hit(5,5,2); hit(6,50);
+    assert(u.damage_records[0].player_index==handle(1) && u.damage_records[1].player_index==handle(6));
+    finish(NONE); expect(1,1<<6);
+    reset(); hit(1,100,7*hz); hit(1,1,1); hit(2,80); finish(NONE); expect(1,1<<2);
+    reset(); hit(1,10); hit(2,20); hit(1,5,0,2);
+    assert(u.damage_records[0].damage==15 && u.damage_records[1].damage==25);
+}
+void driver_assist() {
+    for (int driver:{NONE,1,2,4}) for (bool prior:{false,true}) {
+        reset();
+        units[1].object.parent_object_index=8;
+        units[8].object.parent_object_index=9;
+        objects[9].object_type=1;
+        units[9].unit.driver_object_index=driver;
+        if (prior) hit(2,50);
+        finish(1); expect(1,(prior || driver==2) ? 1<<2 : 0);
+    }
+    reset(); roster[1].unit_index=NONE; units[1].unit.driver_object_index=2;
+    finish(1); expect(1);
+}
+int main() {
+    direct_credit(); indirect_credit(); boundaries(); history(); driver_assist();
+    std::puts("Killer selection, damage history, deaths, assists, driver credit and timing passed");
+}
