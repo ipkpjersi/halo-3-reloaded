@@ -206,6 +206,17 @@ static inline bool use_wall_clock(unsigned fps, unsigned refresh, bool fifo, uns
                     fps + 1 >= refresh && refresh + 1 >= fps);
 }
 
+// A variable-refresh display (G-SYNC, FreeSync) follows the game only while frames come slower than its highest
+// rate. Leave more room the shorter its frames are: 59 at 60 Hz, 138 at 144, 224 at 240. The console's 30 FPS and an
+// unknown refresh rate (0) stay as they are.
+static inline unsigned variable_refresh_rate(unsigned fps, unsigned refresh)
+{
+    if (fps == 30 || refresh < 40)
+        return fps;
+    const unsigned highest = refresh - (refresh * refresh + 3599) / 3600;
+    return !fps || fps > highest ? highest : fps;
+}
+
 static inline bool needs_device_interval(unsigned fps, unsigned blanks, unsigned minimum, bool paced)
 {
     // A non-default interval is still an explicit request to space swaps.

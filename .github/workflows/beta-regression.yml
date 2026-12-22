@@ -80,6 +80,10 @@ jobs:
           clang -O1 port/tools/tests/display_settings.c port/sdk/runtime/start_menu_settings.c port/sdk/input/kbm_bindings.c -o display_settings.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\display_settings.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          clang++ -std=c++17 -Wall -Wextra -Werror port/tools/tests/variable_refresh.cpp -o variable_refresh.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\variable_refresh.exe
       - name: Check shared Zoom and Vehicle Boost inputs
         run: |
           clang -Wall -Wextra -Werror port/tools/tests/kbm_shared.c port/sdk/input/kbm_bindings.c port/sdk/input/kbm_context.c -o kbm_shared.exe

@@ -36,6 +36,7 @@
 // surface-alias calculations, and CPU-side buffer locks succeed without a GPU.
 #include <xtl.h>
 #include "../runtime/diagnostics.h"
+#include "../runtime/port_config.h"
 #include <xgraphics.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2592,7 +2593,9 @@ unsigned g_limited_rate;
 
 bool completion_paces_cap(unsigned fps)
 {
-    return fps > 30 && __atomic_load_n(&g_limited_rate, __ATOMIC_ACQUIRE) == fps && !port_vk_uses_wall_clock();
+    // A variable-refresh display shows a frame when it is done, so a late one never waits for the next blank.
+    return fps > 30 && !port_vk_uses_wall_clock() &&
+           (port_config_variable_refresh() || __atomic_load_n(&g_limited_rate, __ATOMIC_ACQUIRE) == fps);
 }
 
 // The vertical blank interrupt: D3D calls the title's callback with the blank's counter and the most recent swap
@@ -3628,7 +3631,7 @@ void WINAPI D3DDevice_Swap(D3DDevice *pDevice, D3DBaseTexture *pFrontBuffer, CON
         port_vk_present(pFrontBuffer);
         // Pace uncapped, FIFO-matched, and overloaded-cap swaps through the
         // cross-platform JIT pacer (or FIFO drain). Clear JIT state in normal caps.
-        port_vk_wait_for_present((external || limited) ? 1 : 0);
+        port_vk_wait_for_present((external || completion_paces_cap(fps)) ? 1 : 0);
     }
     InterlockedIncrement(&g_vblank.swaps);
     g_vblank.swap_count = fps == 30 ? g_vblank.count : submitted;

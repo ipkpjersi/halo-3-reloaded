@@ -10794,6 +10794,10 @@ uint32_t PORT_MS_ABI port_vk_frame_rate(void)
         if (bg != 0u && (rate == 0u || rate > bg))
             return bg;
     }
+#ifdef _WIN32
+    if (port_config_variable_refresh())
+        return variable_refresh_rate(rate, port_window_refresh_rate());
+#endif
     return rate;
 }
 
@@ -10801,7 +10805,8 @@ uint32_t PORT_MS_ABI port_vk_uses_wall_clock(void)
 {
     const uint32_t rate = port_vk_frame_rate();
 #ifdef _WIN32
-    const bool fifo = rate > 30 && __atomic_load_n(&g_display_pacing, __ATOMIC_ACQUIRE) && port_window_is_focused();
+    const bool fifo = rate > 30 && __atomic_load_n(&g_display_pacing, __ATOMIC_ACQUIRE) && port_window_is_focused() &&
+                      !port_config_variable_refresh();
     return use_wall_clock(rate, fifo ? port_window_refresh_rate() : 0, fifo, fifo ? port_vk_frame_blanks() : 1);
 #else
     return use_wall_clock(rate, 0, false, 1);
