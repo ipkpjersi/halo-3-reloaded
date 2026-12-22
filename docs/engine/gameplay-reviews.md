@@ -20,11 +20,11 @@ Run each linked Python test with `python -B` from the checkout root, one at a ti
 
 ## Firing, aiming and damage
 
-### Barrel eligibility during reload and recovery
+### Trigger eligibility, ammunition, reload timing and projectile dispatch
 
 **Verified** · [`weapon_barrel_can_fire`](../../tu/objectslibxbox/weapons.cpp#L4294)
 
-With an empty magazine the [`weapon_barrel_can_fire`](../../tu/objectslibxbox/weapons.cpp#L970) call with `false` can pass while the same check with [`true`](../../tu/objectslibxbox/weapons.cpp#L3964) fails. With sufficient rounds, interrupt mode 1 ended the simulated reload once. Recovery on the other barrel also blocked a paired trigger. The later [`rounds_per_shot`](../../tu/objectslibxbox/weapons.cpp#L4508) check has a force exception. Only the earlier decision ran in the fixture. [Test](../../port/tools/tests/combat_decisions.py).
+With an empty magazine the [`weapon_barrel_can_fire`](../../tu/objectslibxbox/weapons.cpp#L970) call with `false` can pass while the same check with [`true`](../../tu/objectslibxbox/weapons.cpp#L3964) fails. With sufficient rounds, interrupt mode 1 ended the simulated reload once. Recovery on the other barrel also blocked a paired trigger. The later [`rounds_per_shot`](../../tu/objectslibxbox/weapons.cpp#L4508) check has a force exception. The [original check](../../port/tools/tests/combat_decisions.py) isolates eligibility. The [firing tests](weapon-firing.md) now cover the later debit, misfire and dispatch paths, including controlled charge, lock and prediction cases.
 
 ### Straight-line aim and travel time
 

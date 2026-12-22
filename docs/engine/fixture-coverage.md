@@ -9,22 +9,26 @@ Run these independently from the checkout root with Clang, its profiling runtime
 ```sh
 python -B port/tools/tests/vitality.py --coverage
 python -B port/tools/tests/combat_decisions.py --coverage
+python -B port/tools/tests/weapon_firing.py --coverage
 python -B port/tools/tests/vehicle_handling.py --coverage
 python -B port/tools/tests/impact_decisions.py --coverage
 ```
 
 ## Measured snapshot
 
-Results for the reconstructed source at `d7882f3c` with the subsequent vitality and coverage tests. Fresh output takes precedence when cases, code or LLVM change.
+Results for the reconstructed source at `d7882f3c` with the subsequent vitality, firing and coverage tests. Fresh output takes precedence when cases, code or LLVM change.
 
 | Test | Files supplying selected bodies | Selected functions entered | Condition outcomes seen / reported |
 | --- | ---: | ---: | ---: |
 | [Shields, health and team rules](vitality-reviews.md) | 13 | 69 of 69 | 774 / 1,190 |
 | [Barrel, aim and inherited acceleration](gameplay-reviews.md#firing-aiming-and-damage) | 3 | 3 of 3 | 61 / 88 |
+| [Trigger, ammunition and projectile creation](weapon-firing.md) | 2 | 96 of 96 | 1,224 / 2,072 |
 | [Vehicle control and physics](vehicle-reviews.md) | 5 | 24 of 24 | 187 / 268 |
 | [Contacts, damage credit and melee](impact-reviews.md) | 6 | 29 of 29 | 210 / 370 |
 
-One function, [`damage_compute_amount`](../../tu/objectslibxbox/damage.cpp#L1720), runs in two fixtures with different inputs. Across the four runs there are 124 distinct selected functions. Do not add the outcome counts to calculate a global coverage percentage. Conditions can overlap between tests.
+Two functions, [`weapon_barrel_can_fire`](../../tu/objectslibxbox/weapons.cpp#L4294) and [`damage_compute_amount`](../../tu/objectslibxbox/damage.cpp#L1720), each run in two fixtures with different inputs. Across the five runs there are 219 distinct selected functions in 25 files. Do not add the outcome counts to calculate a global coverage percentage. Conditions can overlap between tests.
+
+The firing fixture observed 308 of 630 reported outcomes in [`weapon_update`](../../tu/objectslibxbox/weapons.cpp#L698), 114 of 192 in [`weapon_barrel_fire`](../../tu/objectslibxbox/weapons.cpp#L4470) and 214 of 322 in [`weapon_barrel_create_projectiles`](../../tu/objectslibxbox/weapons.cpp#L4907). Animation callbacks were invoked directly. Actual animation playback, object allocation and initial projectile movement remain outside this test.
 
 The vitality fixture entered [`object_cause_damage`](../../tu/objectslibxbox/damage.cpp#L3825) 655 times and observed 84 of 150 reported outcomes in its body. Examples of gaps include assassination eligibility, named parent regions and live passenger transfer. The tests use synthetic data and substitute calls into other systems. Entering every selected function says nothing about the unselected functions, actual maps, Xbox parity or how often a path runs in play.
 
