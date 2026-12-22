@@ -50,6 +50,8 @@ The PC host records zero-argument calls at dispatch and records evaluated argume
 
 [`simulation_campaign_state_apply`](../../tu/networkinglibxbox/simulation_campaign_state.cpp#L1200) requires a client and an established authority view. [`make_call`](../../tu/networkinglibxbox/simulation_campaign_state.cpp#L380) checks the command and decodes arguments. When applying a call, the evaluator receives thread index -1, reads the supplied arguments and bypasses the usual [`hs_return`](../../tu/blamlibxbox/hs_runtime.cpp#L576) stack write. The index describes eligibility. Delivery, object availability and application require separate evidence.
 
+Global assignments have a [separate relay filter](script-globals.md). For a missing value, check the encoded global index, its backing storage and any aliases before looking at the function relay.
+
 ## Cinematics and checkpoints share the tick
 
 Slots 800 and 801 call [`cinematic_start`](../../tu/blamlibxbox/cinematics.cpp#L328) and [`cinematic_stop`](../../tu/blamlibxbox/cinematics.cpp#L351). Start inhibits player input, disables AI dialogue, marks the cinematic active and selects camera mode 5. Stop re-enables input and dialogue, clears the cinematic flags and selects mode 1. A [zone switch](lifecycle.md) provides another stop path. The later [`cinematic_update`](../../tu/blamlibxbox/cinematics.cpp#L1427) includes subtitle timing.
