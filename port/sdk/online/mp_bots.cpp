@@ -8334,7 +8334,10 @@ static void rec_flush(void)
     char name[96];
     csnzprintf(name, sizeof(name), "bot_training/m%ld_%08lx_%03d.rec", g_rec.header.map_id,
         (unsigned long)g_rec.header.started, (int)g_rec.header.chunk);
-    unsigned int status = port_storage_data_write(name, g_rec_buffer, (unsigned int)(sizeof(s_rec_header) + g_rec.used));
+    // Not flushed: this runs on the game's thread in the middle of a match, and a flush froze some machines for
+    // 50-100 ms every minute. The upload checks every chunk, and a match cut short is never uploaded.
+    unsigned int status = port_storage_data_write_unflushed(name, g_rec_buffer,
+        (unsigned int)(sizeof(s_rec_header) + g_rec.used));
     if (status == 0) {
         g_rec.files++;
         g_rec.bytes_written += (long)g_rec.used;

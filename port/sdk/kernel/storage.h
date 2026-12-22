@@ -45,6 +45,9 @@ int PORT_MS_ABI port_storage_data_file(const char *name, char host_path[PORT_STO
 // ERROR_SHARING_VIOLATION while another process holds it.
 unsigned int PORT_MS_ABI port_storage_data_read(const char *name, void *buffer, unsigned int capacity, unsigned int *size);
 unsigned int PORT_MS_ABI port_storage_data_write(const char *name, const void *data, unsigned int size);
+// Written straight to the file and not flushed (port_host_write_file_unflushed). A flush can take 100 ms: this is the
+// one to use on the game's own thread during play.
+unsigned int PORT_MS_ABI port_storage_data_write_unflushed(const char *name, const void *data, unsigned int size);
 unsigned int PORT_MS_ABI port_storage_data_set_aside(const char *name);
 unsigned int PORT_MS_ABI port_storage_data_remove(const char *name);
 unsigned int port_storage_data_lock(const char *name);

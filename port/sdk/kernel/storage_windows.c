@@ -262,7 +262,7 @@ unsigned long port_host_read_file(const char *path, void *buffer, unsigned long 
     return PORT_ERROR_SUCCESS;
 }
 
-unsigned long port_host_write_file_durable(const char *path, const void *data, unsigned long size)
+static unsigned long write_file(const char *path, const void *data, unsigned long size, int flush)
 {
     void *file = host_CreateFileA(path, PORT_GENERIC_WRITE, 0, 0, PORT_CREATE_ALWAYS, PORT_FILE_ATTRIBUTE_NORMAL, 0);
     if (file == PORT_INVALID_HANDLE)
@@ -277,13 +277,23 @@ unsigned long port_host_write_file_durable(const char *path, const void *data, u
         }
         done += n;
     }
-    if (err == PORT_ERROR_SUCCESS && !host_FlushFileBuffers(file))
+    if (err == PORT_ERROR_SUCCESS && flush && !host_FlushFileBuffers(file))
         err = port_last_error_or_failure();
     if (!host_CloseHandle(file) && err == PORT_ERROR_SUCCESS)
         err = port_last_error_or_failure();
     if (err != PORT_ERROR_SUCCESS)
         host_DeleteFileA(path);
     return err;
+}
+
+unsigned long port_host_write_file_durable(const char *path, const void *data, unsigned long size)
+{
+    return write_file(path, data, size, 1);
+}
+
+unsigned long port_host_write_file_unflushed(const char *path, const void *data, unsigned long size)
+{
+    return write_file(path, data, size, 0);
 }
 
 PORT_HOST_IMPORT(unsigned int, GetTempFileNameA, 16, (const char *, const char *, unsigned int, char *));
