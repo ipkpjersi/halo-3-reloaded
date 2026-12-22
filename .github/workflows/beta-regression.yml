@@ -80,6 +80,9 @@ jobs:
           clang -O1 port/tools/tests/display_settings.c port/sdk/runtime/start_menu_settings.c port/sdk/input/kbm_bindings.c -o display_settings.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\display_settings.exe
+      - name: Check input timing and variable refresh rates
+        run: |
+          python -B port/tools/tests/input_wait.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           clang++ -std=c++17 -Wall -Wextra -Werror port/tools/tests/variable_refresh.cpp -o variable_refresh.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -98,8 +101,6 @@ jobs:
           python -B port/tools/tests/shader_packages.py
       - name: Check virtual keyboard shutdown
         run: python -B port/tools/tests/keyboard_disposal.py
-      - name: Check that input is read after the frame wait
-        run: python -B port/tools/tests/input_wait.py
       - name: Check Windows Live HTTPS with Schannel v5, v4 and OpenSSL
         run: python -B port/tools/tests/live_schannel.py
   linux:
