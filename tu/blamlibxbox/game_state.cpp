@@ -1088,6 +1088,17 @@ void game_state_wait_for_async_save(void *buffer)
     }
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+// A controller can sign out after the targets have been chosen but before
+// the hash or cache write completes. Let the normal save owner finish first.
+extern "C" void game_state_drain_prepared_checkpoint()
+{
+    const long state = g_game_state_async_file_state.async_save_state;
+    if (state >= 2 && state <= 4 && g_game_state_async_file_state.async_save_address)
+        game_state_wait_for_async_save(g_game_state_async_file_state.async_save_address);
+}
+#endif
+
 // @address 0x77dd90 ?g_game_state_save_listener@@3Vc_game_state_save_listener@@A
 // PC build only: on Xbox the image holds the object's vtable word (0x3cb88) and nothing in
 // this unit constructs it.

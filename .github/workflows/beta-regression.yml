@@ -94,6 +94,8 @@ jobs:
           python -B port/tools/tests/shader_packages.py
       - name: Check virtual keyboard shutdown
         run: python -B port/tools/tests/keyboard_disposal.py
+      - name: Check campaign save completion during shutdown
+        run: python -B port/tools/tests/checkpoint_shutdown.py
       - name: Check Windows Live HTTPS with Schannel v5, v4 and OpenSSL
         run: python -B port/tools/tests/live_schannel.py
   linux:
