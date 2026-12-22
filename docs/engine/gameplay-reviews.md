@@ -32,11 +32,11 @@ With an empty magazine the [`weapon_barrel_can_fire`](../../tu/objectslibxbox/we
 
 The weapon’s [`projectile_aim_linear`](../../tu/objectslibxbox/weapons.cpp#L3824) and the projectile’s [`projectile_aim_linear`](../../tu/objectslibxbox/projectiles.cpp#L651) use this helper. A displacement of (3, 4, 0) at speed 2 gave distance 5 and time 2.5. At speed 0.0001 time was zero. Coincident points gave an upward fallback. The [linear aim check](../../port/tools/tests/combat_decisions.py) ends there. The [projectile checks](projectile-flight.md) add gravity, multi-ray contact selection, material responses, detonation and damage requests. The [impact effect checks](shot-registration.md#what-an-impact-effect-proves) also trace the selection of sound and effect requests.
 
-### Player shot identifiers and the eight-record history
+### Player shot identifiers, death notifications and penalties
 
 **Verified** · [`game_engine_notify_shot_fired`](../../tu/blamlibxbox/game_engine_notifications.cpp#L159)
 
-The [credit test](../../port/tools/tests/shot_credit.py) exercised missing player and engine, empty slots, replacement, aged slots and identifier wrap. [Local accounting](shot-registration.md#local-shot-accounting) separates the later SDK resolution from this history.
+The [credit test](../../port/tools/tests/shot_credit.py) exercised missing player and engine, empty slots, replacement, aged slots and identifier wrap. [Local accounting](shot-registration.md#local-shot-accounting) separates the later SDK resolution from this history. The [death tests](death-credit.md) also exercise [`game_engine_notify_player_killed`](../../tu/blamlibxbox/game_engine_notifications.cpp#L838), message selection, shared lives and respawn penalty requests.
 
 ### Routing fire reports to a handler or the local queue
 

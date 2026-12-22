@@ -60,6 +60,8 @@ We supplied X=12 at a node translated by 10, then moved the node to 15 before re
 * A matching open shot resolves immediately. For an unseen fresh player record, a 16-entry early list keeps one pending victim per ID. [`bot_shot_fired`](../../port/sdk/online/mp_bots_shots.inl#L151) matched a two-tick gap and skipped a three-tick gap. [`bot_shot_mark_landed`](../../port/sdk/online/mp_bots_shots.inl#L133) adds [`PM_HITS`](../../port/sdk/online/mp_bots_shots.inl#L138) for either side. Only an enemy increments [`landed_all`](../../port/sdk/online/mp_bots_shots.inl#L142). The optional [`bot_shots_log`](../../port/sdk/online/mp_bots_shots.inl#L108) reads the latter.
 * At age 60 ticks, a callback just before the scan still counted. The same callback after the scan came too late. [`bot_shot_close`](../../port/sdk/online/mp_bots_shots.inl#L83) marked premature eviction on the 65th open shot and early round closure with diagnostics enabled as incomplete (bit 128). The timeout is measured in ticks. The test does not establish how often any of these orderings occurs during play.
 
+For lethal damage, continue to [killer selection and assist credit](death-credit.md).
+
 ## Reproduce and interpret
 
 Run independently from the checkout root with Clang and Python. The last command runs the flight, vitality and credit programs in sequence.

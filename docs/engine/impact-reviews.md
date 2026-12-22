@@ -16,6 +16,8 @@ Run `python -B port/tools/tests/impact_decisions.py`. The [driver](../../port/to
 
 With boost time 0.5 and peak time 2, the function returned 0.25. That was enough to select the entire alternate [`boost_collision_damage`](../../tu/blamlibxbox/havok_collision_damage.cpp#L225) profile. The test doubled the synthetic impact coefficient, turning a previously rejected impulse of 2 into a qualifying hit. At the decay boundary the same input failed again. A profile must be present. The [`havok_collision_damage_collision_damage_definition_get`](../../tu/blamlibxbox/havok_collision_damage.cpp#L215) test also checked fallback to global values for zero fields and a target scale of 40 moving the lower threshold from 2 to 4.
 
+The [death tests](death-credit.md#the-fatal-hit-has-not-joined-the-history-yet) exercise another function in this file. [`unit_record_damage`](../../tu/objectslibxbox/units.cpp#L1891) updates the four entries used for attribution and can update a separate unit streak.
+
 ### What the collision flag measures
 
 **Verified** · [`havok_collision_damage_apply_impact_to_hierarchy`](../../tu/blamlibxbox/havok_collision_damage.cpp#L746)

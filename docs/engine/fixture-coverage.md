@@ -13,13 +13,14 @@ python -B port/tools/tests/weapon_firing.py --coverage
 python -B port/tools/tests/projectile_flight.py --coverage
 python -B port/tools/tests/shot_events.py --coverage
 python -B port/tools/tests/shot_credit.py --coverage
+python -B port/tools/tests/death_credit.py --coverage
 python -B port/tools/tests/vehicle_handling.py --coverage
 python -B port/tools/tests/impact_decisions.py --coverage
 ```
 
 ## Measured snapshot
 
-Results for the reconstructed source at `d7882f3c` with the subsequent vitality, firing, projectile, event, shot credit and coverage tests. Fresh output takes precedence when cases, code or LLVM change.
+Results for the reconstructed source at `d7882f3c` with the subsequent vitality, firing, projectile, event, shot credit, death and coverage tests. Fresh output takes precedence when cases, code or LLVM change.
 
 | Test | Files supplying selected bodies | Selected functions entered | Condition outcomes seen / reported |
 | --- | ---: | ---: | ---: |
@@ -29,10 +30,13 @@ Results for the reconstructed source at `d7882f3c` with the subsequent vitality,
 | [Flight, contact and blast](projectile-flight.md) | 2 | 67 of 67 | 700 / 1,104 |
 | [Fire events, queue and effects](shot-registration.md) | 7 | 34 of 34 | 341 / 434 |
 | [Player shot notification and identifier](shot-registration.md#local-shot-accounting) | 1 | 2 of 2 | 12 / 12 |
+| [Death, assists and notifications](death-credit.md) | 6 | 24 of 24 | 360 / 532 |
 | [Vehicle control and physics](vehicle-reviews.md) | 5 | 24 of 24 | 187 / 268 |
 | [Contacts, damage credit and melee](impact-reviews.md) | 6 | 29 of 29 | 210 / 370 |
 
-Two functions, [`weapon_barrel_can_fire`](../../tu/objectslibxbox/weapons.cpp#L4294) and [`damage_compute_amount`](../../tu/objectslibxbox/damage.cpp#L1720), each run in two fixtures with different inputs. Across the eight runs there are 322 distinct selected functions in 32 files. Do not add the outcome counts to calculate a global coverage percentage. Conditions can overlap between tests.
+Six functions appear in two fixtures each. These include [`weapon_barrel_can_fire`](../../tu/objectslibxbox/weapons.cpp#L4294) and [`damage_compute_amount`](../../tu/objectslibxbox/damage.cpp#L1720) plus four team checks shared by vitality and attribution. Across the nine runs there are 342 distinct selected functions in 33 files. Do not add the outcome counts to calculate a global coverage percentage. Conditions can overlap between tests.
+
+The death fixture observed 104 of 118 outcomes in [`record_kill`](../../tu/blamlibxbox/game_statborg.cpp#L420), 49 of 58 in [`unit_record_damage`](../../tu/objectslibxbox/units.cpp#L1891) and 127 of 230 in [`game_engine_notify_player_killed`](../../tu/blamlibxbox/game_engine_notifications.cpp#L838). The [14-case replay](death-credit.md) runs separately and is excluded.
 
 The event fixture observed 89 of 104 outcomes in the fire [`apply_game_event`](../../tu/networkinglibxbox/simulation_game_weapons.cpp#L1382) handler. It records field calls with stand-ins for packet encoding. The two notification functions cover the player ring and identifier generator. The SDK shot accounting code and incoming handler from a header run in these tests but are excluded from the TU counts, as is the [15-case credit replay](shot-registration.md).
 

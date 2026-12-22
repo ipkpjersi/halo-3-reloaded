@@ -120,7 +120,13 @@ The [`shield_response`](../../tu/objectslibxbox/damage.cpp#L3517) records the re
 
 At 140 points the test saw [`object_kill`](../../tu/objectslibxbox/damage.cpp#L1041) clear body vitality, set the depleted bit and request update mask 1 once. Repeating the kill did not send another. The [`record_kill`](../../tu/objectslibxbox/damage.cpp#L2334) spy saw player 1 and a total of 4.5, the sum of 3.5 requested shield units and 1 body unit. That number cannot be read as actual lost health. Event flag bit 15 allowed zero body without the normal kill request. Pinned vitality stopped at 0.0001.
 
-In a forced simulation-type-4 call, the local depleted bit changed but the dispatcher cleared the [`result.flags`](../../tu/objectslibxbox/damage.cpp#L4072) death bit before applying aftermath. No kill statistics call followed. A separate non-predicted test with damage event bit 7 set also suppressed the statistics request. The normal projectile gate can prevent this dispatch entirely on a predicted client. Credited kills, assists, authoritative replication and the scoreboard are downstream of the spy.
+In a forced simulation-type-4 call, the local depleted bit changed but the dispatcher cleared the [`result.flags`](../../tu/objectslibxbox/damage.cpp#L4072) death bit before applying aftermath. No kill statistics call followed. A separate non-predicted test with damage event bit 7 set also suppressed the statistics request. The normal projectile gate can prevent this dispatch entirely on a predicted client. The [death replay](death-credit.md) passes the recorded arguments into the real attribution methods. Replication and the scoreboard remain downstream.
+
+### Killer selection, assists and death counter requests
+
+**Verified** · [`c_game_statborg::record_kill`](../../tu/blamlibxbox/game_statborg.cpp#L420)
+
+The [attribution cases](../../port/tools/tests/death_credit.cpp) check enemy priority, prior damage, unowned and self-inflicted deaths, team kills, driver credit and duplicate filtering. The [replay](../../port/tools/tests/death_replay.py) checks 14 sequences through the notification and counter calls. The game mode and counter storage are intercepted. See [which decisions are covered](death-credit.md#messages-penalties-and-the-scoring-boundary).
 
 ## Section damage and delayed responses
 
