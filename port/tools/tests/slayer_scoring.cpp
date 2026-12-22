@@ -224,8 +224,15 @@ void delivery() {
     assert(tracker.m_player_stats[2][6]==1 && tracker.m_team_stats[red][3]==1);
     assert(total(red)==-2 && total(blue)==4);
 }
+#ifdef IMPORT_DEATHS
+#include "death_receipts.h"
+#endif
 int main() {
     attribution(); bonuses(); gates(); team_rules(); rounds(); updates();
     team_board(); tie_breaks(); board_edges(); final_results(); request_gates(); delivery();
+#ifdef IMPORT_DEATHS
+    replay_deaths();
+#else
     std::puts("Slayer points, assists, team totals, round locks, updates and scoreboard rows passed");
+#endif
 }

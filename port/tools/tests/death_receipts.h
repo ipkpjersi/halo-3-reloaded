@@ -16,10 +16,18 @@ void replay_deaths() {
 #else
     auto scan=std::scanf;
 #endif
+#ifdef SLAYER_SCORING
+    std::puts("case\trequests\tcredited\tkills\tdeaths\tsuicides\tbetrayals\tvictim_points\tplayer_1_points\tred_points\tblue_points");
+#else
     std::puts("case\tdepleted\tdeath_bit\trequests\towner\tcredited\tkills\tdeaths\tsuicides\tbetrayals\tmessage\tpenalty_ticks");
+#endif
     int n=0;
     for (auto &c:cases) {
+#ifdef SLAYER_SCORING
+        board_start(true,3);
+#else
         reset();
+#endif
         bool friendly=n==3 || n==4;
         if (friendly) {
             roster[1].configuration.host.team_index=red;
@@ -41,7 +49,11 @@ void replay_deaths() {
                 assert(!units_before && owner==player && side==unit_side && report==info);
                 assert(amount==total && flag==(n==4));
                 tracker.record_kill(0,handle(owner),e_game_team(side),report,amount,flag!=0);
+#ifdef SLAYER_SCORING
+                assert(seen.killer==handle(c.credit) && seen.notifications==1);
+#else
                 expect(c.credit,0,n==4);
+#endif
                 assert(seen.source==(prior ? 1 : NONE));
                 if (n==6 || n==7) assert(seen.info==0);
                 if (n==8) assert(seen.info==56);
@@ -59,11 +71,25 @@ void replay_deaths() {
                 continue;
             }
             assert(seen.message==c.message);
+#ifdef SLAYER_SCORING
+            const auto board=rows_for();
+            int enemy_kill=c.credit==1 && !friendly;
+            int victim_points=c.credit==0 ? -1 : 0;
+            int owner_points=friendly ? -1 : enemy_kill;
+            int red_points=victim_points+(friendly ? owner_points : 0);
+            assert(row(board,0).score==victim_points && row(board,1).score==owner_points);
+            assert(::total(red)==red_points && ::total(blue)==enemy_kill);
+            auto &k=tracker.m_player_stats[1]; auto &v=tracker.m_player_stats[0];
+            assert(k[2]==enemy_kill && v[3]==requests && v[4]==(c.credit==0) && k[5]==(n==3));
+            std::printf("%s\t%d\t%d\t%d\t%d\t%d\t%d\t%ld\t%ld\t%d\t%d\n",
+                c.name,requests,c.credit,k[2],v[3],v[4],k[5],row(board,0).score,row(board,1).score,::total(red),::total(blue));
+#else
             auto &k=seen.counters[1]; auto &v=seen.counters[0];
             std::printf("%s\t%d\t%d\t%d\t%d\t%ld\t%d\t%d\t%d\t%d\t%ld\t%d\n",
                 c.name,depleted,death,requests,player,seen.killer==NONE ? -1L : seen.killer&65535,
                 k[_statborg_entry_kills],v[_statborg_entry_deaths],v[_statborg_entry_suicides],
                 k[_statborg_entry_betrayals],seen.message,roster[0].respawn_penalty_ticks+roster[1].respawn_penalty_ticks);
+#endif
         }
         ++n;
     }
