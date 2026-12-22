@@ -10281,7 +10281,7 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
             if (got_cover) {
                 if (early_break)
                     tele_event(now_tick, player_absolute_index, "break", (long)(cur_shield * 100.0f),
-                        best_enemy_unit ? (long)(foe_shield * 100.0f) : -1);
+                        best_enemy_unit ? (long)(best_enemy_unit->object.shield_vitality * 100.0f) : -1);
                 brain.retreat_until_tick = now_tick + ((can_recharge || keep_away) ? 300 : 75);
                 brain.retreat_started_tick = now_tick;
                 brain.retreat_early = early_break;
