@@ -10,11 +10,12 @@ Start with the question you need to answer. These notes follow the reconstructed
 | How does a biped go from unsupported to airborne? | [Fall timer, vertical velocity and landing](biped-motion.md) |
 | Which contacts can become support? | [World step and contact lifetime](havok-contacts.md) |
 | When can object and rigid-body velocities disagree? | [Motor dispatch and component activation](motor-tables.md) |
+| Which velocity does a peer see and how are corrections selected? | [Network position corrections](position-corrections.md) |
 | What existing evidence can I reproduce? | [Offline checks](../../port/tools/tests/) and [diagnostics](../../port/tools/TELEMETRY.md) |
 
 ## Reproduce the map
 
-Run from the repository root with Python 3.9+ and Git. The index commands read source and print results. Redirect a table to a local TSV for filtering. The biped fixture also needs Clang++ and compiles a small temporary CPU executable.
+Run from the repository root with Python 3.9+ and Git. The index commands read source and print results. Redirect a table to a local TSV for filtering. The biped fixture also needs Clang++ and compiles two small CPU executables, one at a time.
 
 ```sh
 python -B port/tools/engine_map.py
@@ -39,6 +40,6 @@ python -B port/tools/tests/biped_motion.py
 ## Next questions
 
 1. Trace the path from a failed or interrupted zone resource commit through retry, rollback and script wake-up. The [lifecycle trace](lifecycle.md) identifies where teardown has already happened.
-2. Follow a placed biped across peers. The [local trace](motor-tables.md) identifies where object and body velocity can diverge. Identify which one replication samples, applies or corrects.
+2. Follow packet acknowledgement and predictive entity remapping between [the prediction producers and correction consumer](position-corrections.md).
 3. Identify the producer of script slot 3 in compiled scenario syntax, if any. Check whether compilation removes the expression before dispatch.
 4. Extend the same method to encounters, AI orders and squad activation, starting at the AI update that precedes script execution in [the tick](campaign.md).

@@ -4,7 +4,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
-using std::fabs;
 
 #ifndef _WIN32
 static unsigned _rotl(unsigned v, int n) { return (v << n) | (v >> (32 - n)); }
@@ -41,6 +40,7 @@ struct object_datum {
     int definition_index;
     long havok_component_index;
     real_vector3d linear_velocity;
+    real_vector3d angular_velocity;
 };
 struct biped_datum {
     object_datum object;
@@ -73,11 +73,21 @@ struct c_havok_component {
     unsigned m_flags = 8;
     int writes = 0, activation_requests = 0;
     bool active = false;
-    long get_rigid_body_count() { return 1; }
-    void set_rigid_body_linear_velocity(long, const real_vector3d *) { ++writes; }
+    long m_object_postion_controlling_rigid_body_index = 0;
+    real_vector3d body_velocity = {};
+    long get_rigid_body_count() const { return 1; }
+    void set_rigid_body_linear_velocity(long, const real_vector3d *v) { ++writes; body_velocity = *v; }
+    void get_rigid_body_linear_velocity(long, real_vector3d *v) { *v = body_velocity; }
+    void get_rigid_body_angular_velocity(long, real_vector3d *) { assert(false); }
     void set_rigid_body_angular_velocity(long, const real_vector3d *) { assert(false); }
 };
 static c_havok_component component;
+static bool locked;
+static const real_vector3d origin = {};
+static const real_vector3d *global_zero_vector3d = &origin;
+static bool objects_is_main_thread_with_lock() { return locked; }
+static long inl_object_get_ultimate_parent(long index) { return index; }
+static c_havok_component *objects_havok_component_get(long) { return &component; }
 static c_havok_component *havok_velocity_component_get(long) { return &component; }
 static bool havok_component_has_active_entity(c_havok_component *c) { return c->active; }
 static void havok_component_activate_rigid_bodies(c_havok_component *c, int) { ++c->activation_requests; }
@@ -106,7 +116,7 @@ static bool motor_system_biped_move(long, bool air, bool recent, bool, bool,
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
-#include "biped_decisions.inc"
+#include "decisions.inc"
 #pragma clang diagnostic pop
 
 static void check_fall_gate()
@@ -194,12 +204,28 @@ static void check_velocity_handoff()
     motor_system_biped_set_desired_velocities(0, &fall, nullptr, false);
     assert(actor.object.linear_velocity.k == fall.k);
     assert(component.writes == 0 && component.activation_requests == 0);
+    real_vector3d observed;
+    locked = true;
+    object_get_velocities(0, &observed, nullptr);
+    assert(observed.k == 0);
+    locked = false;
+    object_get_velocities(0, &observed, nullptr);
+    assert(observed.k == fall.k);
+    locked = true;
+    component.m_object_postion_controlling_rigid_body_index = -1;
+    object_get_velocities(0, &observed, nullptr);
+    assert(observed.k == fall.k);
+    component.m_object_postion_controlling_rigid_body_index = 0;
 
     actor.unit.throttle.i = 0.02f;
     assert(biped_should_remain_active(0));
     motor_system_biped_set_desired_velocities(0, &fall, nullptr, true);
     assert(component.writes == 1 && component.activation_requests == 1);
+    object_get_velocities(0, &observed, nullptr);
+    assert(observed.k == fall.k);
     actor.object.physics_flags = 1U << 9;
+    object_get_velocities(0, &observed, nullptr);
+    assert(observed.k == 0);
     motor_system_biped_set_desired_velocities(0, &zero, nullptr, true);
     assert(actor.object.linear_velocity.k == 0);
     assert(component.writes == 1 && component.activation_requests == 1);
@@ -221,5 +247,5 @@ int main()
     check_motor_transitions();
     check_clamp();
     check_velocity_handoff();
-    std::puts("Biped fall gates, transitions, landing, velocity clamp and inactive-body handoff passed");
+    std::puts("Biped fall gates, transitions, landing, clamp, inactive-body handoff and velocity reads passed");
 }

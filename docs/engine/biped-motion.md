@@ -34,7 +34,7 @@ The fall threshold is `int(ticks_per_second × 0.18 × effective_scale + 0.5)`, 
 | 30 Hz | 3 | 5 | 11 |
 | 60 Hz | 5 | 11 | 22 |
 
-The [CPU fixture](../../port/tools/tests/biped_motion.py) includes eight extracted function bodies. It tests the tick immediately below each threshold, equality, nonpositive scales, all three other fall gates, the 0.16-second boundary at 30 Hz, jump bypass, landing request, prediction branch and velocity clamp. Both rates are fixture inputs. The [stand-ins](../../port/tools/tests/biped_motion.cpp) supply timing, observed contacts and action results. This does not simulate a world, run the scheduler or confirm retail parity.
+The [CPU fixture](../../port/tools/tests/biped_motion.py) exercises ten extracted functions in the biped checks plus the [position selector](position-corrections.md). It tests the tick immediately below each threshold, equality, nonpositive scales, all three other fall gates, the 0.16-second boundary at 30 Hz, jump bypass, landing request, prediction branch and velocity clamp. Both rates are fixture inputs. The [stand-ins](../../port/tools/tests/biped_motion.cpp) supply timing, observed contacts and action results. This does not simulate a world, run the scheduler or confirm retail parity.
 
 ## Where gravity enters
 
