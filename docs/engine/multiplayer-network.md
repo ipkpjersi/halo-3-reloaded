@@ -1,5 +1,7 @@
 # Multiplayer shots, ammo and scores
 
+See [what the match recordings show](multiplayer-network-telemetry.md) for real BR spread, refusals, deaths and ammo observations.
+
 **A three-round burst can cost the right amount of ammo and still replay the wrong three reports.** When we supplied the first BR report twice, the host fixture accepted both, fired the middle round and refused the last one during recovery. The player and host both ended with 33 rounds. A final scoreboard can also have all the expected row bits set and still show a stale score.
 
 These are offline observations of reconstructed code. **Pass** means the named comparison held. **Fail** means a specific expectation broke under the supplied conditions, even though the regression test passed by reproducing it. **Unknown** covers live reachability and retail behaviour. No change to game rules is implied.
