@@ -8,6 +8,8 @@ import re
 import subprocess
 import sys
 
+import unit_evidence
+
 ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs/engine"
 
@@ -75,6 +77,10 @@ def reviews(paths):
                 raise ValueError(f"Invalid or duplicate review in {page.name}:{number}")
             result[m[2]] = m[1], heading, f"docs/engine/{page.name}:{number}"
             heading = ""
+    # A checked source example establishes a purpose. A more detailed review
+    # of a different function in the same unit retains its own scope and rating.
+    for path, row in unit_evidence.scopes(paths).items():
+        result.setdefault(path, ("Identified", row["scope"], row["review"]))
     return result
 
 
@@ -109,6 +115,8 @@ def main():
     print(f"{sum(map(len, links.values()))} checked source links. "
           f"{len(set(paths).intersection(links))} of {len(paths)} tracked TU C++ files referenced.")
     print(f"{len(ratings)} files with scoped reviews. {len(paths) - len(ratings)} without ratings.")
+    for level in ("Unknown", "Identified", "Understood", "Verified", "Retail verified"):
+        print(f"{level}: {sum(item[0] == level for item in ratings.values())}")
     print(f"{len(rows)} systems. Callback counts include explicit empty procedures.")
     for field, values in zip(fields, zip(*rows)):
         print(f"{field}: {len(values) - values.count('NULL')} present, "
