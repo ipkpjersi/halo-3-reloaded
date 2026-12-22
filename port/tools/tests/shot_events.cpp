@@ -32,7 +32,8 @@ void reset(int mode=4) {
     owner.unit.targeting.target_object_index=NONE;
     gunner=owner;
     target.node_matrices={sizeof(target.nodes),offsetof(object_datum,nodes)};
-    target.nodes[0].dx=10;
+    target.nodes[0].dx=10; target.gamestate_index=13;
+    bullet.gamestate_index=10; headers[0]={5,&bullet};
     projectile={{{NONE}},{NONE},{42},{41}};
     headers[1]={0,&owner}; headers[2]={2,&weapon}; headers[3]={0,&target}; headers[4]={0,&gunner};
 }
@@ -250,7 +251,39 @@ void queue_delivery() {
     }
 }
 
+void impact_reports() {
+    for (int i=0;i<9;++i) {
+        reset(i==0 ? 4 : 5);
+        collision_result c{};
+        c.type=4; c.object_index=3; c.point.x=12; c.global_material.m_index=7;
+        real_vector3d direction{}; direction.i=1;
+        switch (i) {
+        case 1: input.cooperative=true; break;
+        case 2: bullet.gamestate_index=NONE; break;
+        case 3: input.missing_ref=true; break;
+        case 4: target.gamestate_index=NONE; break;
+        case 5: c.type=1; break;
+        case 6: c.object_index=NONE; break;
+        case 7: c.type=1; world.m_world_type=6; break;
+        }
+        simulation_action_projectile_impact(false,0,.5f,.4f,&direction,&c,true);
+        assert(seen.attached_reports==(i==8) && seen.surface_reports==(i>=4 && i<=6));
+        assert(!seen.effects && !seen.sent && !seen.queued);
+        role(4);
+        target.nodes[0].dx=15;
+        if (seen.attached_reports) {
+            assert(seen.attached.position.x==2 && seen.attached.position_encoding_type==1);
+            long ref=13;
+            assert(object_effect.apply_game_event(1,&ref,sizeof(seen.attached),&seen.attached));
+            assert(seen.effects==1 && seen.effect_ids[0]==42 && seen.x==17);
+        } else if (seen.surface_reports) {
+            assert(surface_effect.apply_game_event(0,nullptr,sizeof(seen.surface),&seen.surface));
+            assert(seen.effects==1 && seen.effect_ids[0]==41 && seen.x==12);
+        }
+    }
+}
+
 int main() {
-    routing(); admission(); hints(); presentation(); queue_delivery();
+    routing(); admission(); hints(); presentation(); queue_delivery(); impact_reports();
     std::puts("Fire routing, acceptance, host replay, target hints, impact effects and queue delivery passed");
 }

@@ -11,7 +11,9 @@ FUNCTIONS = {
         "simulation_query_predictive_control", "simulation_query_local_predictive_control",
         "simulation_query_predictive_event", "simulation_game_action_in_range",
         "simulation_game_action_fire_is_predicted", "simulation_game_action_fire_node_space",
-        "simulation_action_weapon_fire",
+        "simulation_action_weapon_fire", "simulation_game_action_not_idle",
+        "simulation_game_action_world_is_distributed", "simulation_game_action_event_handler",
+        "simulation_get_node_space_encoding_type", "simulation_action_projectile_impact",
     ),
     "networkinglibxbox/simulation_game_weapons.cpp": (
         "c_simulation_weapon_fire_event_definition::number_of_entity_references",

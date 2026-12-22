@@ -1,10 +1,9 @@
 // The event records above are from the checkout. The following world uses
 // object slots 1=owner, 2=weapon, 3=target and 4=optional gunner.
 constexpr long NONE=-1;
-enum e_simulation_event_type { _simulation_event_type_weapon_fire };
-enum e_simulation_node_space_encoding_type {
-    _simulation_node_space_encoding_type_object, _simulation_node_space_encoding_type_world
-};
+enum e_simulation_event_type { _simulation_event_type_weapon_fire,
+    _simulation_event_type_projectile_impact_effect, _simulation_event_type_projectile_object_impact_effect };
+#include "simulation/simulation_node_space_encoding_types.h"
 enum { _weapon_barrel_tracks_target=13 };
 struct s_weapon_barrel_definition {
     short prediction_type;
@@ -27,14 +26,14 @@ struct unit_datum {
     } unit;
 } owner, gunner;
 struct real_matrix4x3 { float dx; };
-struct object_datum { struct { long size,offset; } node_matrices; real_matrix4x3 nodes[1]; } target;
+struct object_datum { struct { long size,offset; } node_matrices; real_matrix4x3 nodes[1]; long gamestate_index,definition_index; } target, bullet;
 struct s_object_header { int object_type; void *datum; } headers[5];
 struct s_data_array { s_object_header *data; } storage{headers}, *object_header_data=&storage;
 struct Tag { weapon_definition *definition; } global_tag_instances[1]={{&definition}};
 struct game_options { int game_simulation,simulation_type,game_mode; };
 struct game_globals_storage { game_options options; } game;
 struct Time { int time; } clock_data;
-struct Config { struct { long delay_msec; } event_relevance[1]; } g_network_configuration{{{17}}};
+struct Config { struct { long delay_msec; } event_relevance[3]; } g_network_configuration{{{17}}};
 struct Identity { real_vector3d forward; } k_real_math_identity_matrix_storage;
 struct Player { int machine_index; } player;
 struct Cases {
@@ -42,6 +41,9 @@ struct Cases {
     long inventory;
 } input;
 struct Observations {
+    s_simulation_projectile_impact_effect_event_data surface;
+    s_simulation_projectile_object_impact_effect_event_data attached;
+    int surface_reports,attached_reports;
     int queued,sent,interrupts,checks,debits,recovery,delays,errors,dispatches,facing,effects,queue_reports;
     long reference,delay,forced,count,unit,object;
     unsigned long mask;
@@ -104,7 +106,19 @@ struct c_simulation_type_collection;
 struct c_simulation_event_handler {
     c_simulation_type_collection *m_type_collection;
     void process_incoming_event(long,const long *,long,s_replication_allocation_block *);
-    void send_event(e_simulation_event_type,long n,long *ref,unsigned long mask,long size,const void *payload,long time) {
+    void send_event(e_simulation_event_type type,long n,long *ref,unsigned long mask,long size,const void *payload,long time) {
+        if (type==_simulation_event_type_projectile_impact_effect) {
+            assert(!n && !ref && size==sizeof(seen.surface));
+            ++seen.surface_reports;
+            seen.surface=*static_cast<const s_simulation_projectile_impact_effect_event_data *>(payload);
+            return;
+        }
+        if (type==_simulation_event_type_projectile_object_impact_effect) {
+            assert(n==1 && ref[0]==103 && size==sizeof(seen.attached));
+            ++seen.attached_reports;
+            seen.attached=*static_cast<const s_simulation_projectile_object_impact_effect_event_data *>(payload);
+            return;
+        }
         assert(n==1 && size==sizeof(seen.event));
         seen.sent++; seen.reference=ref[0]; seen.mask=mask; seen.delay=time;
         seen.event=*static_cast<const s_simulation_weapon_fire_event_data *>(payload);
@@ -199,3 +213,13 @@ void effect_new_from_creation_data(s_effect_creation_data *d) {
 }
 void projectiles_impact_sound_rotation(int *,const real_vector3d *) {}
 void unattached_impulse_sound_new(long id,Sound *,float) { assert(id==60); ++seen.sounds; }
+
+struct collision_result {
+    long type,object_index,node_index;
+    struct { real_vector3d n; } plane;
+    c_global_material_type global_material;
+    real_point3d point;
+};
+real_matrix4x3 *object_get_node_matrices(long i,long *count) { assert(i==3); *count=1; return target.nodes; }
+void matrix4x3_inverse(const real_matrix4x3 *m,real_matrix4x3 *out) { out->dx=-m->dx; }
+c_simulation_world *simulation_game_action_get_world() { return &world; }
