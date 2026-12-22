@@ -1,12 +1,12 @@
 # When does a shot count?
 
-A spark, a fire report, a local accuracy entry and a change in health answer different questions. In the zero-scale test the host's shot counter gave enemy credit while both shield and body stayed full. Two rays from one trigger pull removed 60 points between them and earned one landing.
+A spark, a fire report, a local accuracy entry and a change in health answer different questions. In the zero-scale test the offline counter running with authority enabled gave enemy credit while both shield and body stayed full. Two rays sharing a supplied shot ID removed 60 points between them and earned one landing. This replay starts at projectile creation. The [joined cases](combat-guide.md) separately generate IDs from weapon input.
 
 Start with [firing](weapon-firing.md), [projectile contact](projectile-flight.md) and the [shield and body checks](vitality-reviews.md). The new checks join selected stages with synthetic data. Each stage has its own evidence.
 
 ## Evidence from the same damage cases
 
-The target starts with 40 shield and 100 body points. The [damage receiver](../../port/tools/tests/projectile_receipts.h) checks every callback for shooter slot 1, victim slot 0 and ID 101. The [credit replay](../../port/tools/tests/shot_credit.py) recreates one firing notification for each case, relays the measured callback count and ID, and sets the team relation for the friendly case. It keeps the victim's unit present during notification. Hit counts refer to the port's diagnostic and enemy counters.
+The target starts with 40 shield and 100 body points. The [damage receiver](../../port/tools/tests/projectile_receipts.h) checks every callback for shooter slot 1, victim slot 0 and ID 101. The [credit replay](../../port/tools/tests/shot_credit.py) recreates one firing notification for each case, relays the measured callback count and ID, and uses the receiver's `same_team` value to configure the counter's roster. It keeps the victim's unit present during notification. Hit counts refer to the port's diagnostic and enemy counters.
 
 | Synthetic case | Calls to the shot counter | Player hits | Enemy landings | Shield left | Body left |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -72,6 +72,6 @@ python -B port/tools/tests/shot_credit.py
 python -B port/tools/tests/shot_credit.py --contacts
 ```
 
-The [event test](../../port/tools/tests/shot_events.py) uses [synthetic services](../../port/tools/tests/shot_event_world.h) and a [scalar field recorder](../../port/tools/tests/shot_queue.h). The [counter test](../../port/tools/tests/shot_credit.cpp) substitutes the clock, roster storage, aiming context, diagnostic writes and character tracking. The replay reconstructs the known team relation and uses a synthetic reporting kind. Each row assumes one observed firing record, including the predicted and blocked cases. Those rows test the absence of landing credit. Whether a client shot enters the host's firing history depends on the earlier event and creation decisions. It does not carry packet or projectile memory across programs. See [measured scope](fixture-coverage.md).
+The [event test](../../port/tools/tests/shot_events.py) uses [synthetic services](../../port/tools/tests/shot_event_world.h) and a [scalar field recorder](../../port/tools/tests/shot_queue.h). The [counter test](../../port/tools/tests/shot_credit.cpp) substitutes the clock, roster storage, aiming context, diagnostic writes and character tracking. The replay passes the team relation as a field and uses a synthetic reporting kind. Each row assumes one observed firing record, including the predicted and blocked cases. Those rows test the absence of landing credit. Whether a client shot enters the host's firing history depends on the earlier event and creation decisions. It does not carry packet or projectile memory across programs. See [measured scope](fixture-coverage.md).
 
 Open questions include how often events arrive after a weapon change, how node motion and real quantisation affect aim, and how often an observation is overwritten before the scan. No live network, game, retail comparison, scoreboard accuracy, latency correction or host/client agreement was tested.

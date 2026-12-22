@@ -10,6 +10,7 @@ Start with the question you need to answer. These notes follow the reconstructed
 | How does reverse input become braking, and how does a tank turn? | [Gear changes, wheel requests, grip and damping](vehicle-reviews.md) |
 | Does a collision record mean a player took damage? | [Contact forces, boost, damage credit, prediction and melee](impact-reviews.md) |
 | Can two landed shots and the same kill yield different assists? | [Follow a shield break from the trigger to the Slayer scoreboard](trigger-to-score.md) |
+| How far can we follow one shot from input to points? | [Trigger-to-score guide with evidence and gaps at each step](combat-guide.md) |
 | What happens between pulling the trigger and creating a projectile? | [Eligibility, burst timing, ammo, reload, charge and multiplayer dispatch](weapon-firing.md) |
 | Which target gets hit, and can cover stop a blast? | [Projectile travel, first contact, penetration and damage replay](projectile-flight.md) |
 | Does seeing a hit mean the host counted it or dealt damage? | [Fire events, authority, impact effects and shot statistics](shot-registration.md) |
@@ -38,7 +39,7 @@ Start with the question you need to answer. These notes follow the reconstructed
 
 ## Reproduce the map
 
-Run from the repository root with Python 3.9+ and Git. The index commands read source and print results. Redirect a table to a local TSV for filtering. The motion, AI and script conversion fixtures also need Clang++ and compile small CPU executables one at a time.
+Run from the repository root with Python 3.9+ and Git. The index commands read source and print results. Redirect a table to a local TSV for filtering. The motion, AI, combat and script conversion fixtures also need Clang++ and compile small CPU executables one at a time.
 
 ```sh
 python -B port/tools/engine_map.py
@@ -47,6 +48,7 @@ python -B port/tools/engine_map.py --units
 python -B port/tools/engine_map.py --reviews
 python -B port/tools/record_index.py
 python -B port/tools/tests/record_checks.py
+python -B port/tools/tests/trigger_score.py
 python -B port/tools/source_index.py
 python -B port/tools/source_index.py --havok
 python -B port/tools/tests/test_source_index.py

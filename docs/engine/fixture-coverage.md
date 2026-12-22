@@ -19,9 +19,23 @@ python -B port/tools/tests/vehicle_handling.py --coverage
 python -B port/tools/tests/impact_decisions.py --coverage
 ```
 
+## What changed since `d7882f3c`
+
+The [trigger-to-score guide](combat-guide.md) separates the joined path from independent controls. The audit uses the offline cases through `0e12c1ed`. No engine source changed in that interval.
+
+| Question | Count | How to count it |
+| --- | ---: | --- |
+| How many selected functions ran in the joined cases? | 168 in 18 files | Use the four stages of `trigger_score.py --coverage`. |
+| How many ran across all the new combat tests? | 355 in 30 files | Combine the joined profile with vitality, weapon firing, projectile flight, shot events, shot credit, death credit and Slayer scoring. |
+| How many ran including earlier checks? | 409 in 39 files | Add combat decisions, vehicle handling and impact decisions. They entered 56 functions, two of which also ran in the new suites. |
+
+To reproduce each count, keep rows with `calls` above zero and count distinct (`path`, `symbol`) pairs across the named reports. File counts use distinct `path` values. These sets overlap. The comparison is limited to the suites listed here. In particular, 355 does not mean 355 functions had never been tested anywhere before.
+
+The [file ledger](unit-reviews.md#how-to-read-the-ratings) still has one rating per tracked TU C++ file. Comparing the two revisions, 22 files moved from Identified to Verified and one from Understood to Verified. The latter now has a [fire reporting check](gameplay-reviews.md#fire-and-impact-reporting-with-a-separate-actor-creation-trace). Its actor creation path remains a source trace. For each of the 23 changes, the function at the cited source file and line ran in a measured test. The count of files with a verified example grew from 56 to 79 out of 1,099. No file has a Retail verified rating.
+
 ## Measured snapshot
 
-Results for the reconstructed source at `d7882f3c` with the subsequent vitality, firing, projectile, event, shot credit, death, scoring and coverage tests. Fresh output takes precedence when cases, code or LLVM change.
+The ten individual tests produced these results on the reconstructed source. Fresh output takes precedence when cases, code or LLVM change.
 
 | Test | Files supplying selected bodies | Selected functions entered | Condition outcomes seen / reported |
 | --- | ---: | ---: | ---: |

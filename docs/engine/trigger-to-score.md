@@ -2,6 +2,8 @@
 
 **Moving the finisher slightly closer cost a teammate an assist, even though that teammate landed exactly the same hit in both runs.** Both runs produced a kill. With a two-point assist bonus, blue scored three points in one run and one in the other. These are offline results for the reconstructed source with synthetic settings.
 
+See the [trigger-to-score guide](combat-guide.md) for the source, tests and gaps at each step.
+
 The earlier tests started flight with a supplied shot identifier and started death tests with supplied damage. This [joined replay](../../port/tools/tests/trigger_score.py) carries the weapon's placement and generated identifier into flight, the measured impact into damage, and the actual statistics and unit requests into [Slayer scoring](slayer-reviews.md). Neither shooter has prior damage on this victim. Both are on blue, the victim is on red, and there is no vehicle or driver.
 
 ## Holding the helper's hit fixed
