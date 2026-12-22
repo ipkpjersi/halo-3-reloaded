@@ -13,7 +13,9 @@ from source_fixture import compile_fixture, source
 def main():
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
-        exe = compile_fixture("vitality.cpp", tmp, "#define EXPORT_DEATHS 1\n" + vitality.declarations())
+        content = "#define EXPORT_DEATHS 1\n" + vitality.declarations()
+        content += next(source({"objectslibxbox/damage.cpp": ("object_cause_default_damage",)}))
+        exe = compile_fixture("vitality.cpp", tmp, content)
         hits = subprocess.check_output([str(exe)], cwd=tmp)
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)

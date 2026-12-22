@@ -8,6 +8,8 @@ void replay_deaths() {
         {"predicted",1,NONE,NONE}, {"enemy then unowned",NONE,1,0},
         {"enemy then self",0,1,0}, {"enemy twice",1,1,0},
         {"statistics stopped",1,NONE,NONE}, {"damage bit 7",1,NONE,NONE},
+        {"default unowned",NONE,NONE,13}, {"enemy then default",NONE,1,0},
+        {"team change arguments",NONE,NONE,NONE},
     };
 #ifdef _MSC_VER
     auto scan=::scanf_s;
@@ -23,7 +25,7 @@ void replay_deaths() {
             roster[1].configuration.host.team_index=red;
             units[1].unit.team=red;
         }
-        bool prior=n>=6 && n<=8;
+        bool prior=(n>=6 && n<=8) || n==12;
         for (int step=prior ? 0 : 1;step<=1;++step) {
             int id,phase,depleted,requests,units_before,owner,side,report,flag;
             int updates,death,player,object,unit_side,info;
@@ -33,8 +35,8 @@ void replay_deaths() {
                 &flag,&updates,&death,&player,&object,&unit_side,&info,&total)==17);
             assert(id==n && phase==step && depleted==step && updates==1);
             assert(player==(step ? c.final_owner : 1) && object==player && unit_side==team(player));
-            assert(death==(step && n!=5) && requests==(step && n!=5 && n<9));
-            assert(info==(step ? 56 : 44) && total>0);
+            assert(death==(step && n!=5) && requests==(step && n!=5 && (n<9 || n==11 || n==12)));
+            assert(info==(step ? (n>=11 ? 0 : 56) : 44) && total>0);
             if (requests) {
                 assert(!units_before && owner==player && side==unit_side && report==info);
                 assert(amount==total && flag==(n==4));

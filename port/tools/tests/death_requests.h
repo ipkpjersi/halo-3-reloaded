@@ -2,7 +2,16 @@
 // record_kill arguments and the separate unit aftermath fields.
 void export_death_hit(int test,int step,float amount) {
     seen={};
-    fire(amount);
+    if (test>=11 && step) {
+        s_falling_damage_definition fallback{{0}};
+        materials.falling_damage={1,&fallback};
+        effect.damage.damage_upper_bound={amount,amount};
+        // Case 13 uses the arguments passed by team-change preparation.
+        object_cause_default_damage(0,0,test==13,test==13,nullptr,0);
+        materials.falling_damage={};
+    } else {
+        fire(amount);
+    }
     const auto &a=seen.aftermath;
     std::printf("%d %d %d %d %d %d %d %d %.9g %d %d %d %ld %ld %d %d %.9g\n",
         test,step,int(dead()),seen.stat_requests,seen.units_before_stat,
@@ -11,10 +20,10 @@ void export_death_hit(int test,int step,float amount) {
         int(a.owner_team),int(a.reporting_info),a.shield_damage+a.body_damage);
 }
 void export_deaths() {
-    for (int test=0;test<11;++test) {
+    for (int test=0;test<14;++test) {
         reset();
         shot.reporting_info=11<<2;
-        if (test==6 || test==7 || test==8) {
+        if (test==6 || test==7 || test==8 || test==12) {
             export_death_hit(test,0,20);
             damage_data_new(&shot,0);
             shot.flags=8;

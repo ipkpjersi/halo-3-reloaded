@@ -121,6 +121,11 @@ void indirect_credit() {
     expect(0,1<<2);
     reset(); hit(4,60); hit(2,24); finish(4); expect(4);
     reset(); hit(4,100); finish(NONE); expect(NONE);
+    reset(); hit(1,20); hit(4,50); finish(4);
+    expect(4); // threshold is strict even when betrayal wins
+    reset(); hit(1,21); hit(4,50); finish(4); expect(4,1<<1);
+    reset(); hit(1,30); finish(4,100,true); expect(1);
+    assert(seen.info==0 && seen.message==0 && !roster[4].respawn_penalty_ticks);
     reset(); hit(3,60,5); hit(2,60,1); finish(NONE); expect(3,1<<2);
     reset(); hit(1,60); hit(2,10); roster[1].identifier=2; finish(NONE); expect(2);
 }
@@ -151,6 +156,30 @@ void history() {
     reset(); hit(1,100,7*hz); hit(1,1,1); hit(2,80); finish(NONE); expect(1,1<<2);
     reset(); hit(1,10); hit(2,20); hit(1,5,0,2);
     assert(u.damage_records[0].damage==15 && u.damage_records[1].damage==25);
+}
+void unit_streak() {
+    // This unit-level spree update runs separately from the player counters.
+    for (int rate:{30,60}) for (int age:{4*rate,4*rate+1}) {
+        reset(rate);
+        units[1].unit.driver_object_index=2;
+        units[1].unit.gunner_object_index=3;
+        auto &driver=units[2].unit;
+        driver.killing_spree_time=tick-age;
+        driver.killing_spree_count=2;
+        unit_record_damage(0,10,9,true,handle(1),blue,1,44);
+        assert(driver.killing_spree_count==(age==4*rate ? 3 : 1));
+        unit_record_damage(0,10,0,true,handle(1),blue,1,44);
+        assert(units[3].unit.killing_spree_count==1 && !units[1].unit.killing_spree_count);
+        units[3].object.damage_flags=4;
+        unit_record_damage(0,10,0,true,handle(1),blue,1,44);
+        assert(units[3].unit.killing_spree_count==1 && !seen.notifications);
+        assert(!seen.kill_order && !seen.death_order);
+    }
+    reset(); roster[1].unit_index=NONE;
+    unit_record_damage(0,5,0,true,handle(1),blue,2,44);
+    assert(units[2].unit.killing_spree_count==1);
+    unit_record_damage(0,5,0,true,handle(4),red,4,44);
+    assert(!units[4].unit.killing_spree_count);
 }
 void driver_assist() {
     for (int driver:{NONE,1,2,4}) for (bool prior:{false,true}) {
@@ -224,7 +253,7 @@ void notices() {
 #endif
 
 int main() {
-    direct_credit(); indirect_credit(); boundaries(); history(); driver_assist(); notices();
+    direct_credit(); indirect_credit(); boundaries(); history(); unit_streak(); driver_assist(); notices();
 #ifdef IMPORT_DEATHS
     replay_deaths();
 #else
