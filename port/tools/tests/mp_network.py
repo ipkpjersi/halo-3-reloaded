@@ -20,6 +20,13 @@ DELIVERY = {
 
 
 def prepare(stage, tmp):
+    if stage == "timing":
+        return "\n".join(source({
+            "networkinglibxbox/network_link.cpp": ("size_round_down", "c_network_link::adjust_packet_size"),
+            "networkinglibxbox/network_observer.cpp": (
+                "c_network_observer::packet_rate_get_maximum_given_bandwidth_bps",
+                "c_network_observer::channel_should_send_packet"),
+        }))
     if stage == "delivery":
         return "\n".join(source(DELIVERY))
     if stage == "scores":
@@ -44,7 +51,7 @@ def prepare(stage, tmp):
 
 
 if __name__ == "__main__":
-    stages = ("delivery", "scores", "shots", "results")
+    stages = ("delivery", "timing", "scores", "shots", "results")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--only", choices=stages)
     args = parser.parse_args()

@@ -9,6 +9,7 @@ These are offline observations of reconstructed code. **Pass** means the named c
 | Check | Pass | Fail or limitation | Unknown |
 | --- | --- | --- | --- |
 | [Shooter, host and observer](#one-burst-across-three-roles) | Clean and fixed-delay counts agree | Injecting a duplicate displaced another round | End-to-end duplication, aim and live damage agreement |
+| [Packet timing](#packet-timing) | Steady transit can still produce 0/2/5 | Sender pacing and host frame timing can look identical | Which boundary moved in recorded matches |
 | [Rejected shots](#what-the-counter-misses) | Recovery refusal counted once | Early exits and accepted empty attempts are invisible to that counter | Frequency and cause in matches |
 | [Magazine and reserve](#when-ammo-changes) | Fresh state converges | An older update applied last restored two extra rounds until refreshed | Real update order and time to refresh |
 | [Moving targets](#moving-targets) | Both tested target types used the current node | A missing node removed the aim hint while the shot still fired | Which moving body or rider takes damage |
@@ -23,7 +24,7 @@ From the repository root with Python and Clang++ run
 python -B port/tools/tests/mp_network.py
 ```
 
-Use `--only delivery`, `--only shots`, `--only scores` or `--only results` for a minimal rerun. The [driver](../../port/tools/tests/mp_network.py) compiles each small program separately and checks its exit status. All four passed. No map files are required.
+Use `--only delivery`, `--only timing`, `--only shots`, `--only scores` or `--only results` for a minimal rerun. The [driver](../../port/tools/tests/mp_network.py) compiles each small program separately and checks its exit status. All five passed. No map files are required.
 
 The tests extract functions from the current checkout. They substitute object tables, clocks, input schedules, aiming, allocation, record layouts and field recorders. Report numbers below are **test labels**. There is no such sequence field in the [`event_payload_encode`](../../tu/networkinglibxbox/simulation_game_weapons.cpp#L584). They do not run sockets, full packets, actual bit packing, a physics world, the game executable or an Xbox comparison. These checks cover distributed simulation. See the [combat guide](combat-guide.md) for the local path and [position corrections](position-corrections.md) for separate motion updates.
 
@@ -48,6 +49,52 @@ The BR replay in [`predict`](../../port/tools/tests/mp_network_shots.cpp#L153) u
 The shooter always predicted three in this schedule. In the delay case its first local projectile preceded the first host dispatch. In the duplicate case the first extra dispatch happened before recovery. The 1/15 s interval is shorter than the configured 0.1 s [`minimum`](../../tu/objectslibxbox/weapons.cpp#L4384) for the firing-duration gate. Recovery has its own check. Identical counts do not establish identical trajectories. The separate [narrow target replay](../../port/tools/tests/weapon_contacts.cpp) found a spread difference on round two. Three remote rounds hit that synthetic target compared with two on the host's local trigger path. This comparison comes from the weapon replay with supplied aim and geometry. The networking test checks counts.
 
 Motion and fire events travel separately. [`player_motion`](../../tu/networkinglibxbox/simulation_game_interface.cpp#L253) starts with clear fire bits. The [`prediction_type`](../../tu/networkinglibxbox/simulation_game_interface.cpp#L302) decision there uses the **trigger**. The shared BR sample had trigger prediction 0, so neither branch sets a fire bit. [`process_incoming_request`](../../tu/networkinglibxbox/replication_control_view.cpp#L163) replaces pending motion per control, and [`generate_action`](../../tu/networkinglibxbox/simulation_players.cpp#L52) can retain a valid previous action until timeout. Idle steps are a controlled input, not a reconstruction of a particular remote player's controls.
+
+## Packet timing
+
+**The same late final round can come from either machine with constant transit time.** The [offline replay](../../port/tools/tests/mp_network_timing.cpp) runs the extracted packet rate, send decision and packet size routines. It models the frame schedule around them. It assumes every pending fire report fits on its first eligible packet, 20 ms one-way transit, no retries and immediate successful decode. This gives a way to isolate scheduling before adding packet contention or loss.
+
+### Where to look
+
+1. The [main loop](../../tu/blamlibxbox/main.cpp#L2988) polls before [running the frame's ticks](../../tu/blamlibxbox/game.cpp#L2110) and sends afterwards. A frame can poll without running a tick. Distributed peers [do not select the synchronous client clock](../../tu/networkinglibxbox/simulation_world.cpp#L2013). The replay uses exact tick deadlines and fixed frames, omitting clock drift, game work and stalls.
+2. A [pending event](../../tu/networkinglibxbox/replication_event_manager_view.cpp#L103) can make the [scheduler](../../tu/networkinglibxbox/replication_scheduler.cpp#L61) request a packet. The [send pass](../../tu/networkinglibxbox/network_globals.cpp#L275) samples the millisecond clock and [visits channels](../../tu/networkinglibxbox/network_link.cpp#L421). [Channel idle](../../tu/networkinglibxbox/network_channel.cpp#L612) asks the observer for permission before packet assembly. Eligibility does not guarantee that a specific report was packed.
+3. On the host, [receive](../../tu/networkinglibxbox/network_globals.cpp#L251) drains [available packets](../../tu/networkinglibxbox/network_link.cpp#L454). After successful [scheduler decode](../../tu/networkinglibxbox/replication_scheduler.cpp#L219), the [event handler](../../include/simulation/simulation_event_handler_internals.h#L7) inserts into the simulation queue. In the ordinary frame loop the poll precedes the tick's queue snapshot. A packet becoming available after that poll can miss the tick even if it arrives before the snapshot. The earlier [queue experiment](br-trace.md#where-the-extra-tick-could-enter) varied insertion and snapshot independently.
+
+### Which send decision applies?
+
+The field `voice_active` also marks [stream initialization](../../tu/networkinglibxbox/network_observer.cpp#L3352). It can be true with no voice payload. [Session class](../../tu/networkinglibxbox/network_managed_session.cpp#L1266) selects the online environment. [Connection and owner priority](../../tu/networkinglibxbox/network_observer.cpp#L1485) also matter. The [registered channel owner](../../include/networking/session/network_session_parameter_observer.h#L87) exposes its second virtual method as the observer priority. The [watcher](../../tu/networkinglibxbox/simulation_watcher.cpp#L583) returns 1 for [distributed views 3 and 4](../../include/simulation/simulation_view.h#L88), so its priority alone does not trigger the priority-2 exception. Record the actual branch per channel.
+
+- **Stream active.** At 65,536 bits/s with the built-in thresholds, [rate selection](../../tu/networkinglibxbox/network_observer.cpp#L2716) gives 30 packets/s. The [timer](../../tu/networkinglibxbox/network_observer.cpp#L2079) rounds to 33 ms and normally advances the previous deadline by 33 ms. A 30 Hz simulation tick takes 33⅓ ms. A send opportunity can gradually move to the frame just before a round is generated. At 120 FPS in the test an opportunity at 825 ms preceded the tick at 833⅓ ms. The next deadline was 858 ms and the first eligible frame was 858⅓ ms. That round waited 25 ms.
+- **Stream inactive.** With [PC broadband settings](../../tu/networkinglibxbox/network_configuration.cpp#L1432), [pending game data](../../tu/networkinglibxbox/network_observer.cpp#L2027) selects 60 packets/s, rounded to 17 ms since the last permitted send. At 120 FPS with data only on ticks the three waits were zero. Keeping unrelated data pending every frame gave waits of 0, 8⅓ and 16⅔ ms. This is a separate traffic control.
+
+### Fixed-delay results
+
+The host polls at 120 FPS. The frame running each tick polls 25 ms after the corresponding shooter tick deadline. The tested burst starts at shooter tick 21. Times below are host simulation ticks relative to that start.
+
+| Change | Sender waits in ms | Host ticks |
+| --- | --- | --- |
+| 120 FPS, stream inactive, tick data | 0 / 0 / 0 | 0/2/4 |
+| Enable stream | 0 / 0 / 25 | 0/2/5 |
+| Keep stream inactive, poll 6 ms earlier on last tick frame | 0 / 0 / 0 | 0/2/5 |
+| Same earlier poll on middle tick frame only | 0 / 0 / 0 | 0/3/4 |
+| Move all tick-frame polls to +12 ms, either mode | Same waits as respective first two rows | 1/3/5 |
+
+The single early poll keeps the same tick due on that frame. It reads at +19 ms, just before arrival. The next poll can decode the report, but the next tick applies it. The [cover replay](br-trace.md#can-one-tick-change-a-hit) separately showed how these schedules can change damage.
+
+At 60 FPS the stream burst at tick 21 had no wait. Starting at tick 46 delayed the last round by 16⅔ ms. To avoid selecting one favourable start, try every start in 495 ticks. This covers five alignments of the 33 ms schedule with 30 Hz and completes the 144 FPS frame cycle. The starts overlap and are **not independent matches**.
+
+| Sender FPS | Longest stream wait after generation | Uneven bursts with stream | Uneven bursts without stream, tick data |
+| ---: | ---: | ---: | ---: |
+| 30 | 0 ms | 0 | 0 |
+| 60 | 16.67 ms | 40 | 0 |
+| 120 | 25 ms | 40 | 0 |
+| 144 | 27.78 ms | 123 | 297 |
+
+At 144 FPS without stream control the send gate added zero delay. The first frame running a due tick could itself be up to 5.56 ms after the deadline. Changing the host offset from +25 to +26 ms took the 297 uneven bursts to zero. These counts depend on the chosen phase. They cannot rank frame caps or explain the [paired match counts](multiplayer-network-telemetry.md#client-and-host-timing).
+
+### Decisive live comparison
+
+For a known burst, correlate by round, peer, direction, packet sequence and attempt. Record local monotonic times, frame and tick at generation, send decision (stream flag, rate, previous deadline, pending flags and budget), packet inclusion, actual send, earliest receive, decode, insertion, snapshot and application. Include first collision and damage. Compare intervals on each machine. A regular send with irregular first reads leaves transit and polling combined unless an earlier receive timestamp exists. Regular insertion with uneven application points to tick scheduling. Only investigate observer playback separately if host outcomes agree. No packet-rate, buffering or weapon change follows from this test alone.
 
 ## Delivery and acknowledgement
 
