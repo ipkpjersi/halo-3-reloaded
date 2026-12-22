@@ -1,4 +1,4 @@
-"""Run three small offline tests serially. No maps or game installation needed."""
+"""Run small offline tests serially. No maps or game installation needed."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -7,7 +7,7 @@ import tempfile
 import shot_events
 import slayer_scoring
 import trigger_score
-from source_fixture import HERE, compile_fixture, source
+from source_fixture import HERE, ROOT, compile_fixture, source
 
 DELIVERY = {
     "networkinglibxbox/replication_event_manager_view.cpp": tuple(
@@ -24,6 +24,15 @@ def prepare(stage, tmp):
         return "\n".join(source(DELIVERY))
     if stage == "scores":
         return slayer_scoring.declarations() + "\n".join(source(slayer_scoring.FUNCTIONS))
+    if stage == "results":
+        handler = (ROOT / "tu/networkinglibxbox/network_message_handler.cpp").read_text(encoding="utf-8")
+        start = handler.index("    case _network_message_type_distributed_game_results:")
+        end = handler.index("    case _network_message_type_connect_establish:", start)
+        (tmp / "case.inc").write_text(handler[start:end], encoding="utf-8")
+        return "\n".join(source({"blamlibxbox/game_results.cpp": (
+            "game_results_calculate_statistics_update", "game_results_calculate_incremental_update",
+            "game_results_apply_statistic_update", "game_results_apply_incremental_update",
+            "game_results_set_incremental")}))
     helpers = {"networkinglibxbox/simulation_game_weapons.cpp": (
         "simulation_game_weapons_barrel_has_maximum_shots", "simulation_game_weapons_barrel_set_recovery_delay")}
     (tmp / "recovery.inc").write_text("\n".join(source(helpers)), encoding="utf-8")
@@ -35,7 +44,7 @@ def prepare(stage, tmp):
 
 
 if __name__ == "__main__":
-    stages = ("delivery", "scores", "shots")
+    stages = ("delivery", "scores", "shots", "results")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--only", choices=stages)
     args = parser.parse_args()
