@@ -11,18 +11,23 @@ import tempfile
 from source_fixture import compile_fixture, selections
 
 
-def profile(name, content):
+def profile_stage(name, content, flags=(), inputs=None):
     """Use the local LLVM runtime and keep all intermediate profiles temporary."""
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
-        exe = compile_fixture(name, tmp, content, ("-fprofile-instr-generate", "-fcoverage-mapping"))
+        exe = compile_fixture(name, tmp, content, (*flags, "-fprofile-instr-generate", "-fcoverage-mapping"))
         env = dict(os.environ, LLVM_PROFILE_FILE=str(tmp / "test.profraw"))
-        subprocess.run([str(exe)], cwd=tmp, env=env, stdout=sys.stderr, check=True)
+        stream = sys.stderr if inputs is None else subprocess.PIPE
+        run = subprocess.run([str(exe)], cwd=tmp, env=env, input=inputs, stdout=stream, check=True)
         subprocess.run(["llvm-profdata", "merge", "-sparse", "test.profraw", "-o", "test.profdata"],
                        cwd=tmp, check=True)
         raw = subprocess.check_output(
             ["llvm-cov", "export", str(exe), "-instr-profile=test.profdata", "-skip-expansions"], cwd=tmp)
-        return json.loads(raw)["data"][0]["functions"]
+        return run.stdout, json.loads(raw)["data"][0]["functions"]
+
+
+def profile(name, content):
+    return profile_stage(name, content)[1]
 
 
 def measures(content, selected, functions):
@@ -66,11 +71,14 @@ def measures(content, selected, functions):
 
 def report(name, content, selected):
     rows = list(measures(content, selected, profile(name, content)))
+    write_report((name, *row) for row in rows)
+
+
+def write_report(rows):
     writer = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     writer.writerow(["fixture", "path", "line", "symbol", "calls", "observed_outcomes",
                      "reported_outcomes", "unseen_line_column_outcome"])
-    for row in rows:
-        writer.writerow([name, *row])
+    writer.writerows(rows)
 
 
 def report_functions(name, functions, declarations=""):
