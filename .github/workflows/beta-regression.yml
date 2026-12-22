@@ -21,6 +21,8 @@ jobs:
             & ".\$test.exe"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
+      - name: Check campaign and multiplayer event lookup
+        run: python -B port/tools/tests/campaign_events.py
       - name: Check bot navigation, decision making and local recording
         shell: pwsh
         run: |
