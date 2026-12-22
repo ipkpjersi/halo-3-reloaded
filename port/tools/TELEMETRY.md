@@ -76,6 +76,19 @@ python -B incident_clip.py match.rec.gz 2500 clip.rec.gz --radius 150
 
 `VERIFY` flags 1, 2 and 4 indicate differences in update, game time and random state. Bit 8 identifies the authority. For synchronous sessions only, bit 16 labels a sampled motion digest and bit 32 labels position and vitality. These digests include units, items, projectiles, crates and devices, sampled at the pre-update check. They are order-independent, quantised and collision-prone. They do not cover AI memory, scripts or every physics variable. Only compare participants with a retained match marker and matching update. An unmatched update is unknown. A sampled difference does not trigger a simulation change.
 
+### Lockstep update rejection
+
+With game diagnostics enabled, look in the local game log for `lockstep update rejected`. The line records the expected and received update numbers, world state, queue reset value and queued count. The receiving machine reports the first rejection before the failure flag is set. A peer that only hears about the failure may have no such line.
+
+| Reason | What the receiver observed |
+| --- | --- |
+| `gamestate-write` | A synchronous game state write was in progress. |
+| `update-number` | The incoming sequence differed from the expected update. This alone cannot establish packet loss. |
+| `queue-insert` | The server update could not be queued. The engine takes its fatal error path. |
+| `inactive-world` | The world was inactive and immediate updates were disabled. |
+
+These checks precede simulation of the received update. Use `VERIFY` to investigate divergence after an update was accepted.
+
 ## Retention and transport
 
 An H3DX v1 report has a 32 KiB base page. It holds the header, 96 metrics, 32 histogram counters, 708 recent events, one latest example per type, a 128-event incident window, observed counts and per-weapon totals. The incident window covers up to 80 preceding and 47 subsequent events. A higher-priority incident can replace an earlier one. Coalescing and replacement counters make this visible.
