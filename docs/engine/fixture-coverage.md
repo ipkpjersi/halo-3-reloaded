@@ -1,0 +1,38 @@
+# What actually ran in the combat checks?
+
+The [profile reader](../../port/tools/tests/fixture_coverage.py) matches each selected source function to LLVM execution counts. Use this to choose the next missing cases. The [file review](gameplay-reviews.md) separately states which outcomes have assertions and why they matter.
+
+## Reproduce
+
+Run these independently from the checkout root with Clang, its profiling runtime, `llvm-profdata` and `llvm-cov` available. Each command compiles a single temporary CPU test, runs its assertions, prints a TSV report to standard output and removes its intermediate files. The normal test without `--coverage` needs only Clang.
+
+```sh
+python -B port/tools/tests/vitality.py --coverage
+python -B port/tools/tests/combat_decisions.py --coverage
+python -B port/tools/tests/vehicle_handling.py --coverage
+python -B port/tools/tests/impact_decisions.py --coverage
+```
+
+## Measured snapshot
+
+Results for the reconstructed source at `d7882f3c` with the subsequent vitality and coverage tests. Fresh output takes precedence when cases, code or LLVM change.
+
+| Test | Files supplying selected bodies | Selected functions entered | Condition outcomes seen / reported |
+| --- | ---: | ---: | ---: |
+| [Shields, health and team rules](vitality-reviews.md) | 13 | 69 of 69 | 774 / 1,190 |
+| [Barrel, aim and inherited acceleration](gameplay-reviews.md#firing-aiming-and-damage) | 3 | 3 of 3 | 61 / 88 |
+| [Vehicle control and physics](vehicle-reviews.md) | 5 | 24 of 24 | 187 / 268 |
+| [Contacts, damage credit and melee](impact-reviews.md) | 6 | 29 of 29 | 210 / 370 |
+
+One function, [`damage_compute_amount`](../../tu/objectslibxbox/damage.cpp#L1720), runs in two fixtures with different inputs. Across the four runs there are 124 distinct selected functions. Do not add the outcome counts to calculate a global coverage percentage. Conditions can overlap between tests.
+
+The vitality fixture entered [`object_cause_damage`](../../tu/objectslibxbox/damage.cpp#L3825) 655 times and observed 84 of 150 reported outcomes in its body. Examples of gaps include assassination eligibility, named parent regions and live passenger transfer. The tests use synthetic data and substitute calls into other systems. Entering every selected function says nothing about the unselected functions, actual maps, Xbox parity or how often a path runs in play.
+
+## Read a row
+
+* `path`, `line` and `symbol` identify the original definition. `calls` counts function entries, including repeated calls in a single case.
+* The reader requires one exact copy in the generated include and one LLVM function with the same opening and closing brace lines. Missing and ambiguous matches fail the report. Test drivers and supporting stand-ins are excluded from the selection.
+* `observed_outcomes` counts true and false sides with nonzero LLVM counters. `reported_outcomes` counts both sides for each reported condition in the function's source file. Switch cases, short-circuit expressions and compiler folding affect these counts. Macro expansions in separate files are excluded. The tool makes no reachability claim.
+* `unseen_line_column_outcome` contains original source line, column and missing side (`T` or `F`). Read the guard first. A zero counter may be explained by a deliberate stand-in, a platform constant or an impossible combination. Add a reproducible assertion for a player-visible decision before increasing a review rating.
+
+Use [the fixture helper](../../port/tools/tests/source_fixture.py) with `run_cli` for another ordinary single-fixture driver. For a composite driver such as [vitality](../../port/tools/tests/vitality.py), pass the complete generated include and the selected source locations to `report`. Fragments like tag layouts, constants and hand-supplied helper expressions are outside the measured set.

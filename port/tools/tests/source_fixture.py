@@ -10,7 +10,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 
 
-def source(functions):
+def selections(functions):
+    """Yield source coordinates and the exact body copied into a fixture."""
     for unit, names in functions.items():
         text = (ROOT / "tu" / unit).read_text(encoding="utf-8")
         for name in names:
@@ -25,15 +26,37 @@ def source(functions):
             body = text[start:text.index("\n}", start) + 2]
             if body.count("{") != body.count("}"):
                 raise ValueError(f"Check block boundaries for {name}")
-            yield body
+            yield unit, name, text.count("\n", 0, start) + 1, body
+
+
+def source(functions):
+    for _, _, _, body in selections(functions):
+        yield body
+
+
+def compile_fixture(name, tmp, content, flags=()):
+    (tmp / "decisions.inc").write_text(content, encoding="utf-8")
+    exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
+    subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-multichar",
+                    *flags, "-I", str(tmp), "-I", str(ROOT / "include"), str(HERE / name), "-o", str(exe)],
+                   check=True, cwd=tmp)
+    return exe
 
 
 def run(name, functions, declarations=""):
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
-        (tmp / "decisions.inc").write_text(declarations + "\n\n".join(source(functions)), encoding="utf-8")
-        exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
-        subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-multichar",
-                        "-I", str(tmp), "-I", str(ROOT / "include"), str(HERE / name), "-o", str(exe)],
-                       check=True, cwd=tmp)
+        exe = compile_fixture(name, tmp, declarations + "\n\n".join(source(functions)))
         subprocess.run([str(exe)], check=True, cwd=tmp)
+
+
+def run_cli(name, functions, declarations="", *, description=None):
+    """Opt in to a coverage report for a single fixture with no other options."""
+    import argparse
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--coverage", action="store_true", help="report TU function calls and branch outcomes")
+    if parser.parse_args().coverage:
+        from fixture_coverage import report_functions
+        report_functions(name, functions, declarations)
+    else:
+        run(name, functions, declarations)

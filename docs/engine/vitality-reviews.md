@@ -88,6 +88,14 @@ The maximum resistance setting suppressed both losses. Effect flag bit 20 bypass
 
 The [`damage_armor_table_lookup`](../../tu/objectslibxbox/damage.cpp#L239) calls search the two damage keys and both armour keys and multiply the matched factors. The synthetic sorted tables gave 2 × 0.5 × 2 = 2. Missing keys left the factor at one. A second table selected by campaign skull bit 7 used neutral values. With separate shield and body materials each giving a factor of two, 30 input points exhausted 40 shield points and removed 20 body points. The shield calculation converts excess back through its factor before the body applies its own modifier.
 
+## A hit on a seated rider
+
+The [`object_cause_damage`](../../tu/objectslibxbox/damage.cpp#L3825) dispatcher can build a parent chain and walk it in reverse. The test supplies a rider and a vehicle, disconnects the incoming owner and uses a shared synthetic model. It follows a shot on the rider. The separate vehicle-to-passenger transfer on a hit to the hull is outside the test.
+
+* With parent shield handling enabled, 60 input points depleted the vehicle's 40-point shield first. The seat scaled the remaining 20 by 0.125. The rider lost 2.5 shield points. Blocking parent shield handling sent all 60 to that scaling step, costing the rider 7.5.
+* [`object_determine_rider_damage_scale`](../../tu/objectslibxbox/damage.cpp#L738) matches a seat label and multiplies the [`damage_seat_get_transfer_info`](../../tu/objectslibxbox/damage.cpp#L709) result by the effect's direct rider factor. For a 40-point hit, synthetic states 0 through 3 gave rider losses of 5, 10, 15 and 20. No matching seat label or effect bit 13 gave full damage. Event bit 8 selected only the hit object, bypassing parent processing and this scaling.
+* On a separate direct vehicle test with event bit 8, [`damage_vehicles_indestructible_variant`](../../tu/objectslibxbox/damage.cpp#L964) blocked hull damage but the shield still depleted. Effect bit 20 bypassed the protection in that test. No occupants were simulated in this case.
+
 ## Health and headshots
 
 These additional checks extend the existing [damage file review](gameplay-reviews.md#which-parent-supplies-the-acceleration-scale). They carry no extra file count.

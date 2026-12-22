@@ -2,7 +2,7 @@
 
 import re
 
-from source_fixture import ROOT, run
+from source_fixture import ROOT, run_cli
 
 FUNCTIONS = {
     "blamlibxbox/havok_component.cpp": ("c_havok_component::calculate_impulse",),
@@ -40,4 +40,4 @@ if __name__ == "__main__":
             code, re.M))
     if len(constants) != 6:
         raise ValueError("Check collision and melee constants")
-    run("impact_decisions.cpp", FUNCTIONS, "\n".join(constants) + "\n")
+    run_cli("impact_decisions.cpp", FUNCTIONS, "\n".join(constants) + "\n", description=__doc__)

@@ -27,6 +27,7 @@ FUNCTIONS = {
     ),
     "objectslibxbox/damage.cpp": (
         "object_get_damage_info", "find_object_damage_info", "object_initialize_vitality",
+        "damage_seat_get_transfer_info", "object_determine_rider_damage_scale",
         "damage_game_skull_is_active_primary", "armor_modifier_bsearch_proc", "damage_armor_table_lookup",
         "object_damage_vitality_pinned", "object_get_maximum_shield_vitality", "object_get_maximum_body_vitality",
         "game_uses_predicted_simulation", "damage_seconds_to_ticks_round", "damage_tick_rate",
@@ -85,8 +86,25 @@ def declarations():
     return content
 
 
+def selected_bodies():
+    from source_fixture import selections
+    yield from selections(FUNCTIONS)
+    yield from selections(SCRIPT_FUNCTIONS)
+    unit = "objectslibxbox/objects.cpp"
+    symbol = "c_player_trait_shield_vitality::get_maximum_shield_vitality"
+    text = (ROOT / "tu" / unit).read_text(encoding="utf-8")
+    start = text.index("\nfloat " + symbol + "() const\n#endif") + 1
+    yield unit, symbol, text.count("\n", 0, start) + 1, text[start:text.index("\n}", start)+2]
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tsv", action="store_true", help="emit selected cases after all checks pass")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--tsv", action="store_true", help="emit selected cases after all checks pass")
+    mode.add_argument("--coverage", action="store_true", help="measure TU function calls and branch outcomes")
     args = parser.parse_args()
-    run("vitality.cpp", {}, declarations() + ("#define VITALITY_TSV 1\n" if args.tsv else ""))
+    if args.coverage:
+        from fixture_coverage import report
+        report("vitality.cpp", declarations(), selected_bodies())
+    else:
+        run("vitality.cpp", {}, declarations() + ("#define VITALITY_TSV 1\n" if args.tsv else ""))

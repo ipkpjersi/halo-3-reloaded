@@ -75,6 +75,7 @@ struct material_data {
     int material_count;
 } materials, *global_game_globals = &materials;
 struct damage_definition {
+    float rider_direct_damage_scale;
     struct { float lower, upper; } damage_upper_bound;
     float damage_lower_bound;
     unsigned flags;
@@ -99,7 +100,20 @@ void object_get_region_information(long,long *n,char **,char **,object_region_in
     *out = &region;
 }
 struct s_damage_node { int runtime_damage_part; };
+struct s_damage_seat_region_state_setting { float a,b,c; };
+struct transfer {
+    long region, name;
+    s_damage_seat_region_state_setting damaged, destroyed, dead;
+} seat_transfer;
+struct s_damage_seat_info {
+    long flags, count;
+    float a,b,c;
+    transfer *settings;
+} seat_info;
+struct unit_seat { long label; } seat;
+long model_find_region_by_name(long,long) { assert(false); return NONE; }
 struct s_model_damage_info {
+    s_tag_block seats;
     unsigned flags;
     float maximum_body_vitality, maximum_shield_vitality;
     c_global_material_type shield_material_type, indirect_material_type;
@@ -109,11 +123,15 @@ struct s_model_damage_info {
     float shield_warning_threshold, shield_damage_threshold, shield_stun_time;
     float minimum_stun_damage, stun_time, shield_recharge_rate, body_recharge_rate, body_recharge_fraction;
 } info;
-struct unit_definition { reference model; } unit_def;
+struct unit_definition { reference model; s_tag_block seats; } unit_def;
 struct biped_definition { reference death_effect; } biped_def{{-1}};
 struct s_model_definition { s_tag_block materials, damage_info; } model;
-void *tag_get(int type, long) {
+void *tag_get(int type, long index) {
     switch (type) {
+        case 0:
+            if (index == 1) return &unit_def;
+            assert(index == 0);
+            return &effect;
         case 'jpt!': return &effect;
         case 'obje': return &unit_def;
         case 'hlmt': return &model;
@@ -249,7 +267,6 @@ void object_delete(...) { assert(false); }
 void creature_damage_aftermath_compute(...) { assert(false); }
 void game_results_try_and_grant_achievement(...) { assert(false); }
 int damage_reporting_info_get_type(int) { return 0; }
-float object_determine_rider_damage_scale(...) { assert(false); return 1; }
 void handle_vehicle_damage_transfer(...) { assert(false); }
 void area_of_effect_cause_damage_to_object_targets(...) { assert(false); }
 constexpr int _damage_section_response_delayed = 1;

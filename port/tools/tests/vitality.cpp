@@ -62,7 +62,7 @@ void reset(int rate = 30) {
     time_data = {rate,1.0f/rate,300};
     stats.m_stats_started = true;
     seen = {};
-    unit_def.model.index = 0;
+    unit_def = {};
     info = {};
     section = {};
     region = {};
@@ -212,6 +212,44 @@ void precision() {
     effect.damage.flags = FLAG(1);
     fire(41);
     assert(!dead() && near(victim.body_vitality,0.99f));
+}
+
+void trait_settings() {
+    reset();
+    const float resistance[] = {1,0.1f,0.5f,0.9f,1,1.1f,1.5f,2,3,5,10,20,1000};
+    const float modifier[] = {1,0,0.25f,0.5f,0.75f,0.9f,1,1.1f,1.25f,1.5f,2,3,1000};
+    const float rate[] = {1,-0.25f,-0.1f,-0.05f,0,0.5f,0.9f,1,1.1f,2};
+    const float capacity[] = {1,0,1,2,3,4};
+    for (int i=0; i<=12; ++i) {
+        defence.m_damage_resistance = offence.m_damage_modifier = i;
+        assert(near(defence.get_damage_resistance_percentage(),resistance[i]));
+        assert(near(offence.get_damage_modifier_percentage(),modifier[i]));
+    }
+    for (int i=0; i<=9; ++i) {
+        defence.m_shield_recharge_rate = i;
+        assert(near(defence.get_shield_recharge_rate_percentage(),rate[i]));
+    }
+    for (int i=0; i<=5; ++i) {
+        defence.m_shield_multiplier = i;
+        assert(near(defence.get_maximum_shield_vitality(),capacity[i]));
+    }
+}
+
+void vehicle_body() {
+    // Isolate shield and hull. Event bit 8 keeps passenger damage transfer out of this case.
+    for (bool protected_vehicle : {false,true}) {
+        reset();
+        victim.object_type = headers[0].object_type = 1;
+        victim.unit.player_index = NONE;
+        game.options.game_variant.variant_flags = protected_vehicle ? 2 : 0;
+        shot.flags |= FLAG(8);
+        fire(50);
+        assert(victim.shield_vitality == 0 && seen.shots == 0);
+        assert(near(victim.body_vitality,protected_vehicle ? 1 : 0.9f));
+        effect.damage.flags = FLAG(20);
+        fire(10);
+        assert(near(victim.body_vitality,protected_vehicle ? 0.9f : 0.8f));
+    }
 }
 
 void protection() {
@@ -532,6 +570,53 @@ void recovery(int rate) {
     assert(near(victim.shield_damage,0) && near(victim.shield_vitality,1));
 }
 
+void seated_target() {
+    // Reuse object 1 as a parent vehicle. The incoming event has no owning player.
+    auto setup = [] {
+        reset();
+        shot.owner_data = unknown;
+        victim.parent = 1;
+        victim.unit.parent_seat_index = 0;
+        auto &vehicle = objects[1];
+        vehicle.object_type = headers[1].object_type = 1;
+        vehicle.unit.player_index = NONE;
+        vehicle.definition_index = 1;
+        unit_def.seats = {1,&seat};
+        info.seats = {1,&seat_info};
+        seat.label = 7;
+        seat_transfer = {0,0,{0.5f,0,0},{0.75f,0,0},{1,0,0}};
+        seat_info = {7,1,0.25f,0,0,&seat_transfer};
+        effect.damage.rider_direct_damage_scale = 0.5f;
+    };
+    for (int state=0; state<4; ++state) {
+        setup();
+        region.state = state;
+        fire(40);
+        assert(near(victim.shield_vitality,1-(state+1)*0.125f));
+        assert(objects[1].shield_vitality == 1);
+    }
+    setup();
+    seat.label = 8; // No matching damage entry.
+    fire(40);
+    assert(victim.shield_vitality == 0);
+    setup();
+    effect.damage.flags = FLAG(13);
+    fire(40);
+    assert(victim.shield_vitality == 0);
+    setup();
+    info.flags = FLAG(0); // Parent shield consumes forty first.
+    fire(60);
+    assert(objects[1].shield_vitality == 0 && near(victim.shield_vitality,0.9375f));
+    setup();
+    info.flags = FLAG(0) | FLAG(6);
+    fire(60);
+    assert(objects[1].shield_vitality == 1 && near(victim.shield_vitality,0.8125f));
+    setup();
+    shot.flags |= FLAG(8); // Select only the hit object and bypass the seat lookup.
+    fire(60);
+    assert(objects[1].shield_vitality == 1 && near(victim.body_vitality,0.8f));
+}
+
 void script_vitality() {
     reset();
     script::args[0].long_value = 0;
@@ -624,11 +709,14 @@ int main() {
     basic();
     absorption_matrix();
     precision();
+    trait_settings();
+    vehicle_body();
     protection();
     teams_and_roles();
     shield_routes();
     materials_and_sections();
     lethal();
+    seated_target();
     script_vitality();
     for (int rate : {30,60}) {
         section_responses(rate);

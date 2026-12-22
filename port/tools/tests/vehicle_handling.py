@@ -1,6 +1,6 @@
 """Drive the jeep and tank updates with supplied wheel contacts and forces."""
 
-from source_fixture import ROOT, run
+from source_fixture import ROOT, run_cli
 
 FUNCTIONS = {
     "objectslibxbox/vehicle_utilities.cpp": (
@@ -43,4 +43,4 @@ if __name__ == "__main__":
     constants += fragment("tu/blamlibxbox/havok_vehicle_physics.cpp", "static const float k_havok_vehicle_physics_linear_damping",
                           "static __forceinline float havok_vehicle_physics_damping_scale")
     stubs = (ROOT / "port/tools/tests/vehicle_stubs.h").read_text(encoding="utf-8")
-    run("vehicle_handling.cpp", FUNCTIONS, records + constants + stubs + "\n")
+    run_cli("vehicle_handling.cpp", FUNCTIONS, records + constants + stubs + "\n", description=__doc__)
