@@ -226,10 +226,64 @@ static bool test_ai_checkpoint()
     return ok;
 }
 
+#include "memory/checkpoint_array_owners.h"
+s_checkpoint_array_owners g_checkpoint_array_owners;
+#define csstrnzcpy(dest, src, bytes) strncpy(dest, src, bytes)
+#include "array_ownership.inl"
+#undef csstrnzcpy
+
+struct array_owner : c_allocation_base {
+    void *expected = nullptr;
+    int releases = 0;
+    void *allocate(unsigned int, const char *) override { return nullptr; }
+    void deallocate(void *data) override { releases += data == expected ? 1 : -1; }
+};
+
+static bool test_checkpoint_arrays()
+{
+    static s_data_array storage[513];
+    static array_owner owners[512];
+    array_owner previous;
+    auto &saved = g_checkpoint_array_owners;
+    auto *arrays = storage + 1;
+    saved.reset((char *)arrays);
+    CHECK(!saved.contains(storage));
+    CHECK(!saved.contains((s_data_array *)((size_t)arrays + k_game_state_file_size - sizeof(s_data_array) + 1)));
+    for (unsigned i = 0; i < 512; ++i) {
+        owners[i].expected = &arrays[i];
+        data_initialize_header(&arrays[i], "slot", 1, 4, 0, &owners[i], (char *)&arrays[i + 1]);
+    }
+    CHECK(saved.count == 512);
+    for (int pass = 0; pass < 2; ++pass) {
+        // Simulate a restore from another build, including a null saved owner.
+        for (unsigned i = 0; i < 512; ++i)
+            arrays[i].allocator = (i & 1) ? nullptr : &previous;
+        saved.restore();
+        for (unsigned i = 0; i < 512; ++i)
+            CHECK(arrays[i].allocator == &owners[i] && arrays[i].signature == 0x64407440);
+    }
+    for (unsigned i = 0; i < 512; ++i) {
+        data_dispose(&arrays[i]);
+        CHECK(owners[i].releases == 1);
+    }
+    saved.restore();
+    CHECK(!saved.count && !previous.releases && !arrays[0].allocator);
+    data_initialize_header(arrays, "old", 1, 4, 0, &previous, (char *)(arrays + 1));
+    data_initialize_header(arrays, "new", 1, 4, 0, &owners[0], (char *)(arrays + 1));
+    arrays[0].allocator = &previous;
+    saved.restore();
+    CHECK(saved.count == 1 && arrays[0].allocator == &owners[0]);
+    saved.reset(nullptr);
+    CHECK(!saved.count && !saved.contains(arrays));
+    printf("Checkpoint array owners: repeated load, release and slot reuse passed\n");
+    return true;
+}
+
 int main()
 {
     bool slots = test_cache_slots();
     bool fonts = test_font_pixels();
     bool ai = test_ai_checkpoint();
-    return slots && fonts && ai ? 0 : 1;
+    bool arrays = test_checkpoint_arrays();
+    return slots && fonts && ai && arrays ? 0 : 1;
 }
