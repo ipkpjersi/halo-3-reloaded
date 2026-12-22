@@ -14,6 +14,7 @@ Start with the question you need to answer. These notes follow the reconstructed
 | Does seeing a hit mean the host counted it or dealt damage? | [Fire events, authority, impact effects and shot statistics](shot-registration.md) |
 | Why can a landed shot leave health unchanged, or a death go uncredited? | [Team rules, shields, headshots, death requests and recovery](vitality-reviews.md) |
 | Who gets the kill when a wounded player dies, and who gets an assist? | [Killer selection, suicides, betrayals, driver assists and death messages](death-credit.md) |
+| How do kills and assists turn into Slayer points, team totals and tied places? | [Scoring, partial updates and scoreboard rows](slayer-reviews.md) |
 | Which combat functions and conditions did the offline tests actually reach? | [Measured calls, missing outcomes and reproduction commands](fixture-coverage.md) |
 | What if a function has no current source tag? | [Candidate search and manual review](source-candidates.md) |
 | Which system owns a callback, and when is it called? | [Lifecycle, zone transitions and shutdown](lifecycle.md) |
