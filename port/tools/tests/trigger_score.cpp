@@ -28,6 +28,7 @@ struct Scenario {
     int assists;
     int wall_at=-1, released_at=-1;
     bool paired=false;
+    float capacity=40, final_range=2;
 };
 constexpr Scenario cases[]={
     {"shield break",6,0, 0,0,1.2f,1},
@@ -36,6 +37,9 @@ constexpr Scenario cases[]={
     {"break with bonus",6,2, 0,0,1.2f,1},
     {"sliver with bonus",6.125f,2, 2.5f,0,4.175f,0},
     {"dual penalty",6,2, 2.5f,0,4.175f,0, -1,-1,true},
+    // Identical first shot and shield remaining. Change only the finisher's range.
+    {"sliver assist",3.125f,2, 2.5f,0,2.375f,1, -1,-1,false,100,2},
+    {"sliver no assist",3.125f,2, 2.5f,0,2.475f,0, -1,-1,false,100,1.75f},
     {"first blocked",6,2, 40,20,0,0, 0},
     {"second blocked",6,2, 0,100,0,0, 1},
     {"first idle",6,2, 40,20,0,0, -1,0},
@@ -131,7 +135,7 @@ void run(const Scenario &test, Trace &r) {
     assert(p.parent_unit_index==shooter && p.shot_id==NONE && p.linear_velocity.i==r.speed);
     p.shot_id=short(r.identifier);
     p.damage_scale=r.power;
-    float range=r.phase ? 2 : test.first_range;
+    float range=r.phase ? test.final_range : test.first_range;
     patch(range,target);
     if (test.wall_at==r.phase) patch(1,NONE);
     bool distributed=false;
@@ -163,6 +167,9 @@ void run(const Scenario &test, Trace &r) {
 void run(const Scenario &test, Trace &r) {
     if (!r.phase) {
         reset();
+        info.maximum_shield_vitality=test.capacity;
+        object_initialize_vitality(0,nullptr,nullptr);
+        assert(victim.maximum_shield_vitality==test.capacity);
         players[2]=players[1];
         effect.damage.damage_upper_bound={160,160};
     }
@@ -189,7 +196,7 @@ void run(const Scenario &test, Trace &r) {
         assert(seen.shot_identifier==r.hit_id && shot.shot_id==NONE);
     }
     r.landed=seen.shots;
-    r.shield=40*victim.shield_vitality;
+    r.shield=victim.maximum_shield_vitality*victim.shield_vitality;
     r.body=100*victim.body_vitality;
     r.depleted=dead();
     r.requests=seen.stat_requests;
@@ -223,7 +230,7 @@ void run(const Scenario &test, Trace &r) {
     if (r.requests) {
         assert(r.killer==r.attacker_slot && r.info==r.cause && r.side==r.team_id);
         assert(near(r.amount,r.shield_damage+r.body_damage) && near(r.amount,test.fatal_amount));
-        assert(r.shield_damage==(test.remaining_shield>0 ? 3.f : 0.f));
+        assert(near(r.shield_damage,test.remaining_shield>0 ? 160*r.scale/test.capacity : 0.f));
     }
 }
 #elif defined(CHAIN_SCORE)
@@ -254,7 +261,7 @@ void apply_unit(const Trace &r) {
 }
 void run(const Scenario &test, Trace &r) {
     if (!r.index && !r.phase)
-        std::cout<<"case\tinput\tammo_spent\tshot_id\tlaunch_scale\timpact_scale\tcontacts\tlanded\tshield\tbody\tshield_damage\tbody_damage"
+        std::cout<<"case\tinput\tmax_shield\tammo_spent\tshot_id\tlaunch_scale\timpact_scale\tcontacts\tlanded\tshield\tbody\tshield_damage\tbody_damage"
                    "\tdeath_request\tfatal_amount\tkills\tassists\tdeaths\tfinisher_points\thelper_points\tblue_points\n";
     if (!r.phase) {
         board_start(true,3);
@@ -291,7 +298,7 @@ void run(const Scenario &test, Trace &r) {
         }
     }
     assert(found);
-    std::cout<<test.name<<'\t'<<r.phase+1<<'\t'<<r.rounds<<'\t'<<r.identifier
+    std::cout<<test.name<<'\t'<<r.phase+1<<'\t'<<test.capacity<<'\t'<<r.rounds<<'\t'<<r.identifier
              <<'\t'<<r.power<<'\t'<<r.scale<<'\t'<<r.contacts
              <<'\t'<<r.landed<<'\t'<<r.shield<<'\t'<<r.body<<'\t'<<r.shield_damage<<'\t'<<r.body_damage
              <<'\t'<<r.requests<<'\t'<<r.amount<<'\t'<<kills<<'\t'<<assists<<'\t'<<deaths
