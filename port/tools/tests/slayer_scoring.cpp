@@ -1,7 +1,10 @@
+#include <cwchar>
 #include "death_setup.h"
 
 void start(bool teams=true) {
     reset();
+    limited=false; starting=true; pending_start=false; session_count=0;
+    for (int i=0;i<8;++i) roster[i].player_identifier=i;
     slots=5; in_round=true; game.game_finished=0;
     globals.flags=teams ? 8 : 0;
     globals.ever_active_teams=3;
@@ -168,7 +171,10 @@ void updates() {
     s_statborg_update solo{};
     assert(build(solo,requested)==7);
 }
+#include "slayer_board_cases.h"
+
 int main() {
     attribution(); bonuses(); gates(); team_rules(); rounds(); updates();
-    std::puts("Slayer points, assists, bonuses, team totals and authority passed");
+    team_board(); tie_breaks(); board_edges();
+    std::puts("Slayer points, assists, team totals, round locks, updates and scoreboard rows passed");
 }

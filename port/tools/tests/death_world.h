@@ -1,7 +1,8 @@
 // Only the player statistics and four-entry damage record layouts above come
 // from the headers. Player handles carry a generation, unit slots are dense.
 constexpr int NONE=-1;
-enum e_game_team { _game_team_none=-1, red=0, blue=1 };
+#include "game/game_types.h"
+constexpr e_game_team red=_game_team_default, blue=_game_team_player;
 #include "game/statborg_entry_types.h"
 #include "game/team_scoring_method_types.h"
 #include "game/game_engine_score_types.h"
@@ -9,11 +10,19 @@ enum { _game_results_player_vs_player_statistic_kills, _game_results_player_vs_p
        _game_results_statistic_most_kills_in_a_row };
 constexpr long handle(int slot) { return slot<0 ? NONE : 0x10000+slot; }
 long datum_index_to_absolute_index(long i) { return i&0xffff; }
+struct s_player_appearance { long primary_color; wchar_t service_tag[8]; };
+struct s_player_configuration {
+    struct { union { int team_index,team; }; wchar_t name[8]; } host;
+    struct { s_player_appearance appearance; } client;
+};
 struct player_datum {
-    short identifier,lives,airborne_ticks;
+    short identifier;
+    union { short lives,count; };
+    short airborne_ticks;
     int respawn_timer,respawn_penalty_ticks,flags,last_death_round_ticks;
     long unit_index,respawn_player_index;
-    struct { struct { union { int team_index,team; }; } host; } configuration;
+    s_player_configuration configuration;
+    int player_identifier;
 } roster[8];
 struct unit_datum {
     long definition_index;

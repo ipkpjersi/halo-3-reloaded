@@ -18,7 +18,26 @@ FUNCTIONS = {
     "blamlibxbox/game_engine.cpp": (
         "game_engine_adjust_team_score", "game_engine_adjust_player_score",
         "game_engine_adjust_team_score_for_composition", "game_engine_get_scores_player_score",
-        "game_engine_get_player_score",
+        "game_engine_get_player_score", "game_engine_player_is_out_of_lives",
+        "game_engine_use_final_scores", "game_engine_get_player_place", "game_engine_find_team_place",
+        "game_engine_choose_winner_index", "game_engine_compare_teams", "game_engine_compare_players",
+    ),
+    "blamlibxbox/game_engine_scoring.cpp": (
+        "game_engine_scoring_get_keys", "game_engine_scoring_has_teams",
+        "game_engine_scoring_team_out_of_range", "game_engine_scoring_is_team_ever_active",
+        "game_engine_scoring_compare_teams_by_key", "game_engine_scoring_compare_players_by_key",
+        "game_engine_scoring_compare_teams_by_key_set", "game_engine_scoring_compare_players_by_key_set",
+        "game_engine_scoring_sort_players_compare_function", "game_engine_scoring_sort_teams_compare",
+        "game_engine_scoring_compute_player_compound_rank", "game_engine_scoring_compute_team_compound_rank",
+        "game_engine_scoring_build_score_list", "game_engine_scoring_get_player_compound_rank",
+        "game_engine_scoring_get_team_compound_rank",
+    ),
+    "interfacelibxbox/gui_screen_scoreboard.cpp": (
+        "scoreboard_game_is_finished", "scoreboard_current_game_engine", "scoreboard_statborg_in_range",
+        "scoreboard_team_out_of_range", "scoreboard_game_engine_has_teams_inline",
+        "scoreboard_team_is_ever_active", "gui_screen_scoreboard_is_starting_up",
+        "c_gui_scoreboard_data::scoreboard_sort_proc", "c_gui_scoreboard_data::update_for_scoreboard_mode",
+        "c_gui_scoreboard_data::update",
     ),
     "networkinglibxbox/simulation_game_statborg.cpp": (
         "c_simulation_game_statborg_entity_definition::build_updated_state_data",
@@ -30,13 +49,32 @@ FUNCTIONS = {
 }
 
 
+def scoreboard_declarations():
+    keys = (ROOT / "include/game/game_engine_scoring.h").read_text(encoding="utf-8")
+    ranks = (ROOT / "tu/blamlibxbox/game_engine_scoring.cpp").read_text(encoding="utf-8")
+    sort = (ROOT / "tu/blamlibxbox/sort.cpp").read_text(encoding="utf-8")
+    yield '#include "cseries/long_sort.h"'
+    for text, marker, end in (
+        (keys, "enum e_game_engine_score_comparison_key", "\n};"),
+        (ranks, "struct s_team_comparison\n", "\n};"),
+        (ranks, "struct s_player_comparison\n", "\n};"),
+        (sort, "template <class T> static __forceinline void shortsort(", "\n}"),
+        (sort, "template<> void templated_sort<long>::qsort(", "\n}"),
+    ):
+        start = text.index(marker)
+        yield text[start:text.index(end, start) + len(end)]
+    start = ranks.index("const char k_game_engine_scoring_keys_default[]")
+    yield ranks[start:ranks.index("#endif", start)]
+    yield (HERE / "scoreboard_world.h").read_text(encoding="utf-8")
+
+
 def declarations():
     slayer = (ROOT / "include/game/game_engine_slayer.h").read_text(encoding="utf-8")
     stat = (ROOT / "tu/blamlibxbox/game_statborg.cpp").read_text(encoding="utf-8")
     types = (ROOT / "include/game/game_statborg_globals.h").read_text(encoding="utf-8")
     start = slayer.index("    short m_score_to_win;")
     return "\n".join((
-        "#define SLAYER_SCORING 1",
+        "#define SLAYER_SCORING 1", "#define SCORE_LIST 1",
         '#pragma clang diagnostic ignored "-Wunused-parameter"',  # size and include_inactive in TU bodies
         death_credit.declarations(),
         *(line for line in types.splitlines() if line.startswith("struct s_statborg_update")),
@@ -50,6 +88,7 @@ def declarations():
         "    char get_assist_points() const { return m_assist_points; }",
         slayer[start:slayer.index("\n};", start) + 3],
         (HERE / "slayer_world.h").read_text(encoding="utf-8"),
+        *scoreboard_declarations(),
         "",
     ))
 
