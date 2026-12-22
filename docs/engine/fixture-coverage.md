@@ -10,23 +10,27 @@ Run these independently from the checkout root with Clang, its profiling runtime
 python -B port/tools/tests/vitality.py --coverage
 python -B port/tools/tests/combat_decisions.py --coverage
 python -B port/tools/tests/weapon_firing.py --coverage
+python -B port/tools/tests/projectile_flight.py --coverage
 python -B port/tools/tests/vehicle_handling.py --coverage
 python -B port/tools/tests/impact_decisions.py --coverage
 ```
 
 ## Measured snapshot
 
-Results for the reconstructed source at `d7882f3c` with the subsequent vitality, firing and coverage tests. Fresh output takes precedence when cases, code or LLVM change.
+Results for the reconstructed source at `d7882f3c` with the subsequent vitality, firing, projectile and coverage tests. Fresh output takes precedence when cases, code or LLVM change.
 
 | Test | Files supplying selected bodies | Selected functions entered | Condition outcomes seen / reported |
 | --- | ---: | ---: | ---: |
 | [Shields, health and team rules](vitality-reviews.md) | 13 | 69 of 69 | 774 / 1,190 |
 | [Barrel, aim and inherited acceleration](gameplay-reviews.md#firing-aiming-and-damage) | 3 | 3 of 3 | 61 / 88 |
 | [Trigger, ammunition and projectile creation](weapon-firing.md) | 2 | 96 of 96 | 1,224 / 2,072 |
+| [Flight, contact and blast](projectile-flight.md) | 2 | 67 of 67 | 700 / 1,104 |
 | [Vehicle control and physics](vehicle-reviews.md) | 5 | 24 of 24 | 187 / 268 |
 | [Contacts, damage credit and melee](impact-reviews.md) | 6 | 29 of 29 | 210 / 370 |
 
-Two functions, [`weapon_barrel_can_fire`](../../tu/objectslibxbox/weapons.cpp#L4294) and [`damage_compute_amount`](../../tu/objectslibxbox/damage.cpp#L1720), each run in two fixtures with different inputs. Across the five runs there are 219 distinct selected functions in 25 files. Do not add the outcome counts to calculate a global coverage percentage. Conditions can overlap between tests.
+Two functions, [`weapon_barrel_can_fire`](../../tu/objectslibxbox/weapons.cpp#L4294) and [`damage_compute_amount`](../../tu/objectslibxbox/damage.cpp#L1720), each run in two fixtures with different inputs. Across the six runs there are 286 distinct selected functions in 25 files. Do not add the outcome counts to calculate a global coverage percentage. Conditions can overlap between tests.
+
+The projectile fixture observed 127 of 178 outcomes in [`projectile_translate`](../../tu/objectslibxbox/projectiles.cpp#L2831), 205 of 318 in [`projectile_collision`](../../tu/objectslibxbox/projectiles.cpp#L2073) and 61 of 86 in [`projectile_detonate`](../../tu/objectslibxbox/projectiles.cpp#L2523). The separate 15-case [damage replay](projectile-flight.md) is excluded from the profile totals.
 
 The firing fixture observed 308 of 630 reported outcomes in [`weapon_update`](../../tu/objectslibxbox/weapons.cpp#L698), 114 of 192 in [`weapon_barrel_fire`](../../tu/objectslibxbox/weapons.cpp#L4470) and 214 of 322 in [`weapon_barrel_create_projectiles`](../../tu/objectslibxbox/weapons.cpp#L4907). Animation callbacks were invoked directly. Actual animation playback, object allocation and initial projectile movement remain outside this test.
 

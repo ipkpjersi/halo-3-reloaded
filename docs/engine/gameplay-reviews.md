@@ -26,11 +26,11 @@ Run each linked Python test with `python -B` from the checkout root, one at a ti
 
 With an empty magazine the [`weapon_barrel_can_fire`](../../tu/objectslibxbox/weapons.cpp#L970) call with `false` can pass while the same check with [`true`](../../tu/objectslibxbox/weapons.cpp#L3964) fails. With sufficient rounds, interrupt mode 1 ended the simulated reload once. Recovery on the other barrel also blocked a paired trigger. The later [`rounds_per_shot`](../../tu/objectslibxbox/weapons.cpp#L4508) check has a force exception. The [original check](../../port/tools/tests/combat_decisions.py) isolates eligibility. The [firing tests](weapon-firing.md) now cover the later debit, misfire and dispatch paths, including controlled charge, lock and prediction cases.
 
-### Straight-line aim and travel time
+### Aim, projectile flight, first contact and detonation
 
 **Verified** · [`projectile_aim_linear`](../../tu/objectslibxbox/projectiles.cpp#L375)
 
-The weapon’s [`projectile_aim_linear`](../../tu/objectslibxbox/weapons.cpp#L3824) and the projectile’s [`projectile_aim_linear`](../../tu/objectslibxbox/projectiles.cpp#L651) use this helper. A displacement of (3, 4, 0) at speed 2 gave distance 5 and time 2.5. At speed 0.0001 time was zero. Coincident points gave an upward fallback. Gravity and hits are outside this check. [Test](../../port/tools/tests/combat_decisions.py).
+The weapon’s [`projectile_aim_linear`](../../tu/objectslibxbox/weapons.cpp#L3824) and the projectile’s [`projectile_aim_linear`](../../tu/objectslibxbox/projectiles.cpp#L651) use this helper. A displacement of (3, 4, 0) at speed 2 gave distance 5 and time 2.5. At speed 0.0001 time was zero. Coincident points gave an upward fallback. The [linear aim check](../../port/tools/tests/combat_decisions.py) ends there. The [projectile checks](projectile-flight.md) add gravity, multi-ray contact selection, material responses, detonation and damage requests.
 
 ### Which parent supplies the acceleration scale
 

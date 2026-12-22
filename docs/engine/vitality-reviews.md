@@ -1,5 +1,7 @@
 # When a hit changes shields, health and the death record
 
+The [projectile replay](projectile-flight.md) feeds selected direct and area requests into this fixture. It includes cover, falloff, zero scale, duplicate shot IDs and blocked friendly fire.
+
 **A landed shot, health loss and a credited kill are different observations.** The PC hook can receive a shot ID before damage takes effect. The shield and body calculations can change a local object without asking the statistics system to record a kill. A kill request still has to go through attribution and game rules.
 
 ## Reproduce the checks
