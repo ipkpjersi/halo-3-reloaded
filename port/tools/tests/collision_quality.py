@@ -18,6 +18,8 @@ if __name__ == "__main__":
         "blamlibxbox/havok_component.cpp": ("havok_component_compute_deactivation_params",),
         "hkcollide/hkCollisionDispatcher.cpp": ("phys_dispatcher::init_collision_quality",),
         "blamlibxbox/havok.cpp": ("havok_initialize_collision_dispatcher",),
+        "blamlibxbox/game_time.cpp": ("game_time_initialize_for_new_map", "game_time_set_rate_scale_direct"),
+        "blamlibxbox/hs_function.cpp": ("hs_function_pin_real", "game_time_set_rate_scale"),
     }, "\n".join([
         declaration("phys_collide.h", "phys_collider_quality"),
         declaration("phys_collision_quality_info.h", "phys_collision_quality_info"),
