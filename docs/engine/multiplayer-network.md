@@ -1,6 +1,6 @@
 # Multiplayer shots, ammo and scores
 
-See [what the match recordings show](multiplayer-network-telemetry.md) for real BR spread, refusals, deaths and ammo observations.
+See [client and host timing](multiplayer-network-telemetry.md#client-and-host-timing) and [packet loss and client refusals](multiplayer-network-telemetry.md#packet-loss-and-client-refusals) for paired match evidence. The [retail investigation](br-retail.md) explains the inherited spread and death checks.
 
 **A three-round burst can cost the right amount of ammo and still replay the wrong three reports.** When we supplied the first BR report twice, the host fixture accepted both, fired the middle round and refused the last one during recovery. The player and host both ended with 33 rounds. A final scoreboard can also have all the expected row bits set and still show a stale score.
 
@@ -126,7 +126,7 @@ On a new view, [`register_view`](../../tu/networkinglibxbox/simulation_view.cpp#
 
 ## Priorities and live checks
 
-1. **Explain missing shots first.** Separate failure to generate, view expiry, queue loss, early validation, readiness, dispatch, allocation and actual launch in diagnostics. Record both ammo pairs and the prediction timer. The current rejection total cannot answer how many shots disappeared.
+1. **Separate network delay from simulation scheduling.** Compare report generation, packet write, retries, receipt, queue insertion and application for the same burst. Identify the role and match for every refusal. Log inactive references and expiry separately from readiness and projectile allocation. Keep the inherited weapon behaviour as the control.
 2. **Correlate repeat deliveries before changing acceptance.** In an authorised three-machine session follow one burst through packet sequence, acknowledgement, event apply, host shot ID and observer launch. Check same-sequence repeats separately from a new packet after loss. Include a drop and same-type pickup, seat change and respawn. Avoid deduplicating by payload equality. Legitimate rounds may look identical.
 3. **Verify score freshness independently of the final flag.** Compare sender row masks, packet retirement, receiver locks, roster identity, displayed rows and numbered results through a round switch, late join and rejoin. Check whether a current snapshot always follows a missing or stale row. Consider freshness checks only if stale delivery is confirmed.
 4. **Check correction and moving contact in play.** Record ammo through sustained fire, both sides of the reload boundary and a full idle second. Compare a crossing biped, moving vehicle, seated rider and dismount with the same cover. Capture target generation, node transform, launch vector, authoritative collision, victim and vitality alongside effects.
