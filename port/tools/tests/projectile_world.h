@@ -42,9 +42,10 @@ struct bits {
 void projectiles_old_flags_set(bits *v,int i,bool on) { v->set(i,on); }
 struct real_point3d { float x,y,z; };
 struct real_vector3d { float i,j,k; };
-struct real_matrix4x3 { real_vector3d forward,left,up; };
+struct real_matrix4x3 { real_vector3d forward,left,up; real_point3d position; float scale; };
+static_assert(sizeof(real_matrix4x3)==52);
 struct real_plane3d { union { real_vector3d n,normal; }; };
-real_matrix4x3 k_real_math_identity_matrix_storage{{1,0,0},{0,1,0},{0,0,1}};
+real_matrix4x3 k_real_math_identity_matrix_storage{{1,0,0},{0,1,0},{0,0,1},{},1};
 auto global_identity4x3=&k_real_math_identity_matrix_storage;
 real_point3d origin{}, *global_origin3d=&origin;
 real_vector3d zero{}, down{0,0,-1}, *global_down3d=&down, *global_zero_vector3d=&zero, *global_up3d=&global_identity4x3->up;
@@ -118,6 +119,7 @@ struct projectile_definition {
     unsigned char reporting_type;
     short timer_start, supercombine_count;
     long impact_ai_volume, ai_volume;
+    float attached_detonation_timescale,super_detonation_time;
     float collision_radius, minimum_velocity, start, scale, guided1, guided2, maximum_travel_distance;
     float air_gravity_scale, water_gravity_scale, lifetime, detonation_timer, lifetime_minimum;
     float timer_duration, angular_velocity_minimum, angular_velocity_maximum, minimum_angular_velocity;
@@ -133,6 +135,7 @@ struct s_model_definition { block damage_info; };
 struct s_model_damage_info { c_global_material_type shield_material_type; };
 struct s_projectile_targeting_data { long object_index,model_target_index; };
 struct object_datum {
+    long havok_component_index;
     long definition_index, parent, parent_node_index, object_type, gamestate_index;
     long first_child_object_index, next_object_index, node_matrices_offset, local_physics_object_index;
     float shield_vitality, body_vitality;
@@ -145,6 +148,7 @@ struct object_datum {
     bits flag_bits;
     unsigned long damage_flags, flags_d6;
     struct { long player_index; } unit;
+    real_matrix4x3 nodes[3];
 };
 struct s_projectile_object_datum : object_datum {
     bits flags;
@@ -213,9 +217,10 @@ struct Scene {
     s_model_damage_info shield;
     Patch patches[16];
     Request direct[24], area[24], surface[24];
+    long requests, moves;
     long count, rays, offset_rays, hits, areas, surfaces, deletes, hides, attaches, events, widgets;
     long last_effect, last_ignored, last_self, last_flags, contact_count, emissions;
-    bool predicted, water;
+    bool predicted, water, mover, use_physics;
     float roll, multiplier;
     unsigned long cone_seed;
 } scene;
@@ -327,14 +332,41 @@ void breakable_surface_damage(long,long,long,long,s_damage_data *data,long) {
     assert(scene.surfaces<24);
     scene.surface[scene.surfaces++].data=*data;
 }
-void projectile_attach(long i,long parent,long,const real_point3d *point,const s_location *,bool) {
-    ++scene.attaches;
-    auto &o=scene.objects[i];
-    o.parent=parent;
-    o.position=*point;
-    o.flags.set(_projectile_attached_bit,true);
-    o.flags.set(_projectile_perception_attached_bit,true);
+auto object_header_get(long i) { return &scene.headers[datum_index_to_absolute_index(i)]; }
+constexpr int _object_mask_biped=1, _simulation_event_type_projectile_supercombine_request=0;
+struct s_projectile_supercombine_payload { long definition; };
+struct { struct { float delay; } event_relevance[1]; } g_network_configuration;
+struct { long player_input_user_mapping[12]; } mapping, *player_mapping_globals=&mapping;
+long player_data;
+void *datum_try_and_get(long,long i) { return i==7 ? &player_data : nullptr; }
+void simulation_event_generate(...) { ++scene.requests; }
+void object_attach_to_node_with_type(long parent,long i,short node) {
+    auto &child=scene.objects[i];
+    child.parent=parent;
+    child.parent_node_index=node;
+    child.next_object_index=scene.objects[parent].first_child_object_index;
+    scene.objects[parent].first_child_object_index=i;
 }
+void matrix4x3_transpose_transform_normal(const real_matrix4x3 *m,const real_vector3d *a,real_vector3d *r) {
+    *r={dot_product3d(&m->forward,a),dot_product3d(&m->left,a),dot_product3d(&m->up,a)};
+}
+void simulation_action_projectile_attached(...) { ++scene.attaches; }
+void simulation_action_object_update(...) {}
+void ai_handle_projectile_attach(...) {}
+struct c_havok_component {
+    void move_simple_shape_phantom(...) { std::abort(); }
+    void update_phantoms_which_intersect_shape_phantom() { std::abort(); }
+};
+int g_havok_component_data;
+template<class T> T *datum_get(int,long) { std::abort(); }
+bool object_move_in_early_mover_local_space(long,real_vector3d *mover,real_vector3d *,bool physics) {
+    ++scene.moves;
+    scene.use_physics=physics;
+    *mover={0,2,0};
+    return scene.mover;
+}
+bool object_get_early_mover_local_space_velocity(...) { return false; }
+void projectile_brute_grenade_update(...) {}
 void widgets_new(long) { ++scene.widgets; }
 unsigned long rng;
 #define TLS_RANDOM_SEED (&rng)
@@ -396,7 +428,6 @@ UNEXPECTED(projectiles_translate_attachment_lens_flares)
 UNEXPECTED(effect_set_location_vector)
 UNEXPECTED(actor_handle_projectile_impact)
 UNEXPECTED(ai_sound_new_at_position)
-UNEXPECTED(projectile_check_for_supercombine)
 
 // Keep the PC code compiled but leave its optional traces and entry correction off.
 #define HITREG_TRACE(...) ((void)0)
