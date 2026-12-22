@@ -307,6 +307,7 @@ static bool g_game_state_autosave_rollback_pending = false;
 // Outside the checkpoint image. A menu launch is deferred, so the failed
 // campaign can still receive save, reset and exit requests this frame.
 static bool g_checkpoint_protected = false;
+static bool g_resume_menu_pending = false;
 #endif
 
 static long game_state_count_options_players(const game_options *options)
@@ -1649,9 +1650,9 @@ void game_state_try_and_load_from_persistent_storage(e_controller_index controll
     if (!loaded) {
         g_checkpoint_protected = true;
         g_game_state_checkpoint_autosave_armed = false;
+        g_resume_menu_pending = true;
         guide_toast_post(GUIDE_TOAST_NOTICE, "Could not resume campaign",
             "Your checkpoint was left untouched.", "", "Returning to the main menu.");
-        main_menu_launch();
     }
 #else
     if (!loaded && game_changed)
@@ -1730,6 +1731,14 @@ extern "C" void game_state_process_pending_changes()
         main_game_globals.game_unload_pending = false;
         main_game_globals.game_change_timer = 0;
     }
+#if !defined(_XBOX) || defined(__clang__)
+    // main_menu_launch queues another map change. Do it after clearing
+    // the campaign request above so the new request survives this frame.
+    if (g_resume_menu_pending) {
+        g_resume_menu_pending = false;
+        main_menu_launch();
+    }
+#endif
 }
 
 // The game state memory is carved into restricted sections, which back the four restricted regions.
