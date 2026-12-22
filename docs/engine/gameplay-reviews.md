@@ -266,7 +266,7 @@ The player path offsets height by the minimum Havok radius. With source −1 it 
 
 ### Position writes when physics is unavailable
 
-**Understood** · [`unit_fix_position`](../../tu/objectslibxbox/units.cpp#L6924)
+Source trace of [`unit_fix_position`](../../tu/objectslibxbox/units.cpp#L6924). This file also has a [separately tested boost calculation](impact-reviews.md#boost-and-the-collision-profile).
 
 With Havok active the player placement path needs an eligible body and can retry the search with a larger radius. Without Havok, a supplied destination can be written directly while the function still returns false. [Trace](placement.md).
 

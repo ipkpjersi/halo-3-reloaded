@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <initializer_list>
+#include "fixture_vectors.h"
 
 #ifndef __forceinline
 #define __forceinline inline
