@@ -1,5 +1,7 @@
 #if !defined(_XBOX) || defined(__clang__)
 #include "main/port_diagnostics.h"
+#include "../../port/sdk/runtime/port_abi.h"
+#include "../../port/sdk/xam/guide_ingame.h"
 #endif
 // blamlibxbox/game_state.obj: from the records 0x848a8 0x19a838 0x19a840 0x19a8e0 0x19a8f0 0x19a948 0x19a960 0x19a978 0x19aa48 0x19afb8 0x19b110 0x19b2a0 0x19b310 0x19b440 0x19b518 0x19b760 0x19b970 0x19bbc0 0x19bcb0 0x19bda0 0x19be58 0x19c018 0x19c0d0 0x19c210 0x19c240 0x19c310 0x19c470 0x19c4f0 0x19c5d0 0x19c7c0 0x1d5ed8 0x1d5fd0 0x1d6028 0x1d6030 0x1d6038 0x1d60b8 0x1d6118 0x1d62a0 0x1d6468 0x1d65f0 0x1d6948 0x1e23c8 0x1ebee8 0x3c4898 0x7079c0 0x70b628
 // @address 0x8e62f8 ?g_camera_globals@@3Us_camera_globals@@A
@@ -301,6 +303,11 @@ static __forceinline s_game_state_header *game_state_current_header()
 extern "C" char g_main_save_map_enabled;
 static bool g_game_state_checkpoint_autosave_armed = false;
 static bool g_game_state_autosave_rollback_pending = false;
+#if !defined(_XBOX) || defined(__clang__)
+// Outside the checkpoint image. A menu launch is deferred, so the failed
+// campaign can still receive save, reset and exit requests this frame.
+static bool g_checkpoint_protected = false;
+#endif
 
 static long game_state_count_options_players(const game_options *options)
 {
@@ -329,6 +336,10 @@ static bool game_state_is_local_saveable_campaign(const game_options *options)
 
 static bool game_state_should_autosave_checkpoint(void)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    if (g_checkpoint_protected)
+        return false;
+#endif
     return g_main_save_map_enabled != 0
         && tls_game_globals() != 0
         && game_state_is_local_saveable_campaign(&tls_game_globals()->options);
@@ -341,6 +352,10 @@ extern "C" void game_state_set_checkpoint_autosave_armed(bool armed)
 
 extern "C" void game_state_delete_campaign_session_autosave(const game_options *options)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    if (g_checkpoint_protected)
+        return;
+#endif
     if (g_game_state_async_file_state.async_save_address != 0)
         game_state_wait_for_async_save(g_game_state_async_file_state.async_save_address);
     saved_game_files_wait_for_async_autosave(-1);
@@ -349,6 +364,9 @@ extern "C" void game_state_delete_campaign_session_autosave(const game_options *
 
 void game_state_initialize_for_new_map()
 {
+#if !defined(_XBOX) || defined(__clang__)
+    g_checkpoint_protected = false;
+#endif
     game_state_reset_mapping(0);
     game_state_globals.initialized = true;
     game_state_globals.active = false;
@@ -1159,6 +1177,17 @@ void c_game_state_load_listener::dispose(void *buffer)
 }
 
 c_game_state_load_listener g_game_state_load_listener;
+
+// Reads use a temporary allocation when the cache can't lend us a slot.
+// A short read or invalid digest must never replace the running game.
+static void game_state_release_load_buffer(void *buffer)
+{
+    if (g_game_state_async_file_state.load_buffer_address)
+        game_state_call_after_load_procs(4, buffer);
+    else
+        free(buffer);
+    g_game_state_async_file_state.load_buffer_address = 0;
+}
 #endif
 
 
@@ -1174,11 +1203,18 @@ extern "C" bool game_state_load_from_slot(long index, unsigned long flags)
         void *buffer = game_state_procs_try_and_get_slot(
             4, 2, g_game_state_async_file_state.save_buffer_size, &g_game_state_load_listener);
         g_game_state_async_file_state.load_buffer_address = buffer;
+#if !defined(_XBOX) || defined(__clang__)
+        if (!buffer)
+            buffer = malloc(k_game_state_file_size);
+        if (!buffer)
+            return false;
+#else
         if (buffer == 0)
         {
             game_state_prepare_for_load(flags);
             main_set_idle_recursion(1);
         }
+#endif
         c_synchronized_long done(0);
         c_synchronized_long bytes_read(0);
         async_read_position(g_game_state_async_file_state.file_handles[index],
@@ -1201,8 +1237,12 @@ extern "C" bool game_state_load_from_slot(long index, unsigned long flags)
                     game_state_handle_after_load(flags);
                 }
             }
+#if !defined(_XBOX) || defined(__clang__)
+            game_state_release_load_buffer(buffer);
+#else
             game_state_call_after_load_procs(4, g_game_state_async_file_state.load_buffer_address);
             g_game_state_async_file_state.load_buffer_address = 0;
+#endif
         }
         else
         {
@@ -1392,7 +1432,11 @@ static __forceinline unsigned char game_state_saved_file_valid(long index)
     return valid;
 }
 // @address 0x1ab488 ?game_state_revert@@YAXK@Z
+#if !defined(_XBOX) || defined(__clang__)
+static bool game_state_try_revert(unsigned long flags, bool for_exit)
+#else
 void game_state_revert(unsigned long flags)
+#endif
 {
 #if !defined(_XBOX) || defined(__clang__)
     PD_EVENT(PD_CHECKPOINT, 3, game_state_globals.index, flags, game_state_globals.active);
@@ -1436,8 +1480,12 @@ void game_state_revert(unsigned long flags)
 #if !defined(_XBOX) || defined(__clang__)
     PD_EVENT(PD_RESTORE, game_state_globals.index, reverted, flags, g_game_state_async_file_state.storage_mode);
     if (!reverted) PD_EVENT(PD_BLOCK, 1, game_state_globals.index, flags, 0);
-#endif
+    // A map reset deletes the campaign slot. Only gameplay reverts may
+    // request one when restoration fails.
+    if (!reverted && !for_exit) {
+#else
     if (!reverted) {
+#endif
         main_globals.reset_map = true;
         main_globals.reset_map_parameter = false;
     }
@@ -1457,7 +1505,38 @@ void game_state_revert(unsigned long flags)
             game_state_unlock_and_resume_render_thread(0);
         }
     }
+#if !defined(_XBOX) || defined(__clang__)
+    return reverted;
+#endif
 }
+
+#if !defined(_XBOX) || defined(__clang__)
+void game_state_revert(unsigned long flags)
+{
+    game_state_try_revert(flags, false);
+}
+
+extern "C" void game_state_save_for_exit(void)
+{
+    if (g_checkpoint_protected)
+        return;
+    if (!game_state_try_revert(0, true)) {
+        g_checkpoint_protected = true;
+        guide_toast_post(GUIDE_TOAST_NOTICE, "Could not restore checkpoint",
+            "No checkpoint was overwritten.", "", "");
+        return;
+    }
+
+    game_state_lock_and_halt_render_thread(0);
+    const bool saved = saved_game_files_try_write_checkpoint(
+        (const game_state_header *)game_state_globals.game_state_buffer,
+        game_state_globals.game_state_buffer, k_game_state_file_size);
+    game_state_unlock_and_resume_render_thread(0);
+    if (!saved)
+        guide_toast_post(GUIDE_TOAST_NOTICE, "Could not save campaign",
+            "Check your profile and storage space.", "", "");
+}
+#endif
 
 // @address 0x1abdc8 game_state_prepare_game_from_header
 extern "C" unsigned char game_state_prepare_game_from_header(s_game_state_header *header, bool keep_session, bool change_game,
@@ -1519,9 +1598,18 @@ void game_state_try_and_load_from_persistent_storage(e_controller_index controll
         void *buffer = game_state_procs_try_and_get_slot(
             4, 2, g_game_state_async_file_state.save_buffer_size, &g_game_state_load_listener);
         g_game_state_async_file_state.load_buffer_address = buffer;
+#if !defined(_XBOX) || defined(__clang__)
+        if (!buffer)
+            buffer = malloc(k_game_state_file_size);
+#endif
         if (buffer != 0)
         {
             if (saved_game_files_get_saved_game_state_header(controller_index, (game_state_header *)buffer, k_game_state_file_size)
+#if !defined(_XBOX) || defined(__clang__)
+                // The two files must describe the same checkpoint generation.
+                && memcmp(&header.scenario.digest, &((s_game_state_header *)buffer)->scenario.digest,
+                    sizeof(header.scenario.digest)) == 0
+#endif
                 && game_state_verify_hash((s_game_state_header *)buffer, false))
             {
                 game_state_prepare_for_load(0x404);
@@ -1530,9 +1618,14 @@ void game_state_try_and_load_from_persistent_storage(e_controller_index controll
                 game_state_handle_after_load(0x404);
                 loaded = true;
             }
+#if !defined(_XBOX) || defined(__clang__)
+            game_state_release_load_buffer(buffer);
+#else
             game_state_call_after_load_procs(4, g_game_state_async_file_state.load_buffer_address);
             g_game_state_async_file_state.load_buffer_address = 0;
+#endif
         }
+#if defined(_XBOX) && !defined(__clang__)
         else
         {
             game_state_prepare_for_load(0x404);
@@ -1543,6 +1636,7 @@ void game_state_try_and_load_from_persistent_storage(e_controller_index controll
             game_state_call_before_load_procs();
             game_state_handle_after_load(0x404);
         }
+#endif
         if (loaded)
         {
             if (g_saved_film_timer_globals.film.get_mode() == 1)
@@ -1551,8 +1645,18 @@ void game_state_try_and_load_from_persistent_storage(e_controller_index controll
             game_state_globals.loaded_from_persistent_storage = true;
         }
     }
+#if !defined(_XBOX) || defined(__clang__)
+    if (!loaded) {
+        g_checkpoint_protected = true;
+        g_game_state_checkpoint_autosave_armed = false;
+        guide_toast_post(GUIDE_TOAST_NOTICE, "Could not resume campaign",
+            "Your checkpoint was left untouched.", "", "Returning to the main menu.");
+        main_menu_launch();
+    }
+#else
     if (!loaded && game_changed)
         main_menu_launch();
+#endif
 }
 
 // @address 0x980668 main_game_globals

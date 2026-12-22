@@ -1039,12 +1039,20 @@ bool main_game_change_immediate(const game_options *options)
                         user_interface_set_last_campaign_level(options->campaign_id, options->map_id);
                     if (!options->game_playback && !game_is_predicted() && network_squad_session_get_peer_count() <= 1)
                     {
+#if !defined(_XBOX) || defined(__clang__)
+                        // Preparing a checkpoint can re-enter main_game_change_immediate.
+                        // Consume the Resume request once, before changing maps.
+                        long controller_index = _InterlockedExchange(&g_user_interface_globals.active_controller.value, -1);
+#else
                         long controller_index = g_user_interface_globals.active_controller.peek();
+#endif
                         if (controller_index != -1)
                         {
                             game_state_try_and_load_from_persistent_storage((e_controller_index)controller_index);
+#if defined(_XBOX) && !defined(__clang__)
                             __lwsync();
                             _InterlockedExchange(&g_user_interface_globals.active_controller.value, -1);
+#endif
                         }
                     }
                 }
