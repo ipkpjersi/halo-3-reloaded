@@ -6,6 +6,8 @@
 #define CHECK(x) do { if (!(x)) return __LINE__; } while (0)
 static int offline, visits, dirs;
 static int unexpected_writes;
+static int mythic, installed, custom_root;
+int PORT_MS_ABI port_config_mythic_menu(void) { return mythic; }
 
 unsigned long port_host_write_file_atomic(const char *p, const void *data, unsigned long n)
 {
@@ -29,6 +31,7 @@ static int same_path(const char *a, const char *b)
 
 char *test_environment(const char *key)
 {
+    if (custom_root && same_path(key, "HALO3_DLC")) return "extras";
     if (same_path(key, "HALO3_DATA")) return "data";
     if (same_path(key, "HALO3_DISC")) return "disc";
     return 0;
@@ -60,12 +63,32 @@ unsigned long port_host_open_read(const char *path, void **f, unsigned long long
 {
     *f = 0;
     *size = 0x5000;
+    if (same_path(path, custom_root ? "extras/odst_mythic/mythic_menu.map" : "data/dlc/odst_mythic/mythic_menu.map")) {
+        if (installed == 2) *size -= 1;
+        return !installed;
+    }
     return !same_path(path, "data/mods/maps/example.map") &&
         !same_path(path, "data/mods/maps/images/harbor.png") &&
         !same_path(path, "data/mods/maps/images/harbor.jpeg") &&
         !same_path(path, "data/mods/maps/images/harbor.blf") &&
         !same_path(path, "data/mods/maps/images/term_1.png") &&
         !same_path(path, "data/mods/maps/images/term_1.blf");
+}
+unsigned long port_host_read_at(void *f, unsigned long long offset, void *buffer, unsigned long size)
+{
+    (void)f;
+    if (offset == 0 && size == 0x198) {
+        unsigned char *header = buffer;
+        __builtin_memset(header, 0, size);
+        __builtin_memcpy(header, "head\0\0\0\x0b", 8);
+        header[10] = 0x50;
+        header[0x13d] = 2;
+        __builtin_memcpy(header + 0x18c, "mainmenu", 9);
+        return 0;
+    }
+    if (offset != 0x2ffc || size != 4) return 1;
+    __builtin_memcpy(buffer, "foot", 4);
+    return 0;
 }
 unsigned long port_host_close(void *f, int flush) { (void)f; (void)flush; return 0; }
 unsigned long port_host_list_directory(const char *p, int (*visit)(void *, const char *, int), void *ctx)
@@ -152,6 +175,22 @@ int main(void)
     CHECK(game_path("bot_logs.on", path) && same_path(path, "data/bot_logs.on"));
     CHECK(game_path("bot_logs/play_0001.log", path) && same_path(path, "data/bot_logs/play_0001.log"));
     CHECK(!game_path("", path) && !game_path(0, path));
+    offline = 0;
+    const char *menu = "game:/maps/mainmenu.map";
+    installed = 1;
+    CHECK(port_mythic_menu_available());
+    CHECK(port_storage_path(menu, PORT_STORAGE_READ, path, &error) && same_path(path, "disc/maps/mainmenu.map"));
+    mythic = 1;
+    CHECK(port_storage_path("d:\\MAPS\\MAINMENU.MAP", PORT_STORAGE_READ, path, &error));
+    CHECK(same_path(path, "data/dlc/odst_mythic/mythic_menu.map") && port_mythic_menu_active());
+    CHECK(!port_storage_path(menu, PORT_STORAGE_WRITE, path, &error));
+    CHECK(port_storage_path(map, PORT_STORAGE_READ, path, &error) && same_path(path, "disc/maps/example.map"));
+    custom_root = 1;
+    CHECK(port_storage_path(menu, PORT_STORAGE_READ, path, &error) && same_path(path, "extras/odst_mythic/mythic_menu.map"));
+    for (installed = 2; installed >= 0; installed -= 2) {
+        CHECK(!port_mythic_menu_available() && port_storage_path(menu, PORT_STORAGE_READ, path, &error));
+        CHECK(same_path(path, "disc/maps/mainmenu.map") && !port_mythic_menu_active());
+    }
     CHECK(dirs == 4 && !unexpected_writes);
     return 0;
 }

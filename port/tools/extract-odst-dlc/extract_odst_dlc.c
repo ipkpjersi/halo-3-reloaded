@@ -1,5 +1,5 @@
 // extract_odst_dlc.c — Extract all 13 Halo 3 DLC maps (Heroic, Legendary, Cold Storage,
-// Mythic, Mythic II) and the expanded 79-achievement SPA (4D5307E6.spa, 1,750 G) from a
+// Mythic, Mythic II), the main menu and the expanded 79-achievement SPA (4D5307E6.spa, 1,750 G) from a
 // Halo 3: ODST Disc 2 ("Halo 3: Mythic") Xbox 360 ISO (Redump XGD2 or trimmed XISO) or
 // an already-extracted disc directory into the Halo 3 port's DLC folder
 // (<data>/dlc/odst_mythic/).
@@ -400,13 +400,14 @@ typedef struct {
     int files_skipped;
 } extractor_t;
 
+// Return 1 for a missing source file, -1 for an invalid file or I/O failure.
 static int extract_one(extractor_t *ex, const char *rel_path, const char *dst_path, int check_map_hdr,
                        const char *map_name)
 {
     if (ex->from_iso) {
         xdvdfs_entry_t ent;
         if (xdvdfs_find_path(&ex->iso, rel_path, &ent) != 0)
-            return -1;
+            return 1;
         uint64_t off = ex->iso.part_base + (uint64_t)ent.sector * XDVDFS_SECTOR_SIZE;
         if (check_map_hdr && verify_halo3_map_header(ex->iso.fp, off, map_name) != 0)
             return -1;
@@ -425,7 +426,7 @@ static int extract_one(extractor_t *ex, const char *rel_path, const char *dst_pa
         snprintf(src_path, sizeof(src_path), "%s%c%s", ex->dir_root, PATH_SEP, rel_path);
         stat64_t st;
         if (stat64_fn(src_path, &st) != 0)
-            return -1;
+            return errno == ENOENT ? 1 : -1;
         uint64_t size = (uint64_t)st.st_size;
         FILE *fp = fopen(src_path, "rb");
         if (!fp)
@@ -786,7 +787,7 @@ int main(int argc, char **argv)
         fprintf(stderr,
                 "Halo 3: ODST Disc 2 (Halo 3: Mythic) DLC Map & Achievement Extractor\n"
                 "Extracts all 13 Halo 3 DLC maps (Heroic, Legendary, Cold Storage, Mythic, Mythic II)\n"
-                "and the 79-achievement SPA (4D5307E6.spa) into the Halo 3 port's DLC folder.\n\n"
+                "plus the Mythic menu and the 79-achievement SPA (4D5307E6.spa) into the Halo 3 port's DLC folder.\n\n"
                 "Usage:\n"
                 "  %s <odst_disc2.iso | extracted_disc_dir> [output_dlc_dir]\n\n"
                 "If [output_dlc_dir] is omitted, extracts to:\n"
@@ -895,6 +896,17 @@ int main(int argc, char **argv)
         }
         if (blf_ok)
             printf("ok\n");
+    }
+
+    // No mapinfo: the menu is not a playable DLC level. Keep the base disc intact.
+    {
+        char out[4096];
+        int n = snprintf(out, sizeof(out), "%s%cmythic_menu.map", dst_dir, PATH_SEP);
+        int rc = n < 0 || (size_t)n >= sizeof(out) ? -1 :
+            extract_one(&ex, "maps/mainmenu.map", out, 1, "mainmenu");
+        printf("[ UI  ] Mythic main menu ... %s\n", rc < 0 ? "FAILED" : rc ? "not on source" : "ok");
+        if (rc < 0)
+            failed++;
     }
 
     // 4. Expanded Halo 3 SPA (79 achievements / 1,750 G + all PNG icons) from default.xex

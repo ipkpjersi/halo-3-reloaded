@@ -13,6 +13,9 @@ extern "C" {
 
 enum { PORT_STORAGE_READ, PORT_STORAGE_WRITE };
 
+int port_mythic_menu_available(void);
+int PORT_MS_ABI port_mythic_menu_active(void);
+
 typedef void (PORT_MS_ABI *port_mod_info_callback)(const char *, const unsigned char *, unsigned int, int);
 void PORT_MS_ABI port_mod_enumerate_info(port_mod_info_callback visit);
 int PORT_MS_ABI port_mod_map_exists(const char *stem);

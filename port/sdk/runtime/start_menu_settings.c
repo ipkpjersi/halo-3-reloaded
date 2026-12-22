@@ -5,12 +5,14 @@
 #include "../input/port_input.h"
 #include "../xhv/xhv_voice.h"
 #include "port_config.h"
+#include "../kernel/storage.h"
 #include "config_host.h"
 #include "menu_text.h"
 #include "port_runtime.h"
 
 static xhv_voice_device g_mic_devices[XHV_VOICE_MAX_DEVICES];
 static unsigned g_mic_device_count;
+static int g_mythic_menu_available;
 
 // The Resolution row (k_display_rows[k_resolution_row]) lists presets of the shape Aspect Ratio picks (from Summer's
 // halo-3 port, v0.10.0): refresh_resolutions fills it when the Display card opens and when Aspect Ratio changes.
@@ -37,6 +39,8 @@ static port_setting_descriptor k_display_rows[] = {
       { "0", "1", "2", "3", "4" }, { "Darkest", "Darker", "Default", "Brighter", "Brightest" } },
     { PORT_DISPLAY_SUBTITLES, "Subtitles", "Auto shows subtitles when the cinematic audio and game languages differ.",
       { "0", "1", "2" }, { "Auto", "On", "Off" } },
+    { PORT_SETTING_MAIN_MENU_SCENE, "Main Menu Scene", "Choose the Classic or Mythic main menu background.",
+      { "classic", "mythic" }, { "Classic", "Mythic" } },
 };
 
 static const port_setting_descriptor k_graphics_rows[] = {
@@ -594,6 +598,11 @@ static void setting_item(const port_setting_descriptor *row, port_settings_row *
     append(locked_why, why_capacity, port_config_variable(row->setting));
     append(locked_why, why_capacity, ": a launch option wins over the settings.");
 
+    if (row->setting == PORT_SETTING_MAIN_MENU_SCENE && !g_mythic_menu_available) {
+        copy(item->detail, sizeof(item->detail), "Classic");
+        item->enabled = 0;
+        copy(locked_why, why_capacity, "To unlock Mythic, import Halo 3: ODST Disc 2 in the launcher.");
+    }
     if (row->setting == PORT_SETTING_LAN && port_config_modded_maps()) {
         copy(item->detail, sizeof(item->detail), "Off");
         item->enabled = 0;
@@ -663,8 +672,10 @@ PORT_MS_ABI int port_settings_row_count(int category)
 PORT_MS_ABI void port_settings_prepare(int category)
 {
     const port_settings_category *c = &k_categories[category];
-    if (c->rows == k_display_rows)
+    if (c->rows == k_display_rows) {
         refresh_resolutions();
+        g_mythic_menu_available = port_mythic_menu_available();
+    }
     for (int i = 0; i < c->row_count; ++i)
         if (c->rows[i].setting == PORT_SETTING_MIC_DEVICE)
             g_mic_device_count = xhv_voice_devices(g_mic_devices, XHV_VOICE_MAX_DEVICES);

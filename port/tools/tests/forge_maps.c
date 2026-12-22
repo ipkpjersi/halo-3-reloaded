@@ -13,6 +13,7 @@
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "Line %d: %s\n", __LINE__, #expr); exit(1); } } while (0)
 
 // Only the game runtime is stubbed. Use the real filesystem, content and BLF implementations.
+int PORT_MS_ABI port_config_mythic_menu(void) { return 0; }
 int PORT_MS_ABI port_config_modded_maps(void) { return 0; }
 void PORT_MS_ABI port_write_error(const char *text) { fputs(text, stderr); }
 #ifdef _WIN32

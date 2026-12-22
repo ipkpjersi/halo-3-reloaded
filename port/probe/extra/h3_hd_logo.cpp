@@ -14,6 +14,7 @@
 #include "cache/cache_file_header.h"
 #include "cseries/cseries.h"
 #include "d3d/d3dx_decode.h"
+#include "interface/main_menu_scene.h"
 #include "game/game_globals.h"
 #include "game/game_globals_inline.h"
 #include "rasterizer/rasterizer.h"
@@ -86,7 +87,8 @@ bool scan_mainmenu_for_logo_tags()
     for (int i = 0; i < k_logo_slot_count; ++i)
         g_logo_slots[i].tag_index = -1;
 
-    if (strcmp(header->name, "mainmenu") != 0)
+    // The Classic redraw would cover the Disc 2 title artwork.
+    if (strcmp(header->name, "mainmenu") != 0 || port_mythic_menu_active())
         return false;
 
     const char *candidates[2] = { "maps\\mainmenu.map", nullptr };

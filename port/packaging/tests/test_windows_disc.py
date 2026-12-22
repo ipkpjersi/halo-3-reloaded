@@ -69,6 +69,22 @@ class DiscLocation(unittest.TestCase):
         self.assertEqual((maps / "midship.map").read_bytes(), b"keep")
         self.assertFalse((self.user / "launcher-dlc").exists())
 
+    def test_prepare_upgrades_disc_two_menu_once(self):
+        os.link(self.driver, self.root / "bin/extract-odst-dlc.exe")
+        disc = self.user / "disc"
+        (disc / "maps").mkdir(parents=True)
+        for name in ("default.xex", "maps/mainmenu.map", "maps/005_intro.map"):
+            (disc / name).write_bytes(b"disc")
+        args = ("--prepare", "--disc", str(disc), "--odst-dlc", "source")
+        menu = self.user / "launcher-dlc/odst_mythic/mythic_menu.map"
+        self.check(disc, *args, TEST_SETUP="1")
+        menu.unlink()  # Same source stamp as a pre-menu installation.
+        self.check(disc, *args, TEST_SETUP="1")
+        self.assertEqual(menu.read_bytes(), b"menu")
+        self.assertEqual((disc / "maps/mainmenu.map").read_bytes(), b"disc")
+        (self.root / "bin/extract-odst-dlc.exe").unlink()
+        self.check(disc, *args, TEST_SETUP="1")
+
     def test_partial_helper_diagnostic(self):
         self.extract(self.disc, TEST_PARTIAL="1")
 

@@ -87,7 +87,11 @@ static int prepare_dlc_selection(setup_char *dlc_root, setup_char *dest, setup_c
     int selected = g_cfg.odst_dlc_src[0] != 0;
     setup_char previous[PATH_CAP];
     if (!join_path(previous, PATH_CAP, dest, SETUP_TEXT("odst_mythic"))) return 0;
-    if (selected && check_odst_dlc_installed() && dlc_source_stamp(dest, g_cfg.odst_dlc_src, 0)) {
+    // Older extractions only kept the multiplayer maps and achievements.
+    setup_char menu[PATH_CAP];
+    if (selected && check_odst_dlc_installed() &&
+        join_path(menu, PATH_CAP, previous, SETUP_TEXT("mythic_menu.map")) && file_exists(menu) &&
+        dlc_source_stamp(dest, g_cfg.odst_dlc_src, 0)) {
         g_cfg.odst_dlc_src[0] = 0;
     } else if (selected || dir_exists(previous)) {
         setup_char tmp[PATH_CAP];

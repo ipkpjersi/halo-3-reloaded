@@ -12,6 +12,14 @@ static void fixture(const wchar_t *path, const void *bytes, size_t count) {
 int wmain(int argc, wchar_t **argv) {
     if (!getenv("TEST_DISC_ROOT")) return 2;
     const wchar_t *exe = wcsrchr(argv[0], L'\\');
+    if (exe && !wcscmp(exe, L"\\extract-odst-dlc.exe")) {
+        assert(argc == 3 && SetCurrentDirectoryW(argv[2]));
+        fixture(L"midship.map", "test", 4);
+        fixture(L"armory.map", "test", 4);
+        fixture(L"sandbox.map", "test", 4);
+        fixture(L"mythic_menu.map", "menu", 4);
+        return 0;
+    }
     if (exe && !wcscmp(exe, L"\\xiso.exe")) {
         assert(argc == 5 && SetCurrentDirectoryW(argv[4]));
         assert(CreateDirectoryW(L"maps", NULL));
