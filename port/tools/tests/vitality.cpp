@@ -705,6 +705,10 @@ void report() {
 }
 #endif
 
+#if defined(IMPORT_CONTACTS)
+#include "projectile_receipts.h"
+#endif
+
 int main() {
     basic();
     absorption_matrix();
@@ -722,7 +726,9 @@ int main() {
         section_responses(rate);
         recovery(rate);
     }
-#if defined(VITALITY_TSV)
+#if defined(IMPORT_CONTACTS)
+    replay_contacts();
+#elif defined(VITALITY_TSV)
     report();
 #else
     std::puts("Team rules, shields, precision, death, recovery, section and script checks passed");

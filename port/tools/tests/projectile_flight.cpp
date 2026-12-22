@@ -283,6 +283,38 @@ void check_timers();
 void check_combine();
 void check_distribution();
 
+#ifdef EXPORT_CONTACTS
+// One row per distinct request, including explicit zero-request cases.
+// These cases never configure area damage. The receiver checks all IDs.
+void export_contacts() {
+    for (int id=0;id<11;++id) {
+        reset();
+        def.targeting_flags|=1<<4;
+        def.maximum_damage_distance_default=8;
+        float distance[]={6,4,2,2,9,9,2,2,2,2,2};
+        patch(distance[id],target);
+        if (id==6) patch(1,NONE);
+        if (id==7) game.options.game_simulation=4;
+        conical_distribution pair{1,2,0,1};
+        if (id==10) def.conical_distribution={1,&pair};
+        spawn();
+        bool distributed=false;
+        unsigned short seed=0;
+        projectile_initial_update(round_id,false,0,&distributed,&seed);
+        assert(!scene.areas && distributed==(id==10));
+        std::printf("%d %ld %ld\n",id,scene.contact_count,scene.hits);
+        for (int i=0;i<scene.hits;++i) {
+            auto &r=scene.direct[i];
+            auto &d=r.data;
+            std::printf("%ld %ld %ld %ld %ld %ld %ld %ld %ld %.9g %.9g %.9g %.9g %.9g\n",
+                        r.target,r.node,r.region,r.material,d.definition_index,d.flags,d.shot_id,
+                        d.damage_owner.object_index,d.damage_owner.player_index,d.scale[0],
+                        d.position.x,d.direction.i,r.normal.i,float(d.reporting_info));
+        }
+    }
+}
+#endif
+
 int main() {
     check_basic();
     check_flight();
@@ -292,7 +324,11 @@ int main() {
     check_timers();
     check_combine();
     check_distribution();
+#ifdef EXPORT_CONTACTS
+    export_contacts();
+#else
     std::puts("Flight, obstruction, penetration, response, timer and detonation checks passed");
+#endif
 }
 
 void check_responses() {
