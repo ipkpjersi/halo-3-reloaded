@@ -14,7 +14,9 @@ def source(functions):
     for unit, names in functions.items():
         text = (ROOT / "tu" / unit).read_text(encoding="utf-8")
         for name in names:
-            starts = list(re.finditer(r'^[\w "]+ ' + name + r'\([^;{}]*\)\s*\{', text, re.M))
+            # A wrapped call in an if condition can begin a line with just indentation.
+            # Require a return type before the function name.
+            starts = list(re.finditer(r'^ *\w[\w "]* ' + re.escape(name) + r'\([^;{}]*\)\s*\{', text, re.M))
             if len(starts) != 1:
                 raise ValueError(f"Expected one body for {name} in {unit}")
             start = starts[0].start()
