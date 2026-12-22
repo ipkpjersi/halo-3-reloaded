@@ -24,10 +24,10 @@ def source(functions):
             yield body
 
 
-def run(name, functions):
+def run(name, functions, declarations=""):
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
-        (tmp / "decisions.inc").write_text("\n\n".join(source(functions)), encoding="utf-8")
+        (tmp / "decisions.inc").write_text(declarations + "\n\n".join(source(functions)), encoding="utf-8")
         exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
         subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-multichar",
                         "-I", str(tmp), "-I", str(ROOT / "include"), str(HERE / name), "-o", str(exe)],

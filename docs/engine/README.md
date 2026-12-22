@@ -13,6 +13,7 @@ Start with the question you need to answer. These notes follow the reconstructed
 | Which velocity does a peer see and how are corrections selected? | [Network position corrections](position-corrections.md) |
 | Why do spawn requests, living counts and activation events disagree? | [Encounter placement and activation](encounters.md) |
 | Did a squad receive the order and when will it decide? | [Objectives, task assignment and HS status](objectives.md) |
+| What can this actor choose, and which child wins? | [Behavior registry and actor-specific selection](behaviors.md) |
 | What existing evidence can I reproduce? | [Offline checks](../../port/tools/tests/) and [diagnostics](../../port/tools/TELEMETRY.md) |
 
 ## Reproduce the map
@@ -32,6 +33,9 @@ python -B port/tools/motor_index.py
 python -B port/tools/tests/test_motor_index.py
 python -B port/tools/tests/biped_motion.py
 python -B port/tools/tests/ai_decisions.py
+python -B port/tools/behavior_index.py
+python -B port/tools/tests/test_behavior_index.py
+python -B port/tools/tests/behavior_decisions.py
 ```
 
 **Inventory** counts registrations. A name, an address, a matching evaluator body and a trace of its effects answer different questions. There are 1,099 tracked C++ files under `tu/` at this revision. The unit list reports which have direct references here. A single reference does not establish how much of a file is understood. Headers, host code, assembly, shaders and generated code need their own inventories before anyone can report whole-source coverage.
@@ -45,4 +49,4 @@ python -B port/tools/tests/ai_decisions.py
 1. Trace the path from a failed or interrupted zone resource commit through retry, rollback and script wake-up. The [lifecycle trace](lifecycle.md) identifies where teardown has already happened.
 2. Follow packet acknowledgement and predictive entity remapping between [the prediction producers and correction consumer](position-corrections.md).
 3. Identify the producer of script slot 3 in compiled scenario syntax, if any. Check whether compilation removes the expression before dispatch.
-4. Follow the actor's decision through behavior selection, control and the final action inputs. Compare the actor's command script with its assigned [objective](objectives.md).
+4. Follow the [selected behavior](behaviors.md) from unit control through actor slot allocation and remote motion replay.
