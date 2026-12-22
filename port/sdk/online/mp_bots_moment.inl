@@ -184,10 +184,16 @@ static void sense_own(int abs, float *shield, float *body)
     *body = m.players[abs & 15].body;
 }
 
-// Simulation log: how long this player's shield has really been this low.
+// Simulation log: how long ago this player's shield really got this low (it may be up again since).
 static long sense_age(int player, float shield, long now)
 {
     long age = 0;
+    while (age < k_moments - 2) {
+        const s_bot_moment &m = g_moments[(now - age) & (k_moments - 1)];
+        if (m.tick != now - age || m.players[player & 15].shield <= shield + 0.01f)
+            break;
+        age++;
+    }
     while (age < k_moments - 2) {
         const s_bot_moment &m = g_moments[(now - age - 1) & (k_moments - 1)];
         if (m.tick != now - age - 1 || m.players[player & 15].shield > shield + 0.01f)

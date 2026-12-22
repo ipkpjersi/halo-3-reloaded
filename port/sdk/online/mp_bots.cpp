@@ -9891,7 +9891,8 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
     } else {
         if (brain.target_player_index != NONE) {
             lost_target_now = true;
-            if (g_obj_players[brain.target_player_index & 15].alive)
+            if (g_obj_players[brain.target_player_index & 15].alive &&
+                g_sense_faces[player_absolute_index & 15][brain.target_player_index & 15].last < now_tick) // (not back by now)
                 sense_late((int)player_absolute_index, _late_lost,
                     now_tick - g_sense_faces[player_absolute_index & 15][brain.target_player_index & 15].last, now_tick);
             // Lost them: a look at the tracker is the first thing a player does.
