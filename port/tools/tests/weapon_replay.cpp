@@ -11,6 +11,7 @@
 #include <string>
 #include <new>
 #define WEAPON_REPLAY
+#define REPLAY_HANDS
 #define TRIGGER_TO_SCORE
 namespace fire {}
 using namespace fire; // extracted bodies also use ::qualified weapon references
@@ -19,6 +20,20 @@ namespace fire {
 constexpr int _object_mask_weapon=4;
 auto object_get_and_verify_type(long i,int mask) { return object_try_and_get_and_verify_type(i,mask); }
 auto tls_game_time_globals() { return &ticks; }
+long unit_inventory_try_get_weapon(long i,int slot) {
+    return slot<0 ? NONE : unit_get(i)->unit.weapon_object_indices[slot];
+}
+int interrupted;
+void simulation_action_unit_reload_interrupt(long i,bool first,bool second) {
+    assert(i==owner);
+    interrupted=first+2*second;
+}
+enum { _unit_message_put_away_end_primary, _unit_message_put_away_end_secondary };
+void weapon_put_away(long,bool,bool) {}
+bool weapon_can_be_stowed(long,long) { return false; }
+void item_hide_inventory(long) {}
+void weapon_stow(long,long) { std::abort(); }
+void unit_action_send_message_to_first_person(long,int) {}
 #include "recovery.inc"
 
 struct Profile {
@@ -34,7 +49,8 @@ struct Profile {
         in>>def.magazines.count>>def.magazines.data[0].rounds_loaded_maximum
           >>def.magazines.data[0].rounds_reload>>def.m_flags.bits
           >>def.heat_recovery_threshold>>def.overheated_threshold>>def.heat_detonation_threshold
-          >>def.heat_detonation_fraction>>def.heat_loss_per_second>>def.trigger_count;
+          >>def.heat_detonation_fraction>>def.heat_loss_per_second>>def.heat_loss_age_scale>>def.heat_rate_scale
+          >>def.misfire_start>>def.misfire_chance>>def.reload_interrupt_mode>>def.trigger_count;
         for (int i=0;i<def.trigger_count;++i) {
             auto &t=def.triggers[i];
             in>>t.flags>>t.input>>t.behavior>>t.primary_barrel>>t.barrel_index
@@ -292,6 +308,106 @@ void reload_cases(const fire::Profile &p,int hz) {
                  <<' '<<fire::mag.rounds_loaded<<' '<<fire::mag.rounds_inventory<<' '<<fire::launch.updates<<'\n';
     }
 }
+
+namespace fire {
+void hands(const Profile &p,int hz) {
+    if(!p.data.m_flags.test(_weapon_definition_can_be_dual_wielded)) return;
+    p.start(hz,1);
+    world.paired=true;
+    world.unit.unit.dual_error_ticks[1]=game_seconds_to_ticks_round(.3f);
+    weapon_barrel_fire(gun,0,false);
+    weapons_fire_barrels();
+    assert(launch.updates==1);
+    assert(std::fabs(launch.initial[0].damage_scale-bd.dual_damage_scale)<.00001f);
+    std::cout<<"paired "<<p.name<<' '<<hz<<' '<<launch.initial[0].damage_scale<<'\n';
+    if(!def.magazines.count || !bd.minimum_rounds) return;
+    for(bool melee:{false,true}) {
+        p.start(hz,1);
+        mag.rounds_loaded=0;
+        mag.rounds_inventory=def.magazines.data[0].rounds_loaded_maximum;
+        assert(weapon_magazine_start_or_continue_reload(gun,0));
+        mag.fire_id=1;
+        world.other=w;
+        auto &unit=world.unit.unit;
+        unit.current_weapon_indices[1]=1;
+        unit.weapon_object_indices[1]=partner;
+        assert(weapon_reloading(partner,-1,nullptr));
+        if(melee) {
+            interrupted=0;
+            actions_unit_interrupt_reload(owner);
+            assert(interrupted==3 && !weapon_reloading(partner,-1,nullptr));
+        } else {
+            unit_action_weapon_put_away_end(owner,true);
+            assert(unit.current_weapon_indices[0]==NONE && weapon_reloading(partner,-1,nullptr));
+        }
+        auto &other=world.other.magazines[0];
+        assert(!weapon_reloading(gun,-1,nullptr) && mag.rounds_loaded==0 && other.rounds_loaded==0);
+        assert(mag.rounds_inventory==def.magazines.data[0].rounds_loaded_maximum &&
+               other.rounds_inventory==mag.rounds_inventory);
+    }
+}
+
+void failures(const Profile &p,int hz) {
+    if(p.name=="battle_rifle") {
+        p.start(hz,5);
+        step(0); step(down,1);
+        Request event(0);
+        launch.fail=true;
+        event.deliver();
+        assert(launch.attempts==1 && !launch.updates && identifiers.next_shot_identifier==702);
+        assert(mag.rounds_loaded==35 && events::seen.dispatches==1);
+        for(bool changed:{false,true}) {
+            p.start(hz,5);
+            step(0); step(down,1);
+            Request dropped(0);
+            dropped.deliver(changed,!changed);
+            assert(mag.rounds_loaded==35 && !launch.attempts && identifiers.next_shot_identifier==701);
+        }
+    }
+    if(p.data.misfire_chance<=0) return;
+    for(int i=0;i<p.data.barrel_count;++i) for(float roll:{0.f,.5f}) {
+        p.start(hz,1,i);
+        w.age=.95f;
+        world.roll=roll;
+        weapon_barrel_fire(gun,i,false);
+        weapons_fire_barrels();
+        bool exempt=def.barrels[i].flags&(1<<14);
+        assert(launch.updates==(exempt || roll>0));
+        std::cout<<"wear "<<p.name<<' '<<hz<<' '<<i<<' '<<roll<<' '<<launch.updates<<' '<<exempt<<'\n';
+    }
+}
+void cadence(const Profile &p,int hz) {
+    if(p.name!="assault_rifle" && p.name!="smg" && p.name!="spike_rifle" &&
+       p.name!="needler" && p.name!="plasma_rifle" && p.name!="machinegun_turret" &&
+       p.name!="covenant_carbine" && p.name!="magnum" && p.name!="sniper_rifle" &&
+       p.name!="beam_rifle" && p.name!="excavator" && p.name!="shotgun" &&
+       p.name!="rocket_launcher" && p.name!="flak_cannon" && p.name!="brute_shot" &&
+       p.name!="missile_pod" && p.name!="spartan_laser" && p.name!="spartan_laser_overloaded") return;
+    p.start(hz,1);
+    step(0);
+    bool laser=trigger.behavior==6;
+    int primary=0,secondary=0,first=-1;
+    for(int i=0;i<(laser ? 3*hz : hz);++i) {
+        launch={};
+        step(i ? held : down,1);
+        for(int j=0;j<launch.updates;++j) {
+            if(launch.placements[j].definition==20) ++primary;
+            else { ++secondary; if(first<0) first=i; }
+        }
+    }
+    int expected=1;
+    if(p.name=="assault_rifle") expected=10;
+    if(p.name=="smg") expected=15;
+    if(p.name=="spike_rifle") expected=8;
+    if(p.name=="needler") expected=hz==30 ? 9 : 10;
+    if(p.name=="plasma_rifle") expected=hz==30 ? 7 : 8;
+    if(p.name=="machinegun_turret") expected=7;
+    if(laser) expected=hz==30 ? 25 : 50;
+    assert(primary==expected && secondary==(laser ? 5 : 0));
+    assert(first==(laser ? 5*hz/2+1 : -1));
+    std::cout<<"cadence "<<p.name<<' '<<hz<<' '<<primary<<' '<<secondary<<' '<<first<<' '<<mag.rounds_loaded<<'\n';
+}
+}
 int main() {
     std::cout<<std::setprecision(9);
     fire::Profile p;
@@ -300,6 +416,9 @@ int main() {
         for(int hz:{30,60}) {
             if(p.name=="battle_rifle") { burst(p,hz); reload_cases(p,hz); }
             if(p.name=="plasma_pistol") pistol(p,hz);
+            fire::hands(p,hz);
+            fire::failures(p,hz);
+            fire::cadence(p,hz);
         }
     }
 }

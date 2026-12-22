@@ -126,6 +126,9 @@ struct unit_datum {
         struct { short weapon_indices[2]; } current_weapon_set;
         long weapon_object_indices[4];
         short current_weapon_index, secondary_weapon_index, current_weapon_indices[2];
+#ifdef REPLAY_HANDS
+        unsigned char dual_error_ticks[2];
+#endif
         s_aim_assist_targeting_result targeting;
     } unit;
 };
@@ -197,7 +200,13 @@ long weapon_owner_unit_index_get(long i) { return weapon_get(i)->item.object.par
 long weapon_get_owner_unit_index(long i) { return weapon_owner_unit_index_get(i); }
 long seat_object(long, int slot) { return slot ? (world.paired ? partner : NONE) : gun; }
 bool weapon_is_dual_wielded(long) { return world.paired; }
+#ifdef REPLAY_HANDS
+long unit_inventory_try_get_weapon(long,int);
+float game_ticks_to_seconds(float t) { return t*ticks.tick_length; }
+float unit_get_weapon_dual_error_theta(long,long);
+#else
 float unit_get_weapon_dual_error_theta(long,long) { return world.paired ? 1.f : 0.f; }
+#endif
 float unit_compute_boost_fraction(long) { return world.boosting ? 1.f : 0.f; }
 bool game_engine_player_has_infinite_ammo(long) { return world.unlimited; }
 auto object_get(long i) { return object_header_get(i)->datum; }

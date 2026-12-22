@@ -41,6 +41,9 @@ struct weapons_unit_datum_flat_view {
     decltype(unit_datum::unit.current_weapon_set) current_weapon_set;
     long weapon_object_indices[4];
     short current_weapon_index, secondary_weapon_index, current_weapon_indices[2];
+#ifdef REPLAY_HANDS
+    unsigned char dual_error_ticks[2];
+#endif
     s_aim_assist_targeting_result targeting;
 };
 static_assert(sizeof(weapons_unit_datum_flat_view)==sizeof(unit_datum));

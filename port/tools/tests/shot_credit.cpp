@@ -153,6 +153,7 @@ void check_timing() {
     assert(PM_SHOTS==65 && records==1 && last.state==128);
 }
 
+#ifndef TRIGGER_TO_SCORE
 int main(int argc,char **) {
     check_matching(); check_timing();
     std::fprintf(stderr,"Shot identity, team credit, scan order and expiry passed\n");
@@ -178,3 +179,4 @@ int main(int argc,char **) {
         std::printf("%d\t%lu\n",PM_HITS,g_shots.landed_all[1]);
     }
 }
+#endif
