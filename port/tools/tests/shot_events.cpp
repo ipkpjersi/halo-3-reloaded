@@ -11,7 +11,11 @@
 #include "units/unit_control.h"
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
+#ifdef WEAPON_REPLAY
+#include "events.inc"
+#else
 #include "decisions.inc"
+#endif
 #pragma clang diagnostic pop
 
 void role(int mode) {
@@ -58,6 +62,7 @@ bool receive(int mode=5) {
     return receiver.apply_game_event(1,&ref,sizeof(seen.event),&seen.event);
 }
 
+#ifndef WEAPON_REPLAY
 void routing() {
     for (int i:{1,2,3}) { reset(i); send(); assert(!seen.sent); }
     reset(); input.cooperative=true; send(); assert(!seen.sent);
@@ -290,3 +295,4 @@ int main() {
     routing(); admission(); hints(); presentation(); queue_delivery(); impact_reports();
     std::puts("Fire routing, acceptance, host replay, target hints, impact effects and queue delivery passed");
 }
+#endif

@@ -182,7 +182,7 @@ void *tag_get(long group) {
     return &world.model_def;
 }
 unit_datum *unit_get(long i) { return static_cast<unit_datum *>(object_header_get(i)->datum); }
-void *tag_get(long group,long index) { assert(group==0 && index==10); return &def; }
+void *tag_get(long group,long index) { assert((group==0 || group=='weap') && index==10); return &def; }
 #define TAG_GET(tag,type,id) (static_cast<type *>(tag_get(tag)))
 void object_get_origin(long i,real_point3d *p) { *p={i==owner ? 0.f : world.distance,0,0}; }
 float distance_squared3d(real_point3d *p,real_point3d *q) { return (p->x-q->x)*(p->x-q->x); }
@@ -278,7 +278,7 @@ auto damage_owner_unknown() { return &unknown; }
 real_vector3d up_vector{0,0,1}, *global_up3d = &up_vector;
 #define WEAPONS_UPDATE_TRIGGER_SET_STATE(...) std::abort()
 #define WEAPONS_UPDATE_TRIGGER_SET_STATE_H(...) std::abort()
-#define UNEXPECTED(name) void name(...) { std::abort(); }
+#define UNEXPECTED(name) void name(...) { std::fprintf(stderr,"Unexpected %s\n",#name); std::abort(); }
 UNEXPECTED(havok_component_update_phantom_state)
 UNEXPECTED(item_detonate)
 UNEXPECTED(unit_cause_self_damage)

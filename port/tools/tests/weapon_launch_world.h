@@ -200,7 +200,17 @@ void player_aim_projectile(...) { ++launch.aim_calls; }
 bool actor_aim_projectile(...) { return launch.aim_ok; }
 float projectile_definition_get_velocity_multiplier(...) { return 1; }
 float _real_random_range(unsigned long *,float low,float) { return low; }
+#ifdef WEAPON_REPLAY
+unsigned draw;
+void _random_vector_in_cone3d(unsigned long *,const char *,const char *,int,real_vector3d *,float lower,float upper,real_vector3d *out) {
+    // Fixed planar sample to compare cone bounds and carry a non-axial
+    // placement into the scene. This is not the game's cone distribution.
+    draw=1664525u*draw+1013904223u;
+    float angle=lower+(upper-lower)*float(draw>>8)/16777216.f;
+    *out={std::cos(angle),std::sin(angle),0};
+#else
 void _random_vector_in_cone3d(unsigned long *,const char *,const char *,int,real_vector3d *,float lower,float upper,real_vector3d *) {
+#endif
     ++launch.cone_calls;
     launch.cone_min=lower;
     launch.cone_max=upper;

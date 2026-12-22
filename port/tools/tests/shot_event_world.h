@@ -157,6 +157,9 @@ void matrix4x3_transform_point(const real_matrix4x3 *m,const real_point3d *p,rea
     *out=*p; out->x+=m->dx;
 }
 void unit_set_facing(long u,const real_vector3d *,const real_vector3d *) { seen.unit=u; ++seen.facing; }
+#ifdef WEAPON_REPLAY
+#include "weapon_receiver.h"
+#else
 void weapon_interrupt_reload_and_clear_timer(long,int,bool) { ++seen.interrupts; }
 bool weapon_barrel_is_ready_to_fire(long,short,long *,long *,long *,long *,long *) { ++seen.checks; return input.ready; }
 void weapon_barrel_fire(long,short,bool predicted) { ++seen.debits; seen.predicted=predicted; }
@@ -169,6 +172,7 @@ void weapon_fire_barrels(long i,s_predicted_weapon_fire_data *data,long count,bo
     ++seen.dispatches; seen.forced=forced; seen.count=count;
     for (int j=0;j<count;++j) seen.hints[j]=data[j];
 }
+#endif
 
 struct c_simulation_projectile_impact_effect_event_definition {
     bool apply_game_event(long,const long *,long,const void *);
