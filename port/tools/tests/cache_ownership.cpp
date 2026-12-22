@@ -189,9 +189,47 @@ bool test_font_pixels()
     return ok;
 }
 
+#include "memory/hashtable.h"
+
+// Use a live decoy so following a stale checkpoint pointer fails the check safely.
+static s_hash_table *g_actor_firing_position_hash;
+struct test_hash_owner : c_allocation_base {
+    int releases = 0;
+    void *allocate(unsigned int, const char *) override { return nullptr; }
+    void deallocate(void *table) override {
+        if (table == g_actor_firing_position_hash) {
+            ++releases;
+            g_actor_firing_position_hash = nullptr;
+        }
+    }
+};
+static test_hash_owner g_actor_firing_position_hash_allocator;
+static unsigned long firing_position_ref_hash_function(void *) { return 0; }
+static unsigned char firing_position_ref_hash_compare(void *a, void *b) { return a == b; }
+#include "ai_ownership.inl"
+
+static bool test_ai_checkpoint()
+{
+    test_hash_owner previous;
+    s_hash_table table = {};
+    g_actor_firing_position_hash = &table;
+    table.allocation = &previous;
+    ai_initialize_for_saved_game(0x404);
+    ai_initialize_for_saved_game(0);
+    bool rebound = table.allocation == &g_actor_firing_position_hash_allocator &&
+        table.hash == firing_position_ref_hash_function && table.equal == firing_position_ref_hash_compare;
+    ai_dispose();
+    ai_dispose();
+    bool ok = rebound && !g_actor_firing_position_hash && previous.releases == 0 &&
+        g_actor_firing_position_hash_allocator.releases == 1;
+    printf("AI checkpoint owner and repeated shutdown: %s\n", ok ? "passed" : "FAILED");
+    return ok;
+}
+
 int main()
 {
     bool slots = test_cache_slots();
     bool fonts = test_font_pixels();
-    return slots && fonts ? 0 : 1;
+    bool ai = test_ai_checkpoint();
+    return slots && fonts && ai ? 0 : 1;
 }
