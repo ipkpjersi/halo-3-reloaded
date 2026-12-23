@@ -84,8 +84,11 @@ static unsigned memory_mb(unsigned *total)
 static pd_page *g_page;
 static unsigned g_enabled;
 static unsigned long long g_start;
-static unsigned g_last_ms[PD_COUNT], g_group_ms[3];
-static unsigned g_latched[PD_COUNT];
+// World-sync samples share the existing COOP wire code. Separate clocks
+// keep frequent motion samples from coalescing match boundaries or hitches.
+enum { WORLD_FIRST_STAGE = 7, WORLD_STAGES = 13 };
+static unsigned g_last_ms[PD_COUNT + WORLD_STAGES], g_group_ms[3];
+static unsigned g_latched[PD_COUNT + WORLD_STAGES];
 // Track frequent yes/no queries by volume and object. A hash collision causes an extra
 // observation, never a false state change. Successful checks still count in the metrics.
 static unsigned long long g_volume_state[512];
@@ -289,7 +292,7 @@ void PORT_MS_ABI port_diag_event(unsigned code, int a, int b, int c, int d)
     unsigned sampled = (PD_INC(g_sample_count, 1) & 63u) == 0;
     unsigned begin = sampled ? (unsigned)lan_host_microseconds() : 0;
     PD_INC(p->observed[code], 1);
-    if ((code == PD_VERIFY || (code == PD_COOP && a >= 4)) &&
+    if ((code == PD_VERIFY || (code == PD_COOP && a >= 4 && a <= 6)) &&
         (PD_LOAD(p->header[DH_GAME_KEY_LO]) || PD_LOAD(p->header[DH_GAME_KEY_HI]))) {
         // Pin a fresh match marker with each verification, even after the first MAP has rotated out.
         port_diag_event(PD_PARTICIPANT, PD_LOAD(p->header[DH_GAME_KEY_LO]), PD_LOAD(p->header[DH_GAME_KEY_HI]),
@@ -363,7 +366,7 @@ void PORT_MS_ABI port_diag_event(unsigned code, int a, int b, int c, int d)
     case PD_LOCAL_MOTION: case PD_SPEED: case PD_CONTROL: case PD_BOT_VIEW: case PD_GOAL:
     case PD_COMMIT: case PD_PLAN: case PD_CHOICE: case PD_TRAIT: case PD_SIGHT: interval = 0; break;
     case PD_EQUIPMENT: interval = 200; break;
-    case PD_COOP: interval = a == 3 ? 20 : 0; break; // only hitches can repeat
+    case PD_COOP: interval = a == 3 ? 20 : 0; break;
     case PD_GPU_PASS: case PD_VERIFY: case PD_CHECKSUM: case PD_PASS: case PD_DEVICE_MEMORY: case PD_PATH: case PD_CANDIDATE: case PD_UPLOAD: case PD_CAPTURE: case PD_PARTICIPANT:
     case PD_RECOVERY: case PD_THREAD: case PD_RESTORE: interval = 0; break;
     case PD_FAILURE: case PD_MATCH: case PD_GPU_ERROR: case PD_TRAVERSAL:
@@ -371,13 +374,20 @@ void PORT_MS_ABI port_diag_event(unsigned code, int a, int b, int c, int d)
     case PD_SPAWN: case PD_DEATH: case PD_SESSION: case PD_DEVICE: interval = 0; break;
     default: interval = 20; break;
     }
+    unsigned clock_index = code;
+    if (code == PD_COOP && a >= WORLD_FIRST_STAGE && a < WORLD_FIRST_STAGE + WORLD_STAGES) {
+        static const unsigned intervals[WORLD_STAGES] = {500, 250, 0, 0, 50, 100, 0, 0, 0, 250, 0, 250, 100};
+        unsigned stage = (unsigned)a - WORLD_FIRST_STAGE;
+        interval = intervals[stage];
+        clock_index = PD_COUNT + stage;
+    }
     if (level && PD_LOAD(p->header[DH_CLIP_LEVEL]) < level) interval = 0;
-    if (code > PD_SETTINGS && PD_LOAD(g_latched[code]) && ms - PD_LOAD(g_last_ms[code]) < interval) {
+    if (code > PD_SETTINGS && PD_LOAD(g_latched[clock_index]) && ms - PD_LOAD(g_last_ms[clock_index]) < interval) {
         PD_INC(p->header[DH_COALESCED], 1);
         return;
     }
-    PD_STORE(g_last_ms[code], ms);
-    PD_STORE(g_latched[code], 1);
+    PD_STORE(g_last_ms[clock_index], ms);
+    PD_STORE(g_latched[clock_index], 1);
     unsigned seq = PD_INC(p->header[DH_NEXT], 1);
     unsigned slot = seq % PD_CAPACITY;
     if (__atomic_exchange_n(&g_busy[slot], 1, __ATOMIC_ACQUIRE)) {

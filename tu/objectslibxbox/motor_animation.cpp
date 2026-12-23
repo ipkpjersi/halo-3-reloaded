@@ -3,6 +3,9 @@
 #include "math/real_constant_pool.h"
 // @flags /TP /O2 /Oc
 #include "units/unit_animation_storage_types.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "networking/simulation_campaign_state.h"
+#endif
 #include "animations/animation_search_path_iterator.h"
 #include "animations/animation_definition_types.h"
 #include "math/real_math_constant_storage.h"
@@ -1721,6 +1724,9 @@ extern "C" void motor_animation_exit_seat(long unit_index, long fast, long, long
     }
     object_set_velocities(unit_index, &linear_velocity, NULL);
     simulation_action_object_update(unit_index, 0x8000);
+#if !defined(_XBOX) || defined(__clang__)
+    simulation_campaign_state_exit_seat(unit_index, parent_index, seat_index);
+#endif
 
     if (!vehicle) {
         if (motor_animation_exit_unit_inventory_get_weapon(unit_index, motor_animation_exit_unit_get(unit_index)->unit.current_weapon_index) == NONE) {

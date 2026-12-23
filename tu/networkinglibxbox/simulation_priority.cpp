@@ -58,6 +58,14 @@ static __forceinline const s_simulation_entity_update_configuration *network_con
     return &g_network_configuration.records[entity_type].update;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+static bool campaign_carrier_priority()
+{
+    const auto *game = tls_game_globals();
+    return game && game->options.game_mode == 1 && game->options.simulation_type == 5 && !game->options.game_playback;
+}
+#endif
+
 static __forceinline bool simulation_entity_type_is_object(long entity_type)
 {
     bool result = false;
@@ -170,7 +178,12 @@ float simulation_calculate_entity_update_priority(const s_simulation_entity *ent
             if (object_index != -1)
             {
                 unit_datum *vehicle = (unit_datum *)object_get_and_verify_type(object_index, 0x2003);
-                if (vehicle->unit.driver_object_index != -1)
+                // A scripted carrier can have attached units but no driver.
+                if (vehicle->unit.driver_object_index != -1
+#if !defined(_XBOX) || defined(__clang__)
+                    || (vehicle->object.first_child_object_index != -1 && campaign_carrier_priority())
+#endif
+                    )
                     priority += configuration->occupied_vehicle_bonus;
             }
         }
@@ -201,6 +214,15 @@ float simulation_calculate_entity_creation_priority(const s_simulation_entity *e
         priority = configuration->minimum_priority + priority_range * relevance;
     }
 
+#if !defined(_XBOX) || defined(__clang__)
+    // Passenger creation waits for the parent to be acknowledged by this view.
+    if (entity_type == _simulation_entity_type_vehicle && entity->gamestate_index != -1 &&
+        campaign_carrier_priority() && priority < configuration->maximum_priority) {
+        const long index = simulation_gamestate_entity_get_object_index(entity->gamestate_index);
+        if (index != -1 && object_header_get(index)->datum->first_child_object_index != -1)
+            priority = configuration->maximum_priority;
+    }
+#endif
     if (entity_type == _simulation_entity_type_projectile && entity->gamestate_index != -1)
     {
         long object_index = simulation_gamestate_entity_get_object_index(entity->gamestate_index);

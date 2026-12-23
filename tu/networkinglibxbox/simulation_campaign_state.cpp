@@ -5,6 +5,7 @@
 #include "cseries/cseries.h"
 #include "networking/simulation_campaign_state.h"
 #include "networking/campaign_gameplay.h"
+#include "main/port_diagnostics.h"
 #include "simulation/simulation_distributed_view.h"
 #include "tag_files/string_ids.h"
 #include "networking/simulation_campaign_protocol.h"
@@ -86,6 +87,7 @@ enum
     k_log_words = 1 << 17,         // half a megabyte: some twenty thousand commands
     k_function_count_max = 2048,
     k_pose_identifier = 0xca36,    // optional, ignored by earlier clients
+    k_refresh_identifier = 0xca37, // optional hint, never carries gameplay state
     k_batches_per_update = 1,      // a client keeping up: script traffic stays small beside the moves
     k_batches_catching_up = 4,     // a client far behind (joined late, or the host's log restarted)
     k_commands_per_tick = 512,
@@ -141,8 +143,12 @@ struct s_pose {
     long entity;
     short mode;
     signed char x, y, z;
-    signed char padding[3];
+    // Previously zero padding. Older clients ignore it and older hosts
+    // report no sequence. This never influences how movement is applied.
+    unsigned char sequence_lo, sequence_hi, period;
+    unsigned sequence() const { return sequence_lo | ((unsigned)sequence_hi << 8); }
 };
+static_assert(sizeof(s_pose) == 12, "campaign pose wire size");
 struct s_pose_message {
     s_network_message_test header;
     unsigned __int64 game_instance;
@@ -150,7 +156,17 @@ struct s_pose_message {
     long tick;
     s_pose poses[8];
 };
-struct s_pose_age { long entity; long tick; };
+struct s_refresh_message {
+    s_network_message_test header;
+    unsigned __int64 game_instance;
+    unsigned long generation;
+    long entity;
+};
+struct s_motion_sample {
+    long entity;
+    unsigned long received, requested;
+    bool valid, attached, pending;
+};
 struct s_remote_pose { s_pose pose; unsigned long received; bool valid; };
 // The host's side of one client. A view's slot can be used again by another machine.
 struct s_recipient
@@ -161,7 +177,16 @@ struct s_recipient
     long cursor;
     campaign_gameplay::recent_queue<s_action_message, 12> pending;
     long last_pose_tick;
-    s_pose_age sent[256];
+    campaign_gameplay::pose_history sent[campaign_gameplay::entity_slots];
+    campaign_gameplay::refresh_history motion[campaign_gameplay::entity_slots];
+    long requested_entity;
+    unsigned long last_request;
+    bool refresh;
+};
+
+struct s_deferred_setter {
+    command entry;
+    unsigned long arrived;
 };
 
 struct s_campaign_state
@@ -188,8 +213,12 @@ struct s_campaign_state
     s_speech_message speech[k_speech_count]; // received since the last script update
     long speech_count;
     s_action_message actions[k_action_count_max]; // likewise, and those whose unit is still on its way
-    s_remote_pose remote[256];
+    s_remote_pose remote[campaign_gameplay::entity_slots];
+    s_motion_sample samples[campaign_gameplay::entity_slots];
+    unsigned long last_request;
     long action_count;
+    s_deferred_setter setters[32];
+    long setter_count;
 };
 
 s_campaign_state g_campaign_state;
@@ -433,6 +462,44 @@ e_result make_call(const command &entry, bool history, long *missing)
     return _made;
 }
 
+// Only absolute, single-object properties can be retried independently.
+// Attach/detach, actions and other ordered script calls keep their original barrier.
+bool defer_setter(const command &entry, e_result result)
+{
+    const unsigned long flags = relay_flags((short)entry.function);
+    if (!flags || !((flags - 1) & _campaign_relay_deferred) || !entry.count ||
+        entry.kind(0) != campaign_protocol::_argument_entity) return false;
+    auto &s = g_campaign_state;
+    for (long i = 0; i < s.setter_count; ++i) {
+        const command &old = s.setters[i].entry;
+        if (old.function == entry.function && old.arguments[0] == entry.arguments[0]) {
+            s.setters[i] = s.setters[--s.setter_count];
+            break;
+        }
+    }
+    if (result != _object_missing || s.setter_count == NUMBEROF(s.setters)) return false;
+    s.setters[s.setter_count++] = {entry, network_time_get()};
+    PD_EVENT(PD_COOP, 15, entry.arguments[0], entry.function, 0);
+    return true;
+}
+
+void retry_setters()
+{
+    auto &s = g_campaign_state;
+    long waiting = 0;
+    for (long i = 0; i < s.setter_count; ++i) {
+        const auto &pending = s.setters[i];
+        const unsigned long age = network_time_get() - pending.arrived;
+        long missing = -1;
+        const e_result result = age < 3000 ? make_call(pending.entry, false, &missing) : _refused;
+        if (result == _object_missing)
+            s.setters[waiting++] = pending;
+        else
+            PD_EVENT(PD_COOP, 15, pending.entry.arguments[0], pending.entry.function, result == _made ? (long)age + 1 : -1);
+    }
+    s.setter_count = waiting;
+}
+
 e_result make_line(const command &entry, bool history, long *missing)
 {
     if (entry.count != 4 || !tag_index_valid('snd!', entry.arguments[1]) || entry.arguments[1] == -1)
@@ -626,7 +693,15 @@ s_recipient *recipient_for(const c_simulation_view *view)
     return recipient;
 }
 
-void send_poses(c_simulation_view *view, s_recipient &peer)
+bool player_driven(const unit_datum *u)
+{
+    if (u->unit.player_index != -1 || u->unit.controller_player_index != -1) return true;
+    if (u->unit.driver_object_index == -1) return false;
+    const auto *driver = (const unit_datum *)object_try_and_get_and_verify_type(u->unit.driver_object_index, _object_mask_unit);
+    return driver && driver->unit.player_index != -1;
+}
+
+void send_world_updates(c_simulation_view *view, s_recipient &peer)
 {
     const long now = game_time_get();
     // The game clock goes back on a revert: never wait for it to catch up with the last send.
@@ -642,32 +717,61 @@ void send_poses(c_simulation_view *view, s_recipient &peer)
     message.game_instance = tls_game_globals()->options.game_instance;
     message.generation = g_campaign_state.generation;
     message.tick = now;
-    long scores[8] = {};
-    long count = 0;
-    c_object_iterator<unit_datum> units;
-    units.begin(1, 0);
-    while (units.next()) {
-        const unit_datum *u = units.get_datum();
-        if (u->unit.actor_index == -1 || u->unit.player_index != -1 || u->object.parent_object_index != -1 ||
-            (u->object.damage_flags & 4) || u->object.gamestate_index == -1)
-            continue;
-        const long entity = entity_from_gamestate(u->object.gamestate_index);
+    long scores[8] = {}, periods[8] = {};
+    long count = 0, due = 0, best = 0, refresh = -1, age = 0;
+    unsigned long mask = 0;
+    c_object_iterator<object_datum> objects;
+    objects.begin(_object_mask_unit | _object_mask_crate | _object_mask_device, 0);
+    while (objects.next()) {
+        const object_datum *o = objects.get_datum();
+        if ((o->damage_flags & 4) || o->gamestate_index == -1) continue;
+        const bool is_unit = ((1ul << o->object_type) & _object_mask_unit) != 0;
+        const unit_datum *u = is_unit ? (const unit_datum *)o : 0;
+        if (u && player_driven(u)) continue;
+        const long entity = entity_from_gamestate(o->gamestate_index);
         if (entity == -1) continue;
+        const unsigned slot = campaign_gameplay::entity_slot(entity);
+        const auto &entry = view->m_distributed_view->entities.entries[slot];
+        if (entry.id != entity || entry.state != _replication_entity_view_state_replicated) continue;
+        auto &history = peer.motion[slot];
+        history.observe(entity, now, o->parent_object_index);
+        if (o->parent_object_index != -1) continue; // the parent carries the passenger
+        const bool actor = u && o->object_type == _object_type_biped && u->unit.actor_index != -1;
+        const bool overflow = actor && u->unit.simulation_actor_datum_index == -1;
+        const bool carrier = u && o->object_type != _object_type_biped && o->first_child_object_index != -1;
+        const auto &v = o->translational_velocity;
+        const bool moving = v.i*v.i + v.j*v.j + v.k*v.k > 0.01f;
         unsigned period = 30;
         for (long i = 0; i < telemetry.number_of_players; ++i) {
             const auto &viewer = telemetry.players[i];
-            const auto &p = u->object.bounding_center;
+            const auto &p = o->bounding_center;
             float x = p.x - viewer.position.x, y = p.y - viewer.position.y, z = p.z - viewer.position.z;
             float dot = x * viewer.forward.i + y * viewer.forward.j + z * viewer.forward.k;
             unsigned interval = campaign_gameplay::pose_period(x*x+y*y+z*z, dot > 0,
-                u->unit.primary_trigger > 0, u->unit.simulation_actor_datum_index == -1);
+                u && u->unit.primary_trigger > 0, overflow);
             if (interval < period) period = interval;
         }
-        const auto &last = peer.sent[entity & 255];
-        long age = last.entity == entity && last.tick ? now - last.tick : (long)period;
-        if (age < 0) age = (long)period;
-        if (age < (long)period) continue;
-        long score = age * 30 / (long)period + 30 - (long)period;
+
+        // One extra transform per view per three ticks, through the ordinary
+        // reliable entity scheduler. Never queue a second copy behind a pending one.
+        const bool requested = peer.refresh && peer.requested_entity == entity;
+        const long interval = carrier && moving ? 6 : (moving || overflow ? 2 * period : 90);
+        const long priority = history.priority(now, interval, requested);
+        if (priority > best && !(entry.update_mask & 2) &&
+            (is_unit || moving || history.detached || requested)) {
+            best = priority;
+            refresh = entity;
+            age = now - history.last;
+            // Position, axes and velocities. A passenger leaving a seat also
+            // needs its new seat relationship, even if the host is now still.
+            mask = 0x36 | (actor && (requested || history.detached) ? 0x8000 : 0);
+        }
+
+        if (!actor) continue;
+        auto &last = peer.sent[slot];
+        if (!last.eligible(entity, now, period)) continue;
+        ++due;
+        long score = campaign_gameplay::pose_score(now - last.due, period);
         long at = count;
         while (at && scores[at - 1] < score) --at;
         if (at == 8) continue;
@@ -675,8 +779,10 @@ void send_poses(c_simulation_view *view, s_recipient &peer)
         for (long i = count - 1; i > at; --i) {
             message.poses[i] = message.poses[i-1];
             scores[i] = scores[i-1];
+            periods[i] = periods[i-1];
         }
         scores[at] = score;
+        periods[at] = period;
         auto &pose = message.poses[at];
         pose.entity = entity;
         pose.mode = (short)u->unit.animation_state;
@@ -684,10 +790,29 @@ void send_poses(c_simulation_view *view, s_recipient &peer)
         pose.y = campaign_gameplay::axis(u->unit.throttle.j);
         pose.z = campaign_gameplay::axis(u->unit.throttle.k);
     }
+    if (due > count) PD_EVENT(PD_COOP, 18, view->get_world_view_index(), due, count);
+    peer.refresh = false;
+    if (refresh != -1) {
+        const unsigned slot = campaign_gameplay::entity_slot(refresh);
+        auto &history = peer.motion[slot];
+        // Rebuild changed components on the host. Force unchanged components
+        // only for this peer so drift can heal even after motion has stopped.
+        simulation_entity_update(refresh, -1, mask);
+        view->m_distributed_view->entities.set_entity_dirty(refresh, mask);
+        PD_EVENT(PD_COOP, 7, refresh, age, mask);
+        history.last = now;
+        history.detached = false;
+    }
     if (!count) return;
     for (long i = 0; i < count; ++i) {
         const long entity = message.poses[i].entity;
-        peer.sent[entity & 255] = {entity, now};
+        auto &last = peer.sent[campaign_gameplay::entity_slot(entity)];
+        if (now > last.due + 3) PD_EVENT(PD_COOP, 8, entity, now - last.due, periods[i]);
+        last.mark(now, periods[i]);
+        auto &pose = message.poses[i];
+        pose.sequence_lo = (unsigned char)last.sequence;
+        pose.sequence_hi = (unsigned char)(last.sequence >> 8);
+        pose.period = (unsigned char)periods[i];
     }
     view->send_message(_network_message_type_test, (long)offsetof(s_pose_message, poses) +
         count * (long)sizeof(s_pose), &message, false);
@@ -744,7 +869,7 @@ void send_log(bool urgent)
         }
         if (!urgent && recipient->cursor == g_campaign_state.log.count &&
             !view->observer_channel_backlogged(_network_message_type_test)) {
-            send_poses(view, *recipient);
+            send_world_updates(view, *recipient);
         }
     }
 }
@@ -783,6 +908,9 @@ void restart_host_log()
         recipient.pending.count = 0;
         recipient.last_pose_tick = 0;
         memset(recipient.sent, 0, sizeof(recipient.sent));
+        memset(recipient.motion, 0, sizeof(recipient.motion));
+        recipient.refresh = false;
+        recipient.last_request = 0;
     }
 }
 
@@ -791,7 +919,10 @@ void restart_client_commands()
     g_campaign_state.cursor = 0;
     g_campaign_state.waiting_for_map_reset = false;
     memset(g_campaign_state.remote, 0, sizeof(g_campaign_state.remote));
+    memset(g_campaign_state.samples, 0, sizeof(g_campaign_state.samples));
+    g_campaign_state.last_request = 0;
     g_campaign_state.action_count = g_campaign_state.speech_count = 0;
+    g_campaign_state.setter_count = 0;
     g_campaign_state.wait_start = 0;
     g_campaign_state.missing_count = 0;
     memset(g_campaign_state.missing, 0xff, sizeof(g_campaign_state.missing));
@@ -837,7 +968,22 @@ void simulation_campaign_state_receive(c_network_channel *channel, long size, co
         return;
 
     if (world->is_authority()) {
-        if (!campaign_state_is_host() || !view->is_client_view() || size != (long)sizeof(s_request_message))
+        if (!campaign_state_is_host() || !view->is_client_view()) return;
+        if (request.header.id == k_refresh_identifier) {
+            if (size != (long)sizeof(s_refresh_message) || !view->established()) return;
+            const auto &hint = *(const s_refresh_message *)storage;
+            if (hint.generation != g_campaign_state.generation || hint.entity == -1) return;
+            s_recipient *peer = recipient_for(view);
+            const unsigned long now = network_time_get();
+            if (peer && peer->requested && now - peer->last_request >= 250) {
+                // A hint can only change the order of the bounded scan above.
+                peer->refresh = true;
+                peer->requested_entity = hint.entity;
+                peer->last_request = now;
+            }
+            return;
+        }
+        if (size != (long)sizeof(s_request_message))
             return;
         if (request.header.id == k_skip_identifier)
             g_campaign_state.skip_requested = true;
@@ -862,7 +1008,15 @@ void simulation_campaign_state_receive(c_network_channel *channel, long size, co
         for (long i = 0; i < count; ++i) {
             const auto &pose = message.poses[i];
             if (pose.entity == -1 || pose.x == -128 || pose.y == -128 || pose.z == -128) continue;
-            g_campaign_state.remote[pose.entity & 255] = {pose, network_time_get(), true};
+            auto &prior = g_campaign_state.remote[campaign_gameplay::entity_slot(pose.entity)];
+            const unsigned long now = network_time_get();
+            if (port_diag_enabled() && prior.valid && prior.pose.entity == pose.entity && prior.pose.period) {
+                const unsigned skipped = campaign_gameplay::skipped_poses(prior.pose.sequence(), pose.sequence());
+                const unsigned long gap = now - prior.received;
+                if (skipped || gap > (unsigned)prior.pose.period * 1000 / 30 + 250)
+                    PD_EVENT(PD_COOP, 19, pose.entity, gap, skipped);
+            }
+            prior = {pose, now, true};
         }
         return;
     }
@@ -1021,15 +1175,105 @@ void simulation_campaign_state_send_action(long unit_index, const action_request
     send_moment(world, &message, sizeof(message));
 }
 
+void simulation_campaign_state_vehicle(const object_datum *object, long event)
+{
+    if (!port_diag_enabled() || object->object_type != _object_type_vehicle ||
+        object->gamestate_index == -1 || (!campaign_state_is_client() && !campaign_state_is_host())) return;
+    const long entity = entity_from_gamestate(object->gamestate_index);
+    if (entity != -1) PD_EVENT(PD_COOP, 17, entity, object->definition_index, event);
+}
+
+void simulation_campaign_state_exit_seat(long unit_index, long parent_index, long seat)
+{
+    if (!campaign_state_is_host() && !campaign_state_is_client()) return;
+    const auto *u = (const unit_datum *)object_try_and_get_and_verify_type(unit_index, _object_mask_unit);
+    if (!u || u->unit.player_index != -1 || u->unit.controller_player_index != -1 ||
+        u->object.gamestate_index == -1 || u->object.parent_object_index != -1) return;
+    const long entity = entity_from_gamestate(u->object.gamestate_index);
+    if (entity == -1) return;
+    if (campaign_state_is_host()) {
+        // Both the seat change and the new world-space transform must be
+        // published, even if the unit stops moving on the same tick.
+        simulation_entity_latch_update(entity, unit_index, 0x8036);
+    }
+    if (port_diag_enabled()) {
+        const auto *parent = (const object_datum *)object_try_and_get_and_verify_type(parent_index, _object_mask_unit);
+        const long carrier = parent && parent->gamestate_index != -1 ? entity_from_gamestate(parent->gamestate_index) : -1;
+        PD_EVENT(PD_COOP, 14, entity, carrier, seat);
+    }
+}
+
+static s_motion_sample &motion_sample(long entity, unsigned long now)
+{
+    auto &sample = g_campaign_state.samples[campaign_gameplay::entity_slot(entity)];
+    if (!sample.valid || sample.entity != entity)
+        sample = {entity, now, 0, true, false, false};
+    return sample;
+}
+
+void simulation_campaign_state_position(const object_datum *object, float distance, bool warp)
+{
+    if (object->gamestate_index == -1 || g_campaign_state.waiting_for_map_reset) return;
+    const long entity = entity_from_gamestate(object->gamestate_index);
+    if (entity == -1) return;
+    const unsigned long now = network_time_get();
+    auto &sample = motion_sample(entity, now);
+    const unsigned long gap = now - sample.received;
+    if (object->object_type == _object_type_vehicle)
+        PD_EVENT(PD_COOP, 16, entity, gap, pd_scaled(distance, 1000));
+    if (sample.pending)
+        PD_EVENT(PD_COOP, 10, entity, now - sample.requested, pd_scaled(distance, 1000));
+    if (warp && distance >= 0.25f)
+        PD_EVENT(PD_COOP, 11, entity, object->object_type, pd_scaled(distance, 1000));
+    if (gap >= 1000 && distance >= 0.1f)
+        PD_EVENT(PD_COOP, 12, entity, gap, pd_scaled(distance, 1000));
+    sample.received = now;
+    sample.pending = sample.attached = false;
+}
+
+// Request only an ordinary fresh snapshot. The host validates the handle
+// against its own live view and never takes a transform from this message.
+static void check_motion(const unit_datum *unit, long entity)
+{
+    const unsigned long now = network_time_get();
+    auto &sample = motion_sample(entity, now);
+    if (unit->object.parent_object_index != -1) {
+        sample.attached = true;
+        sample.pending = false;
+        sample.received = now;
+        return;
+    }
+    const unsigned long age = now - sample.received;
+    const auto &v = unit->object.translational_velocity;
+    const bool moving = v.i*v.i + v.j*v.j + v.k*v.k > 0.01f;
+    if (!campaign_gameplay::needs_refresh(sample.attached, moving, age, sample.pending,
+            now - sample.requested, now - g_campaign_state.last_request)) return;
+    c_simulation_world *world = campaign_state_world();
+    c_simulation_view *view = world ? world->get_authority_view() : 0;
+    if (!view || !view->established() || view->observer_channel_backlogged(_network_message_type_test)) return;
+    s_refresh_message hint = {};
+    hint.header.id = k_refresh_identifier;
+    hint.header.in_sequence = true;
+    hint.game_instance = tls_game_globals()->options.game_instance;
+    hint.generation = g_campaign_state.generation;
+    hint.entity = entity;
+    view->send_message(_network_message_type_test, sizeof(hint), &hint, false);
+    PD_EVENT(PD_COOP, 9, entity, age, sample.attached);
+    sample.pending = true;
+    sample.requested = g_campaign_state.last_request = now;
+}
+
 void simulation_campaign_state_apply_pose(unit_datum *unit)
 {
-    if (!campaign_state_is_client() || unit->object.object_type != _object_type_biped ||
-        unit->unit.player_index != -1 || unit->unit.simulation_player_index != -1 ||
-        unit->object.gamestate_index == -1 || unit->object.parent_object_index != -1 ||
+    if (!campaign_state_is_client() || unit->unit.simulation_player_index != -1 ||
+        player_driven(unit) || unit->object.gamestate_index == -1 ||
         (unit->object.damage_flags & 4) || g_campaign_state.waiting_for_map_reset)
         return;
     const long entity = entity_from_gamestate(unit->object.gamestate_index);
-    const auto &remote = g_campaign_state.remote[entity & 255];
+    if (entity == -1) return;
+    check_motion(unit, entity);
+    if (unit->object.object_type != _object_type_biped || unit->object.parent_object_index != -1) return;
+    const auto &remote = g_campaign_state.remote[campaign_gameplay::entity_slot(entity)];
     if (!remote.valid || remote.pose.entity != entity || network_time_get() - remote.received > 1100) // a far unit's pose comes about once a second
         return;
     switch (remote.pose.mode) {
@@ -1206,6 +1450,12 @@ void simulation_campaign_state_apply()
     if (!view || !view->established())
         return;
     s_campaign_state &state = g_campaign_state;
+    if (state.requested_connection != view->get_connection_identifier()) {
+        memset(state.remote, 0, sizeof(state.remote));
+        memset(state.samples, 0, sizeof(state.samples));
+        state.setter_count = 0;
+        state.last_request = 0;
+    }
     if (!state.requested || state.requested_connection != view->get_connection_identifier()) {
         s_request_message request = {};
         request.header.in_sequence = true;
@@ -1227,6 +1477,7 @@ void simulation_campaign_state_apply()
     if (state.waiting_for_map_reset)
         return;
 
+    retry_setters();
     // The host marks a player as in the game and tells a client so through the multiplayer engine, which a campaign has
     // not. Without it a client counts no players, and a cutscene leaves out what it shows for that number of them.
     c_data_iterator<player_datum> players;
@@ -1292,6 +1543,7 @@ void simulation_campaign_state_apply()
             break;
         default:
             result = make_call(entry, history, &missing);
+            if (defer_setter(entry, result)) result = _made;
             break;
         }
         if (result == _object_missing && !history && !object_known_missing(missing) && !game_is_ending(next)) {

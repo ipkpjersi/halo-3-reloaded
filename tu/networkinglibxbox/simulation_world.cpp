@@ -599,6 +599,7 @@ long c_simulation_world::create_actor(long actor_index, long unit_index)
     if (new_actor_index == -1 && m_world_type == _simulation_world_type_distributed_authority) {
         const game_globals_storage *game = tls_game_globals();
         if (game && game->options.game_mode == 1) {
+            PD_EVENT(PD_COOP, 13, unit_index & 0xffff, next_update_number, 16);
             char text[160];
             csnzprintf(text, sizeof(text),
                 "port: campaign: all 16 actor control slots occupied map=%d update=%ld unit=%ld\n",

@@ -23,6 +23,7 @@ enum { k_simulation_campaign_state_message_size_max = 1024 };
 
 enum e_campaign_relay_flags
 {
+    _campaign_relay_deferred = 1 << 2,  // idempotent setter on one entity, latest value wins
     _campaign_relay_state = 0,         // leaves the game in some state: always made, however late
     _campaign_relay_transient = 1 << 0, // a moment (a sound, an effect, a title): not made while catching up
     _campaign_relay_local = 1 << 1,     // only on an object this machine has to itself; a replicated one follows the host's
@@ -73,6 +74,14 @@ long *simulation_campaign_state_applying_arguments();
 // own player walked into (players.cpp), and it loads no checkpoint of its own (main.cpp).
 struct unit_datum;
 void simulation_campaign_state_apply_pose(unit_datum *unit);
+void simulation_campaign_state_exit_seat(long unit_index, long parent_index, long seat);
+// Called before applying an authoritative world-space position, never for local prediction.
+struct object_datum;
+enum e_campaign_vehicle_event {
+    _campaign_vehicle_created = 1, _campaign_vehicle_deleted, _campaign_vehicle_hidden, _campaign_vehicle_shown
+};
+void simulation_campaign_state_vehicle(const object_datum *object, long event);
+void simulation_campaign_state_position(const object_datum *object, float distance, bool warp);
 bool simulation_campaign_state_is_client();
 // The host, from game_save_update: a checkpoint is done, for the clients' message.
 void simulation_campaign_state_record_checkpoint();

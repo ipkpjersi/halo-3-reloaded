@@ -82,6 +82,7 @@ tu/networkinglibxbox/network_connection.cpp
 tu/networkinglibxbox/replication_control_view.cpp
 tu/networkinglibxbox/replication_entity_manager_view.cpp
 tu/networkinglibxbox/simulation.cpp
+tu/networkinglibxbox/simulation_campaign_state.cpp
 tu/networkinglibxbox/simulation_game_internal.cpp
 tu/networkinglibxbox/simulation_game_weapons.cpp
 tu/networkinglibxbox/simulation_netstats.cpp
@@ -534,6 +535,24 @@ def check_review(folder, shared):
     assert tr.run(archive, cache=True)["invalid"] == {"recordings": 1}
 
 
+def check_world_sync(path):
+    report = gd.decode(gd.read_raw(path))
+    samples = gd.replay(gd.trace(report, full=True))["world_sync"]
+    assert len(samples) == 14 and all(row["map"] == 3010 for row in samples)
+    assert samples[0]["entity"] == 5 and samples[1]["entity"] == 261
+    assert samples[2]["gap_ms"] == 1280 and samples[3]["since_request_ms"] == 73
+    assert samples[4]["error_world_units_x1000"] == 319 and samples[5]["gap_ms"] == 1353
+    assert samples[6]["local_unit"] == 337 and samples[7]["parent_entity"] == 5
+    assert samples[8]["status"] == "waiting" and samples[9]["wait_ms"] == 200
+    assert samples[10]["kind"] == "vehicle_position"
+    assert samples[11]["transition"] == "hidden" and samples[12]["deferred"] == 7
+    group, = gd.review([path])["groups"].values()
+    assert group["world_sync"]["maxima"]["gap_ms"] == 1353
+    assert group["world_sync"]["maxima"]["skipped_poses"] == 2
+    assert group["world_sync"]["samples"]["script_setter"] == 2
+    assert "world_sync" not in gd.replay([(1, 10, 0, "COOP", [1, 1, 0, 3010])])
+
+
 def run(root):
     contract()
     check_teleports()
@@ -578,6 +597,7 @@ def run(root):
     after_race = gd.decode(launch("publication", 2, "publication").read_bytes())
     assert not after_race["missing_sequences"] and after_race["ack_sequence"] > 1500
     launch("coop", 1, "coop")
+    check_world_sync(launch("world-sync", 1, "world-sync"))
     history = launch("history", 2, "history")
     windows = gd.decode(gd.read_raw(history))
     assert windows["history_events"] == gd.HISTORY and windows["missing_sequences"] > 0

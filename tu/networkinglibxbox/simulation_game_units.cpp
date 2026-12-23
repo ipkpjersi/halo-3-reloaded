@@ -1,4 +1,8 @@
 #include "simulation/game_interface/simulation_game_units_melee_types.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "networking/simulation_campaign_state.h"
+#include "networking/campaign_gameplay.h"
+#endif
 #include "models/model_types.h"
 #include "objects/object_definitions.h"
 // networkinglibxbox/simulation_game_units.obj: from the records 0x42d380 0x42d550 0x42d568 0x42e600 0x42e608 0x42e618 0x42e628 0x42e630 0x42e640 0x42e650 0x42e658 0x42e668 0x42e678 0x42e680 0x42e690 0x42e6e0 0x42e6e8 0x42e6f8 0x42e748 0x42e750 0x42e760 0x42e778 0x42e788 0x42e798 0x42e7a0 0x42e7b0 0x42e7c0 0x42e7c8 0x42e7d8 0x42e7e8 0x42e7f0 0x42e800 0x42e810 0x42e818 0x42e828 0x42e860 0x42e868 0x42e878 0x42e888 0x42e890 0x42e8a0 0x42e8a8 0x42e8b8 0x42e8c8 0x42e8d8 0x42e908 0x42ea58 0x42eb88 0x42f238 0x42f2a8 0x42f440 0x42fad0 0x42fbe0 0x42fc68 0x42fc70 0x42fce0 0x42fd70 0x42fe78 0x42fee8 0x430040 0x430738 0x430fd0 0x4311b0 0x4311b8 0x4311c8 0x431228 0x4313d0 0x431430 0x431470 0x4314d0 0x431590 0x4315f0 0x431608 0x431648 0x431838 0x431868 0x4318c8 0x431950 0x431a30 0x431c10 0x431c18 0x431c48 0x431ca8 0x431de8 0x431fb0 0x431ff0 0x4322d0 0x4322d8 0x432338 0x4324e0 0x432678 0x432b28 0x432b88 0x432bd8 0x432c80 0x432f30 0x432f38 0x432f40 0x432fa0 0x433018 0x433090 0x433120 0x433180 0x4332a8 0x433308 0x433320 0x433360 0x433400 0x433420 0x433480 0x4334f8 0x4335a0 0x433880 0x4338e0 0x4338f8 0x433940 0x433a08 0x433a68 0x709f28 0x70c7f0
@@ -2554,6 +2558,17 @@ void c_simulation_unit_entity_definition::apply_object_update(long object_index,
 {
     const s_simulation_unit_state_data *state = (const s_simulation_unit_state_data *)state_data_raw;
     unsigned long object_update_mask = update_mask & 0x3fff;
+#if !defined(_XBOX) || defined(__clang__)
+    unsigned long exit_motion = 0;
+    if (TEST_BIT(update_mask, 15) && simulation_campaign_state_is_client()) {
+        const unit_datum *unit = (const unit_datum *)object_get(object_index);
+        if (unit->unit.player_index == -1 && unit->unit.simulation_player_index == -1 &&
+            unit->unit.controller_player_index == -1)
+            exit_motion = campaign_gameplay::exit_motion(update_mask, state->parent_vehicle_gamestate_index == -1,
+                unit->object.parent_object_index != -1 && unit->unit.parent_seat_index != -1);
+        object_update_mask &= ~exit_motion;
+    }
+#endif
     if (object_update_mask != 0)
         object_apply_update(object_index, object_update_mask, (const s_simulation_object_state_data *)state_data_raw);
     if (TEST_BIT(update_mask, 15))
@@ -2589,6 +2604,12 @@ void c_simulation_unit_entity_definition::apply_object_update(long object_index,
         object->unit.predicted_vehicle_index = vehicle_object_index;
         object->unit.predicted_vehicle_seat_index = seat_index;
         unit_update_predicted_vehicle(object_index);
+#if !defined(_XBOX) || defined(__clang__)
+        // An animated exit can still be attached. In that case the motion
+        // observer requests current state on detach rather than replaying an old pose.
+        if (exit_motion && object->object.parent_object_index == -1)
+            object_apply_update(object_index, exit_motion, state);
+#endif
     }
     if (TEST_BIT(update_mask, 16))
     {
