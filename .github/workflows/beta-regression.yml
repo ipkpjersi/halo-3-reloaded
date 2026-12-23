@@ -97,6 +97,8 @@ jobs:
         run: python -B port/tools/tests/checkpoint_import.py
       - name: Check direct map loading and offline replacements
         run: python -B port/tools/tests/map_sources.py
+      - name: Protect campaign progress on failed Resume and Save and Quit
+        run: python -B port/tools/tests/checkpoint_overwrite.py
       - name: Check Xbox 360 packages and Forge saves
         run: |
           python -B port/tools/tests/forge_maps.py

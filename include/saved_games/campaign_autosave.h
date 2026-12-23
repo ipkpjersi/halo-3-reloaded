@@ -35,6 +35,10 @@ void saved_game_files_delete_campaign_session_saved_game_state(const game_option
 
 void game_state_set_checkpoint_autosave_armed(bool armed);
 void game_state_delete_campaign_session_autosave(const game_options *options);
+#if !defined(_XBOX) || defined(__clang__)
+void game_state_save_for_exit(void);
+bool saved_game_files_try_write_checkpoint(const game_state_header *header, const void *buffer, long buffer_size);
+#endif
 
 bool user_interface_networking_has_matching_saved_game(e_controller_index fallback_controller);
 void user_interface_networking_delete_squad_saved_games(e_controller_index fallback_controller);

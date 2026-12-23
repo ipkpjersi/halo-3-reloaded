@@ -2802,8 +2802,18 @@ bool saved_game_files_get_saved_game_state_header(e_controller_index controller_
 void saved_game_files_write_saved_game_state(const game_state_header *header, long header_size, const void *buffer, long buffer_size)
 {
     (void)header_size;
+#if !defined(_XBOX) || defined(__clang__)
+    saved_game_files_try_write_checkpoint(header, buffer, buffer_size);
+}
+
+extern "C" bool saved_game_files_try_write_checkpoint(const game_state_header *header, const void *buffer, long buffer_size)
+{
+    if (!header || !buffer || buffer_size < 0x7e0000)
+        return false;
+#else
     if (!header || !buffer || buffer_size < 0x7e0000)
         return;
+#endif
     saved_game_files_wait_for_async_autosave(-1);
     s_saved_game_async_autosave_target local_targets[4];
     long valid_players = 0;
@@ -2811,6 +2821,12 @@ void saved_game_files_write_saved_game_state(const game_state_header *header, lo
     for (long index = 0; index < target_count; ++index)
         local_targets[index].succeeded = saved_game_files_write_atomic_target(&local_targets[index], header, buffer);
     saved_game_files_finalize_autosave_targets(local_targets, target_count, valid_players);
+#if !defined(_XBOX) || defined(__clang__)
+    for (long index = 0; index < target_count; ++index)
+        if (!local_targets[index].succeeded)
+            return false;
+    return target_count > 0;
+#endif
 }
 #if !defined(_XBOX) || defined(__clang__)
 static_assert(offsetof(s_blffile_map_variant, end_of_file) == 0xe1d8, "Forge BLF footer");

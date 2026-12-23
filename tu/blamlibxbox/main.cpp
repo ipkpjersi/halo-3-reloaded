@@ -2814,11 +2814,15 @@ void main_save_map_and_exit_private()
     if (!game_is_cooperative()) {
         saved_film_dispose();
         if (g_main_save_map_enabled != 0 && main_save_map_should_write_state()) {
+#if !defined(_XBOX) || defined(__clang__)
+            game_state_save_for_exit();
+#else
             game_state_revert(0);
             game_state_lock_and_halt_render_thread(0);
             ::saved_game_files_write_saved_game_state((game_state_header const *)game_state_globals.game_state_buffer,
                 0xf998, (void const *)(game_state_globals.game_state_buffer), 0x7e0000);
             game_state_unlock_and_resume_render_thread(0);
+#endif
         }
         game_finish();
     }
