@@ -777,7 +777,7 @@ async function main() {
     [st] = await call('POST', '/xlive/v1/relay/ticket', {}, 'bogus');
     assert.strictEqual(st, 401);
 
-    const checkMotdRestart = await require('./motd')({ call, rawStorageBytes, dir, storageDir, a, guest });
+    const checkMotdRestart = await require('./motd')({ call, rawStorageBytes, dir, storageDir, a, b, guest });
 
     // a result that arrives after its session is gone still counts, also across a restart of the server
     const quit = await read(b.xuid);

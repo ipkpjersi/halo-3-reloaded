@@ -17,7 +17,8 @@ static struct {
 } g_live;
 static struct { int open; guide_request request; } g_guide;
 static int visible = 1, interactive = 1, wanted = 1, signed_in = 1, busy, opens, alerts;
-static int status = 200, asked, outstanding;
+static int status = 200, asked, outstanding, acknowledged;
+#define VIEW_ID "f0023dd4-8aa4-467b-83a9-24b1e289a532"
 static u64 clock_us = 1000;
 static const char *reply;
 
@@ -39,6 +40,9 @@ static int live_http_request_auth(const char *method, const char *path, const ch
     asked = strstr(body, "\"startupMotd\":true") != NULL;
     assert(!asked || (token && *token && strstr(body, "\"newInstance\":true")));
     assert(asked ? cap > 81920 : cap == 1024);
+    assert(asked == (strstr(body, "\"startupReceipts\":true") != NULL));
+    acknowledged = strstr(body, "\"startupSeen\":\"" VIEW_ID "\"") != NULL;
+    assert(acknowledged == (strstr(body, "\"startupSeen\"") != NULL));
     assert(strlen(reply) < cap);
     memcpy(out, reply, strlen(reply) + 1);
     return status;
@@ -51,6 +55,7 @@ PORT_MS_ABI int guide_toast_post(int kind, const char *title, const char *text, 
 }
 int guide_ingame_live(void) { return visible; }
 int guide_ingame_wanted(void) { return wanted; }
+static int port_config_sharing_notice(void) { return 0; } // No unrelated beta logging toast in this fixture.
 int guide_interactive(void) { return interactive; }
 PORT_MS_ABI int guide_showing(void) { return g_guide.open; }
 int port_live_user_signed_in(u32 user) { return signed_in && user <= 1; }
@@ -140,17 +145,17 @@ int main(int argc, char **argv)
         sb_init(&response, large, sizeof(large));
         sb_str(&response, "{" NOTICE ",\"startupMotd\":{" BODY ",\"image\":\"");
         for (unsigned i = 0; i < 81920; ++i) sb_char(&response, '/');
-        sb_str(&response, "\",\"broadcastId\":\"a\",\"validForMs\":10}}");
+        sb_str(&response, "\",\"broadcastId\":\"a\",\"validForMs\":10,\"viewId\":\"" VIEW_ID "\"}}");
         player(1, large);
         const port_startup_motd *message = port_live_startup_motd();
         assert(asked && message && !alerts && message->jpeg_size == 61440 && message->jpeg[61439] == 255);
         player(1, heartbeat);
-        assert(!asked && !alerts);
+        assert(!asked && !alerts && !acknowledged);
         if (!strcmp(scenario, "cancel")) {
             port_guide_startup_motd_update(0);
             player(0, heartbeat);
             player(0, heartbeat);
-            assert(alerts == 1);
+            assert(alerts == 1 && !acknowledged && !motd_heartbeat_due());
         } else if (!strcmp(scenario, "expiry")) {
             clock_us += 10000;
             assert(!port_live_startup_motd());
@@ -159,8 +164,18 @@ int main(int argc, char **argv)
             signed_in = 0; port_guide_startup_motd_update(1); signed_in = 1;
             g_guide.open = 1; port_guide_startup_motd_update(1); g_guide.open = 0;
             busy = 1; port_guide_startup_motd_update(1); busy = 0;
-            assert(!opens);
+            assert(!opens && !motd_heartbeat_due());
             port_guide_startup_motd_update(1);
+            assert(motd_heartbeat_due() && !motd_heartbeat_due());
+            assert(register_player_for(23, "Other", "other-token", 0) == 0 && !acknowledged);
+            status = 503;
+            player(0, "{}");
+            assert(acknowledged && !motd_heartbeat_due());
+            status = 200;
+            player(0, heartbeat);
+            assert(acknowledged);
+            player(0, heartbeat);
+            assert(!acknowledged);
             const guide_request *box = &g_guide.request;
             assert(opens == 1 && box->kind == GUIDE_KIND_MESSAGE_BOX && box->user == 1);
             assert(box->flags == GUIDE_MESSAGE_STARTUP_MOTD && !strcmp(box->title, "Community night"));
@@ -185,6 +200,6 @@ int main(int argc, char **argv)
         }
     }
     port_guide_startup_motd_update(1);
-    assert(!opens);
+    assert(!opens && !motd_heartbeat_due());
     return 0;
 }

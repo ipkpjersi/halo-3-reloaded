@@ -203,6 +203,15 @@ manager's other devices. The operator can reset a forgotten password without res
   (A, Enter or a click), B or Escape. It appears at most once per game launch, even with split-screen users.
   A late response after the first main menu closes cannot open the popup. Editing or clearing an announcement
   affects future requests. A message already on screen stays readable until dismissed.
+- **Startup frequency** applies only to that publication's popup. The manager API advertises
+  `startupFrequencies` and accepts `startupFrequency` with `startupPopup: true`. Choose `launch` (the default),
+  `once` per signed-in account or `daily` for the first launch at least 24 hours after the last view.
+  Publishing or scheduling a replacement gives it a fresh count when it goes live. Stopping the broadcast,
+  changing the queue or restarting the server keeps the current count. The Service Record remains available.
+  Updated games request `startupReceipts: true` and return the popup's `viewId` as `startupSeen` on the
+  next heartbeat after opening it. If the game quits or goes offline before confirmation the popup may
+  appear again. Earlier popup clients count on delivery. The server stores the active publication's
+  account IDs and view times in `DATA_DIR/motd-views.json` and clears them after the publication ends.
 - **Send an in-game notification** adds a short title, line and optional hint (63, 127 and 63 UTF-8 bytes).
   Compatible signed-in clients get it on `POST /xlive/v1/players`, normally within 15 seconds, including new
   arrivals during the chosen window. The client suppresses repeats of its last notice ID. Publishing with the

@@ -6,6 +6,9 @@ static int g_motd_state;
 static port_startup_motd g_motd;
 static u64 g_motd_expires_us;
 static char g_motd_broadcast_id[64];
+static char g_motd_view_id[37]; // publication UUID, only for frequency-limited popups
+enum { MOTD_ACK_NONE, MOTD_ACK_DUE, MOTD_ACK_RETRY };
+static int g_motd_ack;
 
 static int motd_begin(void)
 {
@@ -22,6 +25,16 @@ void port_live_startup_motd_shown(void)
 {
     // Pin the snapshot through dismissal. The matching notification ID stays suppressed across reconnects.
     __atomic_store_n(&g_motd_state, MOTD_SHOWN, __ATOMIC_RELEASE);
+    if (g_motd_view_id[0])
+        __atomic_store_n(&g_motd_ack, MOTD_ACK_DUE, __ATOMIC_RELEASE);
+}
+
+// Wake the normal heartbeat once. Never do network work on the menu thread,
+// and retry a failed receipt at normal heartbeat intervals.
+static int motd_heartbeat_due(void)
+{
+    int expected = MOTD_ACK_DUE;
+    return __atomic_compare_exchange_n(&g_motd_ack, &expected, MOTD_ACK_RETRY, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
 PORT_MS_ABI const port_startup_motd *port_live_startup_motd(void)
@@ -75,6 +88,7 @@ static int motd_read(char *response, u64 xuid)
     g_motd.xuid = xuid;
     g_motd.jpeg_size = motd_bytes((char *)json_find_key(obj, "image"), g_motd.jpeg, sizeof(g_motd.jpeg));
     account_json_string(obj, "broadcastId", g_motd_broadcast_id, sizeof(g_motd_broadcast_id));
+    account_json_string(obj, "viewId", g_motd_view_id, sizeof(g_motd_view_id));
     const char *lifetime = json_find_key(obj, "validForMs");
     if (lifetime) {
         u32 ms;
