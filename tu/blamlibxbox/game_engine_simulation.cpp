@@ -426,14 +426,35 @@ s_multiplayer_event_response_definition *audience_member_find_response(long play
     return find_event_response(player_index, event_data, 4);
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+// Campaign can deliver a flavor event without loading multiplayer responses.
+static s_multiplayer_runtime_globals_definition *game_engine_event_runtime()
+{
+    const s_game_globals *globals = game_engine_simulation_get_game_globals();
+    if (!globals || globals->multiplayer_globals_index == -1)
+        return 0;
+    const s_multiplayer_globals_definition *multiplayer =
+        TAG_GET('mulg', s_multiplayer_globals_definition, globals->multiplayer_globals_index);
+    if (!multiplayer || multiplayer->runtime.count <= 0)
+        return 0;
+    return (s_multiplayer_runtime_globals_definition *)multiplayer->runtime.address;
+}
+#endif
+
 s_multiplayer_event_response_definition *find_event_response(long player_index, const s_game_engine_event_data *event_data, long audience)
 {
     s_multiplayer_event_response_definition *result = 0;
     s_tag_block *responses = 0;
+#if !defined(_XBOX) || defined(__clang__)
+    s_multiplayer_runtime_globals_definition *runtime = game_engine_event_runtime();
+    if (!runtime)
+        return 0;
+#else
     s_multiplayer_runtime_globals_definition *runtime =
         (s_multiplayer_runtime_globals_definition *)TAG_GET(
             'mulg', s_multiplayer_globals_definition,
             game_engine_simulation_get_game_globals()->multiplayer_globals_index)->runtime.address;
+#endif
     switch (event_data->type) {
     case _game_engine_event_response_general: responses = &runtime->general_events; break;
     case _game_engine_event_response_slayer: responses = &runtime->slayer_events; break;
@@ -447,6 +468,10 @@ s_multiplayer_event_response_definition *find_event_response(long player_index, 
     case _game_engine_event_response_infection: responses = &runtime->infection_events; break;
     case _game_engine_event_response_vip: responses = &runtime->vip_events; break;
     }
+#if !defined(_XBOX) || defined(__clang__)
+    if (!responses || !responses->address)
+        return 0;
+#endif
     for (long response_index = 0; response_index < responses->count; ++response_index) {
         s_multiplayer_event_response_definition *response = game_engine_simulation_response_get(responses, response_index);
         if (response->event == event_data->event && response->audience == audience) {
@@ -490,10 +515,16 @@ static __forceinline int game_engine_simulation_player_index_out_of_range(long p
 // @address 0x2b1dd0 player_submit_event_response
 extern "C" void player_submit_event_response(long player_index, const s_game_engine_event_data *event_data, s_multiplayer_event_response_definition *response)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    s_multiplayer_runtime_globals_definition *runtime = game_engine_event_runtime();
+    if (!runtime || !response)
+        return;
+#else
     s_multiplayer_runtime_globals_definition *runtime =
         (s_multiplayer_runtime_globals_definition *)TAG_GET(
             'mulg', s_multiplayer_globals_definition,
             game_engine_simulation_get_game_globals()->multiplayer_globals_index)->runtime.address;
+#endif
     bool play_sounds = true;
     long perspective = -1;
     s_game_engine_simulation_wchar_string message;
