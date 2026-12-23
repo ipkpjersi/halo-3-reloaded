@@ -23,6 +23,36 @@ static inline bool campaign_seat_role(bool driver, bool gunner, bool driven, boo
     return gunner && (driven || fighting);
 }
 
+// How pressing an enemy in view is: the lowest score is fought. In metres: the nearest first, before them whoever is
+// shooting at the bot and whoever is nearly finished; it stays with the one it is on unless another is clearly more
+// pressing; one two squadmates are on already can wait, and so can one flying or driving off, and one nothing it
+// does seems to hurt (a dropship, or someone it cannot get a shot at).
+struct s_campaign_target {
+    float distance;     // metres
+    float turn;         // radians away from where it looks
+    float leaving;      // metres a second they are going away from it
+    float driver_looks; // 0..1: how much the driver of its vehicle looks their way (0 on foot)
+    bool current, after_me, firing, nearly_done, crowded, no_use;
+};
+
+static inline float campaign_target_score(const s_campaign_target &t)
+{
+    float score = t.distance + t.turn * 6.0f - t.driver_looks * 8.0f;
+    if (t.current)
+        score -= 8.0f;
+    if (t.after_me)
+        score -= t.firing ? 7.0f : 3.0f;
+    else if (t.leaving > 2.0f)
+        score += 8.0f;
+    if (t.nearly_done)
+        score -= 5.0f;
+    if (t.crowded && !t.current)
+        score += 6.0f;
+    if (t.no_use)
+        score += 30.0f;
+    return score;
+}
+
 // Only act on the exact prompt. A changed interaction can mean a different
 // seat, an unrelated control, or swapping out the player's current weapon.
 static inline bool campaign_enter_prompt(int type, long object, short seat, long wanted, short wanted_seat)

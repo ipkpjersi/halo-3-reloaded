@@ -84,6 +84,8 @@
 #include "ai/ai_reference_frame.h"
 #include "ai/actor_data.h"
 #include "ai/actor_datum.h"
+#include "ai/prop_ref_data.h"
+#include "ai/prop_ref_datum.h"
 #include "ai/Zone.h"
 #include "ai/firing_position_definition.h"
 #include "ai/path.h"
@@ -459,23 +461,67 @@ static bool bot_unit_alive(const unit_datum *unit)
     return unit && !unit->object.m_damage_flags.test(_object_damage_body_depleted_bit);
 }
 
+// Where a unit is in the world. (Its own `position` is measured from the vehicle it rides in, once aboard one.)
+static const real_point3d &bot_at(const unit_datum *unit)
+{
+    return unit->object.parent_object_index == NONE ? unit->object.position : unit->object.bounding_center;
+}
+
 // An enemy's team: a real team the game says is hostile. An empty vehicle has none (-1), and is no threat.
 static bool bot_is_enemy_team(e_game_team mine, e_game_team theirs)
 {
     return (long)theirs >= 0 && game_team_is_enemy(mine, theirs);
 }
 
-// Whether the AI behind a unit is after `my_unit` (its target), and whether it is firing.
-static bool bot_unit_after(const unit_datum *unit, long my_unit, bool *firing)
+// The outermost thing a unit is in or on: its vehicle, or itself on foot.
+static long bot_root(long index)
+{
+    for (int depth = 0; depth < 6; depth++) {
+        const unit_datum *unit = bot_unit(index);
+        if (!unit || unit->object.parent_object_index == NONE)
+            break;
+        index = unit->object.parent_object_index;
+    }
+    return index;
+}
+
+// Who the AI behind a unit has picked to fight (NONE: nobody, or no AI), and whether it is firing.
+static long bot_ai_target(const unit_datum *unit, bool *firing)
 {
     *firing = false;
-    if (unit->unit.actor_index == NONE || !actor_data)
-        return false;
-    actor_datum *actor = (actor_datum *)datum_try_and_get(actor_data, unit->unit.actor_index);
-    if (!actor || actor->target_object_index != my_unit)
-        return false;
+    if (unit->unit.actor_index == NONE || !actor_data || !prop_ref_data)
+        return NONE;
+    const actor_datum *actor = (const actor_datum *)datum_try_and_get(actor_data, unit->unit.actor_index);
+    if (!actor || actor->target_prop_index == NONE)
+        return NONE;
+    const prop_ref_datum *target = (const prop_ref_datum *)datum_try_and_get(prop_ref_data, actor->target_prop_index);
+    if (!target)
+        return NONE;
     *firing = actor->current_fire_target_type > 0;
-    return true;
+    return target->object_index;
+}
+
+// Whether a unit, or anyone aboard it, is after `my_unit` or the vehicle it rides in, and whether they are firing.
+static bool bot_unit_after(const unit_datum *unit, long my_unit, bool *firing)
+{
+    bool fires = false;
+    const long target = bot_ai_target(unit, &fires);
+    bool after = target != NONE && bot_root(target) == bot_root(my_unit);
+    *firing = after && fires;
+    if (unit->object.object_type != _object_type_vehicle)
+        return after;
+    for (long child = unit->object.first_child_object_index; child != NONE;) {
+        const object_datum *object = bot_object(child);
+        if (!object)
+            break;
+        const unit_datum *aboard = bot_unit(child);
+        if (bot_unit_alive(aboard) && bot_unit_after(aboard, my_unit, &fires)) {
+            after = true;
+            *firing |= fires;
+        }
+        child = object->next_object_index;
+    }
+    return after;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -570,6 +616,13 @@ struct s_bot_brain {
     long hand_next_tick;
     long last_hurt_tick;
     float last_shield, last_body;
+    long last_mount;       // the vehicle it rode in then, and its health
+    float last_mount_body;
+    long use_unit;         // the one it is fighting, their health at its lowest, and when it last went down
+    float use_health;
+    long use_tick;
+    long no_use_unit;      // one it got nowhere with, left for others until then
+    long no_use_until_tick;
     float hurt_yaw;
     long hurt_react_tick, hurt_turn_until_tick;
 
@@ -741,7 +794,7 @@ static void bot_brain_reset(s_bot_brain &brain, long user_index, long unit_index
     brain.post_sees = false;
     for (int i = 0; i < k_bot_goal_count; i++)
         brain.goal_skip_until[i] = now;
-    brain.progress_pos = unit->object.position;
+    brain.progress_pos = bot_at(unit);
     memset(&brain.path_error, 0, sizeof(brain.path_error));
     brain.last_place_valid = brain.regrouping = brain.stuck_watch = false;
     brain.stuck_count = 0;
@@ -756,7 +809,7 @@ static void bot_brain_reset(s_bot_brain &brain, long user_index, long unit_index
     const real_vector3d &aim = unit->unit.aiming_vector;
     brain.yaw = atan2f(aim.j, aim.i);
     brain.pitch = 0.0f;
-    brain.stuck_pos = unit->object.position;
+    brain.stuck_pos = bot_at(unit);
     brain.stuck_check_tick = now + 30;
     brain.mode = _bot_mode_hold;
     brain.mode_tick = now;
@@ -798,13 +851,17 @@ static bool bot_friend_in_line(long my_unit, const real_point3d &eye, const real
         unit_datum *unit = bot_unit(player->unit_index);
         if (!bot_unit_alive(unit))
             continue;
+        if (bot_root(player->unit_index) == bot_root(my_unit))
+            continue; // aboard the same vehicle: a gunner fires over the driver
         const real_point3d &p = unit->object.bounding_center;
         real_vector3d to = { p.x - eye.x, p.y - eye.y, p.z - eye.z };
         float along = (to.i * line.i + to.j * line.j + to.k * line.k) / len;
         if (along < 0.0f || along > target_dist)
             continue;
         float d2 = to.i * to.i + to.j * to.j + to.k * to.k - along * along;
-        if (d2 < 0.8f * 0.8f)
+        // Someone at its elbow is only in the way if the line crosses them; further out, shots spread.
+        const float room = clampf(0.4f + 0.05f * along, 0.4f, 0.8f);
+        if (d2 < room * room)
             return true;
     }
     return false;
@@ -840,16 +897,16 @@ static bool bot_nearest_enemy(long my_unit_index, const unit_datum *me, real_poi
         if (iterator.get_index() == my_unit_index || !bot_unit_alive(unit) || unit->unit.player_index != NONE ||
             unit->object.parent_object_index != NONE || !bot_is_enemy_team(me->unit.team, unit->unit.team))
             continue;
-        float d = dist3(me->object.position, unit->object.position);
+        float d = dist3(bot_at(me), bot_at(unit));
         if (d >= best)
             continue;
         // Only one standing on ground the AI's map knows: not a dropship overhead or a Banshee in the air.
         c_ai_point3d point;
         c_sector_ref sector;
-        if (!bot_ground_sector(unit->object.position, &point, &sector))
+        if (!bot_ground_sector(bot_at(unit), &point, &sector))
             continue;
         best = d;
-        *position = unit->object.position;
+        *position = bot_at(unit);
     }
     return best < 1e29f;
 }
@@ -870,14 +927,17 @@ static int bot_others_on(long user_index, long unit_index)
     return count;
 }
 
-// Picks who to fight among the enemies it can see in front of it or hear close by: the nearest first, before them
-// whoever is shooting at it and whoever is nearly finished, staying with the current one unless another is clearly
-// more pressing, and spreading out from one that two squadmates are on already. Every enemy it sees or hears, and
-// every one moving near enough to show on the motion tracker, goes into the squad's picture (the sightings).
+// Picks who to fight among the enemies it can see in front of it or hear close by (campaign_target_score). Every enemy
+// it sees or hears, and every one moving near enough to show on the motion tracker, goes into the squad's picture
+// (the sightings).
 static long bot_pick_target(long user_index, s_bot_brain &brain, long my_unit_index, long mount, const unit_datum *me,
     const real_point3d &eye, long now, float *tracker_yaw)
 {
     const e_game_team my_team = me->unit.team;
+    // Aboard someone else's vehicle: who drives it.
+    const unit_datum *vehicle = mount != NONE ? bot_unit(mount) : 0;
+    const unit_datum *driver = vehicle && vehicle->unit.driver_object_index != my_unit_index ?
+        bot_unit(vehicle->unit.driver_object_index) : 0;
     s_bot_candidate list[8];
     long list_count = 0;
     float tracker_best = 1e30f;
@@ -902,7 +962,7 @@ static long bot_pick_target(long user_index, s_bot_brain &brain, long my_unit_in
         bool firing = false;
         bool after_me = bot_unit_after(unit, my_unit_index, &firing);
         if (d < 25.0f && (v.i * v.i + v.j * v.j > 1.0f || firing)) {
-            bot_sighting_note(index, unit->object.position, now, false);
+            bot_sighting_note(index, bot_at(unit), now, false);
             if (d < tracker_best) {
                 tracker_best = d;
                 *tracker_yaw = atan2f(c.y - eye.y, c.x - eye.x);
@@ -916,13 +976,22 @@ static long bot_pick_target(long user_index, s_bot_brain &brain, long my_unit_in
         bool heard = d < 6.0f || (firing && d < 15.0f);
         if (off > 1.0f && !heard && index != brain.target_unit)
             continue;
-        float score = d + off * 6.0f - (index == brain.target_unit ? 8.0f : 0.0f);
-        if (after_me)
-            score -= firing ? 7.0f : 3.0f;
-        if (unit->object.shield_vitality <= 0.0f && unit->object.body_vitality < 0.4f)
-            score -= 5.0f; // nearly done
-        if (index != brain.target_unit && bot_others_on(user_index, index) >= 2)
-            score += 6.0f;
+        s_campaign_target t;
+        t.distance = d;
+        t.turn = off;
+        t.leaving = d > 0.5f ? ((c.x - eye.x) * v.i + (c.y - eye.y) * v.j + (c.z - eye.z) * v.k) / d : 0.0f;
+        t.driver_looks = 0.0f;
+        if (driver && d > 0.5f) {
+            const real_vector3d &look = driver->unit.aiming_vector;
+            t.driver_looks = clampf(((c.x - eye.x) * look.i + (c.y - eye.y) * look.j + (c.z - eye.z) * look.k) / d, 0.0f, 1.0f);
+        }
+        t.current = index == brain.target_unit;
+        t.after_me = after_me;
+        t.firing = firing;
+        t.nearly_done = unit->object.shield_vitality <= 0.0f && unit->object.body_vitality < 0.4f;
+        t.crowded = bot_others_on(user_index, index) >= 2;
+        t.no_use = index == brain.no_use_unit && now < brain.no_use_until_tick;
+        const float score = campaign_target_score(t);
         // Keep the nearest few for the (costly) line-of-sight tests.
         if (list_count < 8) {
             list[list_count].unit_index = index;
@@ -951,7 +1020,7 @@ static long bot_pick_target(long user_index, s_bot_brain &brain, long my_unit_in
         list[pick].unit_index = NONE;
         unit_datum *unit = bot_unit(index);
         if (bot_clear_line(eye, unit->object.bounding_center, mount != NONE ? mount : my_unit_index, index)) {
-            bot_sighting_note(index, unit->object.position, now, true);
+            bot_sighting_note(index, bot_at(unit), now, true);
             if (best == NONE)
                 best = index;
         }
@@ -1042,7 +1111,7 @@ static bool bot_pick_item(s_bot_brain &brain, const unit_datum *me, const s_bot_
             continue;
         float d = dist3(item.pos, my_pos);
         // Not so far from the leader that it would have to turn back before it got there.
-        if (leader && !desperate && dist3(item.pos, leader->object.position) > 9.0f)
+        if (leader && !desperate && dist3(item.pos, bot_at(leader)) > 9.0f)
             continue;
         float need = 0.0f;
         switch (item.kind) {
@@ -1107,6 +1176,7 @@ static void bot_item_skip(s_bot_brain &brain)
     brain.item_object = NONE;
 }
 
+#include "campaign_bots_aim.inl"
 #include "campaign_bots_orders.inl"
 
 static void bot_think(long user_index, long player_index, player_action *action)
@@ -1140,13 +1210,18 @@ static void bot_think(long user_index, long player_index, player_action *action)
 
     real_point3d eye;
     unit_get_camera_position(my_unit_index, &eye);
-    const real_point3d &my_pos = my_unit->object.position;
+    const real_point3d &my_pos = bot_at(my_unit);
     const long mount = campaign_mount(my_unit);
     const bool in_vehicle = mount != NONE;
 
     // ---- 0. Hurt just now? Then turn toward whoever is shooting, as roughly as the damage indicator says.
     const float shield = my_unit->object.shield_vitality, body = my_unit->object.body_vitality;
-    if (shield < brain.last_shield - 0.01f || body < brain.last_body - 0.01f) {
+    const unit_datum *ride = in_vehicle ? bot_unit(mount) : 0;
+    const float ride_body = ride ? ride->object.body_vitality : 1.0f;
+    const bool ride_hurt = ride && mount == brain.last_mount && ride_body < brain.last_mount_body - 0.002f;
+    brain.last_mount = mount;
+    brain.last_mount_body = ride_body;
+    if (shield < brain.last_shield - 0.01f || body < brain.last_body - 0.01f || ride_hurt) {
         bool fresh_hurt = now - brain.last_hurt_tick > 20;
         brain.last_hurt_tick = now;
         if (brain.post_valid && brain.mode == _bot_mode_fight && dist3(my_pos, brain.post_pos) < 1.5f &&
@@ -1162,14 +1237,14 @@ static void bot_think(long user_index, long player_index, player_action *action)
                 bool firing = false;
                 if (!bot_unit_alive(unit) || !bot_unit_after(unit, my_unit_index, &firing) || !firing)
                     continue;
-                float d = dist3(unit->object.position, my_pos);
+                float d = dist3(bot_at(unit), my_pos);
                 if (d < nearest) {
                     nearest = d;
                     shooter = unit;
                 }
             }
             if (shooter) {
-                float raw = atan2f(shooter->object.position.y - my_pos.y, shooter->object.position.x - my_pos.x);
+                float raw = atan2f(bot_at(shooter).y - my_pos.y, bot_at(shooter).x - my_pos.x);
                 brain.hurt_yaw = wrap_yaw(raw + bot_rand_signed() * (0.26f + 0.12f * (float)(3 - brain.tier)));
                 long react = bot_react_ticks(brain, 0.0f);
                 brain.hurt_react_tick = now + react;
@@ -1178,7 +1253,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
                 float guess_d = clampf(nearest, 4.0f, 20.0f);
                 guess.x += cosf(brain.hurt_yaw) * guess_d;
                 guess.y += sinf(brain.hurt_yaw) * guess_d;
-                guess.z = shooter->object.position.z;
+                guess.z = bot_at(shooter).z;
                 long shooter_index = NONE;
                 c_object_iterator<unit_datum> find;
                 find.begin(_object_mask_unit, 0);
@@ -1222,7 +1297,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
     unit_datum *enemy = (target != NONE) ? bot_unit(target) : 0;
     float enemy_dist = enemy ? dist3(eye, enemy->object.bounding_center) : 999.0f;
     if (enemy) {
-        brain.target_last_pos = enemy->object.position;
+        brain.target_last_pos = bot_at(enemy);
         brain.track_head = (brain.track_head + 1) % BOT_TRACK_HISTORY;
         brain.track_pos[brain.track_head] = enemy->object.bounding_center;
         brain.track_vel[brain.track_head] = enemy->object.translational_velocity;
@@ -1230,6 +1305,25 @@ static void bot_think(long user_index, long player_index, player_action *action)
             brain.track_count++;
     }
     const bool ready = enemy && now >= brain.target_ready_tick;
+    // Getting nowhere with them for a while (they take no harm, or there is no shot at them): others first for a bit.
+    if (ready) {
+        const float health = enemy->object.shield_vitality + enemy->object.body_vitality;
+        if (brain.use_unit != target || health < brain.use_health - 0.01f) {
+            brain.use_unit = target;
+            brain.use_health = health;
+            brain.use_tick = now;
+        } else {
+            if (health > brain.use_health)
+                brain.use_health = health;
+            if (now - brain.use_tick > 75) {
+                brain.use_tick = now;
+                brain.no_use_unit = target;
+                brain.no_use_until_tick = now + 210 + (long)(bot_rand() % 60u);
+            }
+        }
+    } else if (!enemy) {
+        brain.use_unit = NONE;
+    }
 
     // ---- 3. What to do: fight, fall back, stock up, hold or go looking
     long leader = bot_leader_unit();
@@ -1239,24 +1333,25 @@ static void bot_think(long user_index, long player_index, player_action *action)
         brain.shot_tick = now;
     // A person in a fight is a fight for all of them (each a moment later than the last to catch on).
     const bool person_fights = leader_unit && now - g_squad.fight_tick < 150 && now - g_squad.fight_since >= 8 + user_index * 6 &&
-        dist3(my_pos, leader_unit->object.position) < 60.0f;
+        dist3(my_pos, bot_at(leader_unit)) < 60.0f;
     const bool fight_on = enemy != 0 || person_fights || (near_sighting && now - near_sighting->tick < 150);
     s_campaign_orders &orders = brain.orders;
     real_point3d objective = my_pos;
     const bool marked = campaign_objective(my_pos, &objective);
     if (in_vehicle) {
-        campaign_ride(brain, my_unit, my_unit_index, leader_unit, ready ? enemy : 0, eye,
+        campaign_ride(brain, my_unit, my_unit_index, leader_unit, ready ? enemy : 0, enemy && !ready, eye, tracker_yaw,
             marked ? &objective : 0, action, now, dt);
+        bot_aim_assist(user_index, player_index, action->facing.yaw, action->facing.pitch, action->zoom, &action->aim_assist);
         return;
     }
     const int flank = campaign_flank(user_index, brain, now);
     // Too far from the leader for what the squad is doing (campaign_leash): to them, before anything else is worth
     // starting. Each bot stops a little further out than the last, so they do not end up in one heap.
-    const float leader_dist = leader_unit ? dist3(my_pos, leader_unit->object.position) : 0.0f;
+    const float leader_dist = leader_unit ? dist3(my_pos, bot_at(leader_unit)) : 0.0f;
     // Near means near on foot: the other side of a rock wall is not with them.
     if (leader_unit)
         bot_leader_walk_update(brain, user_index, my_unit_index, my_pos,
-            campaign_mount(leader_unit) != NONE ? campaign_mount(leader_unit) : leader, leader_unit->object.position, now);
+            campaign_mount(leader_unit) != NONE ? campaign_mount(leader_unit) : leader, bot_at(leader_unit), now);
     const float leader_walk = brain.leader_walk > leader_dist ? brain.leader_walk : leader_dist;
     // Of use where it is: someone to shoot at, on its way to where there is, or getting its shield back.
     const bool of_use = now - brain.shot_tick < 75 || brain.mode == _bot_mode_recover || (brain.post_valid && brain.post_sees &&
@@ -1343,7 +1438,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
     // Campaign encounters move on. Regroup instead of camping an old post or
     // searching ahead into the next encounter while the human is travelling.
     const bool boarding = campaign_seek_seat(user_index, my_unit_index, my_unit, leader_unit, fight_on, now);
-    const bool assist = marked && leader_unit && !fight_on && now >= brain.goal_skip_until[_bot_goal_assist] && dist3(leader_unit->object.position, objective) < 9.0f &&
+    const bool assist = marked && leader_unit && !fight_on && now >= brain.goal_skip_until[_bot_goal_assist] && dist3(bot_at(leader_unit), objective) < 9.0f &&
         dist3(my_pos, objective) < 18.0f && campaign_first_bot(user_index);
 
     // ---- 5. Its post
@@ -1354,7 +1449,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
     bool has_focus = false;
     real_point3d focus = my_pos;
     if (enemy) {
-        focus = enemy->object.position;
+        focus = bot_at(enemy);
         has_focus = true;
     } else if (person_fights) {
         focus = g_squad.fight_pos;
@@ -1371,8 +1466,8 @@ static void bot_think(long user_index, long player_index, player_action *action)
     }
     // Up level with the leader, toward a fight it cannot see from here: not past them, nor nearer than its weapon wants.
     float push_stop = use.ideal * 0.8f;
-    if (leader_unit && has_focus && dist3(leader_unit->object.position, focus) - 2.0f > push_stop)
-        push_stop = dist3(leader_unit->object.position, focus) - 2.0f;
+    if (leader_unit && has_focus && dist3(bot_at(leader_unit), focus) - 2.0f > push_stop)
+        push_stop = dist3(bot_at(leader_unit), focus) - 2.0f;
     const bool can_push = leader_unit && has_focus && !enemy && fight_on && brain.mode == _bot_mode_fight &&
         now - brain.shot_tick > 60 && now >= brain.goal_skip_until[_bot_goal_close] && dist3(my_pos, focus) > push_stop + 1.0f;
     // A post with nobody to shoot at from it is no post to fight from.
@@ -1393,7 +1488,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
         // Re-picked when the fight moves (not when the squad does), or when the squad has left it far behind.
         bool focus_moved = brain.post_valid && has_focus && dist3(focus, brain.post_anchor) > 8.0f;
         bool left_behind = brain.post_valid && leader_unit &&
-            dist3(brain.post_pos, leader_unit->object.position) > squad_limit + 4.0f;
+            dist3(brain.post_pos, bot_at(leader_unit)) > squad_limit + 4.0f;
         bool review = !brain.post_valid || now >= brain.post_review_tick || focus_moved || left_behind ||
             brain.post_mode != brain.mode || brain.post_hurt_count >= 2;
         if (review && now - brain.post_choose_tick >= 15) {
@@ -1405,7 +1500,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
             wish.anchor = anchor;
             wish.leash = leash;
             wish.has_squad = leader_unit != 0;
-            wish.squad = leader_unit ? leader_unit->object.position : my_pos;
+            wish.squad = leader_unit ? bot_at(leader_unit) : my_pos;
             wish.squad_unit = leader_unit ? leader : NONE;
             wish.squad_far = squad_far;
             // Never one so far from the leader that regrouping would call it back from there.
@@ -1441,7 +1536,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
                 if (!brain.post_valid || brain.post_index != chosen)
                     bot_log("campaign-bot: u%ld %s post %ld (%s) %.1f away, %.1f from the squad, %d threats", user_index,
                         k_bot_mode_names[brain.mode], chosen, k_bot_cover_names[cover], dist3(g_posts[chosen].point, my_pos),
-                        leader_unit ? dist3(g_posts[chosen].point, leader_unit->object.position) : 0.0f, threat_count);
+                        leader_unit ? dist3(g_posts[chosen].point, bot_at(leader_unit)) : 0.0f, threat_count);
                 brain.post_valid = true;
                 brain.post_index = chosen;
                 brain.post_pos = g_posts[chosen].point;
@@ -1469,7 +1564,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
         goal_kind = _bot_goal_assist;
         stop_at = 0.8f;
     } else if (brain.regrouping) {
-        goal = leader_unit->object.position;
+        goal = bot_at(leader_unit);
         goal_kind = _bot_goal_regroup;
         goal_unit = campaign_mount(leader_unit) != NONE ? campaign_mount(leader_unit) : leader;
         stop_at = 3.0f;
@@ -1495,7 +1590,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
     }
     if (goal_kind == _bot_goal_none && enemy && ready && now >= brain.goal_skip_until[_bot_goal_close]) {
         // Keep the weapon's distance: close in from too far.
-        const real_point3d &ep = enemy->object.position;
+        const real_point3d &ep = bot_at(enemy);
         float d2 = dist2d(my_pos, ep);
         if (d2 > use.full * 0.9f || d2 > use.ideal * 1.6f) {
             goal = ep;
@@ -1611,10 +1706,10 @@ static void bot_think(long user_index, long player_index, player_action *action)
                 brain.strafe_dir = -brain.strafe_dir;
                 brain.strafe_change_tick = now + 14 + (long)(bot_rand() % 22u) + (long)(bot_rand() % 10u);
             }
-            float to_enemy = atan2f(enemy->object.position.y - my_pos.y, enemy->object.position.x - my_pos.x);
+            float to_enemy = atan2f(bot_at(enemy).y - my_pos.y, bot_at(enemy).x - my_pos.x);
             move_dir = wrap_yaw(to_enemy + brain.strafe_dir * 1.5708f);
             move_speed = 0.8f;
-            if (dist2d(my_pos, enemy->object.position) < use.ideal * 0.5f && !(character.bold > 0.5f && enemy_dist > 2.0f))
+            if (dist2d(my_pos, bot_at(enemy)) < use.ideal * 0.5f && !(character.bold > 0.5f && enemy_dist > 2.0f))
                 move_dir = wrap_yaw(to_enemy + k_bot_pi + brain.strafe_dir * 0.6f); // back off
             if (brain.post_valid && dist2d(my_pos, brain.post_pos) > 1.8f) {
                 float home = atan2f(brain.post_pos.y - my_pos.y, brain.post_pos.x - my_pos.x);
@@ -1737,51 +1832,9 @@ static void bot_think(long user_index, long player_index, player_action *action)
 
     // ---- 7. Aim: the target in a fight (where it was a moment ago carried forward, with a hand's wander)
     float desired_yaw = brain.yaw, desired_pitch = 0.0f;
-    float drift_lerp = clampf(dt * 3.2f, 0.0f, 1.0f);
-    {
-        float amp = hand.steady;
-        if (enemy && enemy_dist > 0.3f) {
-            const real_vector3d &mv = my_unit->object.translational_velocity;
-            const real_vector3d &ev = brain.track_vel[brain.track_head];
-            real_vector3d line = { enemy->object.bounding_center.x - eye.x, enemy->object.bounding_center.y - eye.y,
-                enemy->object.bounding_center.z - eye.z };
-            float line_len = sqrtf(line.i * line.i + line.j * line.j + line.k * line.k);
-            if (line_len > 0.3f) {
-                real_vector3d rel = { ev.i - mv.i, ev.j - mv.j, ev.k - mv.k };
-                float along = (rel.i * line.i + rel.j * line.j + rel.k * line.k) / line_len;
-                float across2 = rel.i * rel.i + rel.j * rel.j + rel.k * rel.k - along * along;
-                amp += hand.track * clampf(sqrtf(across2 > 0.0f ? across2 : 0.0f) / line_len, 0.0f, 0.5f);
-            }
-        }
-        long hurt_age = now - brain.last_hurt_tick;
-        if (hurt_age >= 0 && hurt_age < 15)
-            amp += hand.hurt * (1.0f - (float)hurt_age / 15.0f);
-        brain.hand_amp += (amp - brain.hand_amp) * clampf(dt * 5.0f, 0.0f, 1.0f);
-        if (now >= brain.hand_next_tick) {
-            brain.hand_goal_yaw = bot_bell();
-            brain.hand_goal_pitch = bot_bell();
-            brain.hand_lead_goal = 1.0f + bot_rand_signed() * hand.lead_slack;
-            brain.hand_next_tick = now + 14 + (long)(bot_rand() % 18u);
-        }
-        brain.hand_u_yaw += (brain.hand_goal_yaw - brain.hand_u_yaw) * drift_lerp;
-        brain.hand_u_pitch += (brain.hand_goal_pitch - brain.hand_u_pitch) * drift_lerp;
-        brain.hand_lead += (brain.hand_lead_goal - brain.hand_lead) * drift_lerp;
-        float settle_keep = 1.0f - clampf(dt * 3.5f, 0.0f, 1.0f);
-        brain.settle_yaw *= settle_keep;
-        brain.settle_pitch *= settle_keep;
-    }
-    float hand_yaw = brain.hand_u_yaw * brain.hand_amp + brain.settle_yaw;
-    float hand_pitch = brain.hand_u_pitch * brain.hand_amp * 0.6f + brain.settle_pitch;
+    bot_hand_move(brain, hand, my_unit->object.translational_velocity, enemy, eye, now, dt);
     float aim_err = 10.0f;
     if (enemy && ready) {
-        int delay = hand.track_delay;
-        if (delay > brain.track_count - 1)
-            delay = brain.track_count - 1;
-        if (delay < 0)
-            delay = 0;
-        int sample = (brain.track_head - delay + BOT_TRACK_HISTORY) % BOT_TRACK_HISTORY;
-        real_point3d aim_point = brain.track_pos[sample];
-        const real_vector3d &seen_vel = brain.track_vel[sample];
         float flight = 0.0f;
         if (arms.held_index != NONE) {
             flight = weapon_estimate_time_to_target(arms.held_index, 0, enemy_dist);
@@ -1790,59 +1843,12 @@ static void bot_think(long user_index, long player_index, player_action *action)
             if (flight > 0.8f)
                 flight = 0.8f;
         }
-        float ahead = ((float)delay * dt + 0.9f / skill.aim_gain + flight * skill.lead_accuracy) * brain.hand_lead;
-        aim_point.x += seen_vel.i * ahead;
-        aim_point.y += seen_vel.j * ahead;
-        aim_point.z += seen_vel.k * ahead * 0.5f;
-        // A blast weapon at their feet; anything else at the middle of them.
-        if (use.explosive)
-            aim_point.z -= 0.35f;
-        float dx = aim_point.x - eye.x, dy = aim_point.y - eye.y, dz = aim_point.z - eye.z;
-        float hdist = sqrtf(dx * dx + dy * dy);
-        float true_yaw = atan2f(dy, dx);
-        float true_pitch = atan2f(dz, hdist > 0.05f ? hdist : 0.05f);
-        if (brain.settle_due) {
-            // The swing onto someone new ends a little off, by the size of the swing, and is then corrected.
-            brain.settle_due = false;
-            float swing = fabsf(angle_diff(brain.yaw, true_yaw)) + fabsf(true_pitch - brain.pitch);
-            float off = clampf(swing * hand.settle, 0.0f, 0.10f);
-            brain.settle_yaw = bot_bell() * off;
-            brain.settle_pitch = bot_bell() * off * 0.5f;
-            hand_yaw += brain.settle_yaw;
-            hand_pitch += brain.settle_pitch;
-        }
-        desired_yaw = wrap_yaw(true_yaw + hand_yaw);
-        desired_pitch = clampf(true_pitch + hand_pitch, -1.35f, 1.35f);
+        real_point3d mark;
         // How far off the target the crosshair is, against how big the target looks.
-        aim_err = fabsf(angle_diff(brain.yaw, true_yaw)) + fabsf(brain.pitch - true_pitch);
+        aim_err = bot_aim_at(brain, hand, skill, eye, flight, use.explosive, dt, &desired_yaw, &desired_pitch, &mark);
     } else {
-        // ---- Looking about: whoever just hit it, a dot on the tracker, where the enemy was, the way it is going.
-        desired_pitch = 0.0f;
-        if (now >= brain.scan_tick) {
-            brain.scan_offset = bot_rand_signed() * (0.35f + 0.2f * (character.patient + 1.0f));
-            brain.scan_tick = now + 40 + (long)(bot_rand() % 60u);
-        }
-        const s_bot_sighting *watch = bot_sighting_freshest(my_pos, 40.0f);
-        if (now >= brain.hurt_react_tick && now < brain.hurt_turn_until_tick) {
-            desired_yaw = brain.hurt_yaw;
-        } else if (tracker_yaw < 50.0f && (bot_rand() % 8u) != 0) {
-            desired_yaw = tracker_yaw;
-        } else if (enemy && !ready) {
-            desired_yaw = brain.yaw; // taking them in
-        } else if (watch && now - watch->tick < 300 && (move_speed < 0.5f || dist3(watch->pos, my_pos) < 25.0f)) {
-            desired_yaw = atan2f(watch->pos.y - my_pos.y, watch->pos.x - my_pos.x);
-            if (move_speed < 0.5f)
-                desired_yaw = wrap_yaw(desired_yaw + brain.scan_offset * 0.6f);
-            float hd = dist2d(watch->pos, my_pos);
-            desired_pitch = clampf(atan2f(watch->pos.z + 0.6f - eye.z, hd > 1.0f ? hd : 1.0f), -0.6f, 0.6f);
-        } else if (move_speed > 0.5f) {
-            desired_yaw = move_dir;
-        } else if (leader_unit) {
-            desired_yaw = wrap_yaw(atan2f(leader_unit->unit.aiming_vector.j, leader_unit->unit.aiming_vector.i) +
-                brain.scan_offset);
-        } else {
-            desired_yaw = wrap_yaw(brain.yaw + brain.scan_offset * 0.05f);
-        }
+        bot_look_about(brain, my_pos, eye, tracker_yaw, enemy != 0, move_speed, move_dir, leader_unit, now, &desired_yaw,
+            &desired_pitch);
     }
 
     // ---- 8. Grenades: at a group, at a big one with a plasma, into cover after one that ducked, or when the gun is
@@ -1866,7 +1872,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
             now - brain.target_lost_tick < 90;
         unit_datum *mark = enemy ? enemy : (flush ? bot_unit(brain.target_unit) : 0);
         if (mark && (ready || flush)) {
-            real_point3d land = enemy ? enemy->object.position : brain.target_last_pos;
+            real_point3d land = enemy ? bot_at(enemy) : brain.target_last_pos;
             float d = dist3(my_pos, land);
             bool big = bot_unit_is_big(mark);
             s_bot_grenade_info info;
@@ -1939,15 +1945,7 @@ static void bot_think(long user_index, long player_index, player_action *action)
         campaign_look(eye, boarding ? orders.marker : objective, &desired_yaw, &desired_pitch);
 
     // ---- 9. Turning: as fast as a hand does, slower when nothing is in front of it
-    float max_step = skill.aim_turn_rate * dt;
-    float close_frac = clampf(skill.aim_gain * dt, 0.0f, 0.9f);
-    if (!(enemy && ready) && !brain.throw_pending) {
-        max_step *= 0.6f; // nobody whips round to look along a corridor
-        close_frac *= 0.5f;
-    }
-    brain.yaw = wrap_yaw(brain.yaw + clampf(angle_diff(brain.yaw, desired_yaw) * close_frac, -max_step, max_step));
-    brain.pitch = clampf(brain.pitch + clampf((desired_pitch - brain.pitch) * close_frac, -max_step, max_step),
-        -1.4f, 1.4f);
+    bot_turn(brain, skill, desired_yaw, desired_pitch, !(enemy && ready) && !brain.throw_pending, dt);
 
     // ---- 10. Fire, melee, reload, throw
     float primary = 0.0f;

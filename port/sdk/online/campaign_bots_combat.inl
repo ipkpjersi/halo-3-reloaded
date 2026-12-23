@@ -132,7 +132,7 @@ static int bot_enemies_near(const real_point3d &point, float radius, e_game_team
         if (!bot_unit_alive(unit) || unit->unit.player_index != NONE || unit->object.parent_object_index != NONE ||
             !bot_is_enemy_team(my_team, unit->unit.team))
             continue;
-        if (dist3(unit->object.position, point) < radius)
+        if (dist3(bot_at(unit), point) < radius)
             count++;
     }
     return count;
@@ -146,7 +146,7 @@ static bool bot_grenade_safe(const real_point3d &land, float radius)
     while (iterator.next()) {
         player_datum *player = iterator.get_datum();
         unit_datum *unit = bot_unit(player->unit_index);
-        if (bot_unit_alive(unit) && dist3(unit->object.position, land) < radius + 1.5f)
+        if (bot_unit_alive(unit) && dist3(bot_at(unit), land) < radius + 1.5f)
             return false;
     }
     return true;

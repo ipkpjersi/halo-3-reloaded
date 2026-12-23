@@ -85,7 +85,7 @@ static bool bot_post_taken(long user_index, long my_unit, const real_point3d &sp
         if (player->unit_index == NONE || player->unit_index == my_unit)
             continue;
         unit_datum *unit = bot_unit(player->unit_index);
-        if (bot_unit_alive(unit) && dist3(unit->object.position, spot) < radius * 0.8f)
+        if (bot_unit_alive(unit) && dist3(bot_at(unit), spot) < radius * 0.8f)
             return true;
     }
     return false;

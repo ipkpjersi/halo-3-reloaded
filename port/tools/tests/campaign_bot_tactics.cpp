@@ -76,5 +76,28 @@ int main()
         assert(campaign_post_limit(true, true) < spread.start);
         assert(campaign_post_limit(true, false) < campaign_leash(true, false, true, true, slot).start);
     }
+    // Who to fight. A dropship flying off never comes before someone near who is shooting at the bot.
+    const s_campaign_target plain = {20.0f, 0.2f, 0.0f, 0.0f, false, false, false, false, false, false};
+    s_campaign_target shooter = plain, dropship = plain;
+    shooter.after_me = shooter.firing = true;
+    shooter.distance = 30.0f;
+    shooter.turn = 0.8f;
+    dropship.current = true;
+    dropship.leaving = 9.0f;
+    dropship.no_use = true;
+    assert(campaign_target_score(shooter) < campaign_target_score(dropship));
+    // One it gets nowhere with is left for anyone else in view, but still fought when alone.
+    s_campaign_target stuck = plain, far = plain;
+    stuck.current = stuck.after_me = stuck.firing = stuck.no_use = true;
+    far.distance = 32.0f;
+    assert(campaign_target_score(far) < campaign_target_score(stuck));
+    // The nearer of two alike; no hopping between them; the one the driver looks at.
+    s_campaign_target nearer = plain, current = plain, looked_at = plain;
+    nearer.distance = 17.0f;
+    current.current = true;
+    looked_at.driver_looks = 1.0f;
+    assert(campaign_target_score(nearer) < campaign_target_score(plain));
+    assert(campaign_target_score(current) < campaign_target_score(nearer));
+    assert(campaign_target_score(looked_at) < campaign_target_score(nearer));
     return 0;
 }
