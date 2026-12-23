@@ -23,7 +23,7 @@ struct s_brain_view {
     long duty_object;
     float vitality, odds, team, bold, urgency, cover_seconds;
     real_point3d position, destination;
-    // Negative distance means unavailable (including opponents and humans).
+    // Negative distance means unavailable (including opponents).
     float distance[16];
 };
 struct s_brain_answer {
@@ -39,6 +39,23 @@ static bool reason_reply(int kind)
 static bool reason_fresh(const s_brain_signal &m, long now)
 {
     return m.unit != 0 && now > m.sent && now - m.sent <= 3;
+}
+// A person never asks: he starts shooting, or is shot at, and whoever is near and paying attention comes over. What
+// can be seen of him from outside, and whether that is somebody to go and help. Then the call is made for him, in the
+// same form as a bot's own, so one free bot answers it, a busy one does not, and nobody ever counts on him in return.
+struct s_person_look {
+    bool shooting, hit;  // at an enemy in front of him; by one, in the last second and a half
+    bool carrying;       // the flag, the bomb, the ball
+    int enemies;         // enemies the side knows to be round him, the one he is shooting at included
+    int mates;           // others of the side already beside him
+    long lasted;         // ticks it has been going on
+};
+static bool reason_person_needs(const s_person_look &p)
+{
+    // (A moment to notice it. Loosing off a round on the way past is not a fight.)
+    if ((!p.shooting && !p.hit) || p.lasted < 12) return false;
+    if (p.carrying) return p.enemies > 0 || p.hit;
+    return p.enemies > 0 ? p.enemies > p.mates : p.hit && !p.mates;
 }
 static int reason_advice(float mine, float suggested, bool critical, bool primary,
     int mine_weight, int suggested_weight, int duplicates, float team,

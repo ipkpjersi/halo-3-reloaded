@@ -12,6 +12,93 @@ static int reason_mode()
 static s_brain_signal g_reason_read[16], g_reason_write[16];
 static s_horizon g_horizon[16];
 static long g_reason_round=-1;
+// Somebody at a pad or a keyboard, whose mind is not written on the board. In a simulation every player is a bot:
+// HALO3_BOT_SIM_PERSON=<n> has the others treat that one as they would a person.
+static bool reason_is_person(int p)
+{
+    static int stand_in=-2;
+    if (stand_in==-2) {
+        const char *v=bot_sim_enabled()?getenv("HALO3_BOT_SIM_PERSON"):nullptr;
+        stand_in=v && *v>='0' && *v<='9' ? atoi(v) : -1;
+    }
+    return !g_obj_players[p].bot || p==stand_in;
+}
+struct s_person_track { long unit, hit_tick, since, last; float vitality; };
+static s_person_track g_person_track[16];
+static float reason_distance(int p,const real_point3d &from,const real_point3d &to,long now);
+
+// The people on each side, as their teammates see them: who is shooting (the tracers), who is being hit (the marker
+// over his head shows it), and the enemies the side has called out round him. Nothing he has not shown anybody.
+static void reason_people(long now,bool reset)
+{
+    if (reset) memset(g_person_track,0,sizeof(g_person_track));
+    for (int p=0;p<16;p++) {
+        const auto &me=g_obj_players[p];
+        if (!me.present || !reason_is_person(p)) continue;
+        auto &track=g_person_track[p];
+        const auto *u=me.alive ? (const unit_datum *)
+            object_try_and_get_unsafe_and_verify_type(me.unit,_object_mask_unit) : nullptr;
+        // (Riding in something: nobody on foot can keep up with him.)
+        if (!u || u->object.parent_object_index!=NONE || me.side<0 || me.side>=16 || !game_engine_has_teams()) {
+            track={};
+            g_reason_write[p]={};
+            continue;
+        }
+        const float vitality=u->object.shield_vitality+u->object.body_vitality;
+        if (track.unit!=me.unit || now<track.last) {
+            track={};
+            track.unit=me.unit;
+            track.vitality=vitality;
+        }
+        if (vitality<track.vitality-0.02f && u->object.damage_owner.player_index!=NONE) {
+            const int by=(int)(u->object.damage_owner.player_index&0xFFFF);
+            if (by<16 && by!=p && g_obj_players[by].present && g_obj_players[by].side!=me.side)
+                track.hit_tick=now;
+        }
+        track.vitality=vitality;
+        s_person_look look={};
+        int enemy=-1;
+        real_point3d at=me.pos;
+        long seen=0;
+        look.shooting=plan_fight_of(p,now,&enemy,&at,&seen) && now-seen<=30;
+        look.hit=track.hit_tick>0 && now-track.hit_tick<=45;
+        if (look.shooting || look.hit) {
+            if (!track.since || now-track.last>60) track.since=now;
+            track.last=now;
+            look.lasted=now-track.since;
+        }
+        for (int e=0;e<16;e++) {
+            const auto &s=g_plan_seen[me.side][e];
+            if ((look.shooting && e==enemy) || (s.tick>0 && now>=s.tick && now-s.tick<=75 && plan_player_alive(e) &&
+                vec_dist_sq(s.pos,me.pos)<14.f*14.f)) look.enemies++;
+        }
+        for (int m=0;m<16;m++)
+            if (m!=p && g_obj_players[m].side==me.side && plan_player_alive(m) &&
+                vec_dist_sq(g_obj_players[m].pos,me.pos)<6.f*6.f) look.mates++;
+        for (int i=0;i<g_world.item_count;i++)
+            if (g_world.items[i].carrier==p) look.carrying=true;
+
+        s_brain_view view={};
+        view.now=now; view.unit=me.unit; view.self=p; view.side=me.side;
+        view.position=view.destination=me.pos;
+        view.contact=look.shooting; view.vitality=u->object.shield_vitality;
+        view.need=reason_person_needs(look);
+        // (Nobody may count on him for anything: he is busy, and has promised nothing.)
+        view.busy=view.armed=true;
+        view.protected_job=look.carrying;
+        for (int i=0;i<16;i++) {
+            const auto &mate=g_reason_read[i];
+            view.distance[i]=i!=p && mate.unit && mate.side==me.side && !reason_is_person(i) &&
+                vec_dist_sq(me.pos,mate.position)<24.f*24.f ? reason_distance(p,me.pos,mate.position,now) : -1.f;
+        }
+        auto call=reason_decide(view,g_reason_read).signal;
+        call.goal=_intent_engage;
+        const auto &old=g_reason_read[p];
+        if (call.kind!=old.kind || call.peer!=old.peer)
+            tele_event(now,p,"person",call.kind,call.peer);
+        g_reason_write[p]=call;
+    }
+}
 static void reason_tick(long now,bool reset)
 {
     if (!reason_mode()) return;
@@ -23,9 +110,10 @@ static void reason_tick(long now,bool reset)
     for (int p=0;p<16;p++) {
         const auto &m=g_obj_players[p];
         const auto &sig=g_reason_write[p];
-        g_reason_read[p]=m.present && m.alive && m.bot && sig.unit==m.unit &&
+        g_reason_read[p]=m.present && m.alive && sig.unit==m.unit &&
             sig.side==m.side && reason_fresh(sig,now) ? sig : s_brain_signal{};
     }
+    if (reason_mode()==2) reason_people(now,reset);
 }
 // Optimistic travel cost in world units. Keep an unknown map distinct from a known disconnection.
 static float reason_distance(int p,const real_point3d &from,const real_point3d &to,long now)
@@ -81,6 +169,7 @@ static bool reason_take_advice(int p,s_bot_task &mine,const s_bot_task &offer,
 }
 static void reason_publish(int p,s_brain_answer answer,int winner,int predicted,long now,bool live)
 {
+    if (reason_is_person(p)) return; // (the stand-in for one, in a simulation: what it shows is read, not told)
     auto &s=answer.signal;
     const auto &old=g_reason_read[p];
     reason_commit(answer,old,winner,predicted,now);
