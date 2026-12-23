@@ -2294,12 +2294,31 @@ extern "C" bool simulation_world_handle_synchronous_update(
         expected_update_number = world->last_update_number + 1;
     else
         expected_update_number = world->update_queue_applied_number;
+#if !defined(_XBOX) || defined(__clang__)
+    // Capture the first rejection before the shared out-of-sync path loses its cause.
+    const auto report_rejection = [&](const char *reason) {
+        if (world->m_out_of_sync || g_simulation_globals.fatal_error || !port_diag_enabled())
+            return;
+        char text[224];
+        csnzprintf(text, sizeof(text),
+            "port: lockstep update rejected reason=%s expected=%ld received=%ld state=%ld reset=%d queued=%d\n",
+            reason, expected_update_number, (long)update->update_number, world->m_world_state,
+            world->update_queue_reset_value, world->update_queue_length);
+        port_write_error(text);
+    };
+#endif
     if (world->synchronous_gamestate_write_in_progress())
     {
+#if !defined(_XBOX) || defined(__clang__)
+        report_rejection("gamestate-write");
+#endif
         simulation_world_set_out_of_sync(world, false);
     }
     else if (expected_update_number != -1 && update->update_number != expected_update_number)
     {
+#if !defined(_XBOX) || defined(__clang__)
+        report_rejection("update-number");
+#endif
         simulation_world_set_out_of_sync(world, false);
     }
     else if (world->m_world_state == _simulation_world_state_active || world->m_immediate_update)
@@ -2326,11 +2345,17 @@ extern "C" bool simulation_world_handle_synchronous_update(
         }
         else
         {
+#if !defined(_XBOX) || defined(__clang__)
+            report_rejection("queue-insert");
+#endif
             g_simulation_globals.fatal_error = true;
         }
     }
     else
     {
+#if !defined(_XBOX) || defined(__clang__)
+        report_rejection("inactive-world");
+#endif
         simulation_world_set_out_of_sync(world, false);
     }
     return accepted;
