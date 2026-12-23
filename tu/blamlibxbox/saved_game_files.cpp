@@ -2525,6 +2525,10 @@ static void saved_game_files_finalize_autosave_targets(
         ++g_saved_game_personal_storage_generation;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void game_state_drain_prepared_checkpoint();
+#endif
+
 static e_async_completion saved_game_files_commit_async_autosave_callback(s_async_task *)
 {
     const void *buffer = g_saved_game_async_autosave_state.buffer;
@@ -2535,8 +2539,12 @@ static e_async_completion saved_game_files_commit_async_autosave_callback(s_asyn
             target.succeeded = saved_game_files_write_atomic_target(&target, header, buffer);
         }
     }
+    // The async worker publishes completion after this callback returns.
+    // Publishing here too could signal a later save using the same flag.
+#if defined(_XBOX) && !defined(__clang__)
     __lwsync();
     _InterlockedExchange(&g_saved_game_async_autosave_state.done.value, 1);
+#endif
     return (e_async_completion)1;
 }
 
@@ -2545,6 +2553,13 @@ extern "C" void saved_game_files_wait_for_async_autosave(long controller_index)
     if (!saved_game_files_is_async_autosave_busy_for_controller(controller_index))
         return;
 
+#if !defined(_XBOX) || defined(__clang__)
+    if (!g_saved_game_async_autosave_state.in_flight.peek()) {
+        game_state_drain_prepared_checkpoint();
+        if (!saved_game_files_is_async_autosave_busy_for_controller(controller_index))
+            return;
+    }
+#endif
     if (g_saved_game_async_autosave_state.in_flight.peek() != 0) {
         while (g_saved_game_async_autosave_state.done.peek() == 0)
             SwitchToThread();
@@ -2614,6 +2629,9 @@ extern "C" bool saved_game_files_start_async_autosave_commit(const void *hashed_
         saved_game_files_commit_async_autosave_callback, &g_saved_game_async_autosave_state.done, true);
     if (task_id == -1) {
         saved_game_files_commit_async_autosave_callback(&task);
+#if !defined(_XBOX) || defined(__clang__)
+        _InterlockedExchange(&g_saved_game_async_autosave_state.done.value, 1);
+#endif
         saved_game_files_finish_async_autosave();
         return false;
     }
@@ -2637,15 +2655,24 @@ extern "C" void saved_game_files_finish_async_autosave(void)
                 g_saved_game_async_autosave_state.valid_players);
         }
     }
+#if !defined(_XBOX) || defined(__clang__)
+    else {
+        return;
+    }
+#endif
     __lwsync();
     _InterlockedExchange(&g_saved_game_async_autosave_state.in_flight.value, 0);
     g_saved_game_async_autosave_state.target_count = 0;
     g_saved_game_async_autosave_state.valid_players = 0;
     g_saved_game_async_autosave_state.buffer = 0;
+    // Catalogue disposal may get here before the state-5 poll. Keep done
+    // and finalized latched until prepare starts a new checkpoint.
+#if defined(_XBOX) && !defined(__clang__)
     __lwsync();
     _InterlockedExchange(&g_saved_game_async_autosave_state.done.value, 0);
     __lwsync();
     _InterlockedExchange(&g_saved_game_async_autosave_state.finalized.value, 0);
+#endif
 }
 
 extern "C" void saved_game_files_delete_personal_storage_for_player_count(long controller_index, long player_count)
