@@ -310,7 +310,8 @@ fi
         /out:"$wdir/Halo3.exe" "$wdir/launcher_windows.obj" "$wdir/win64_crt_glue.obj" "$res_launcher" \
         "$MINGW64_LIB/crt2.o" "$MINGW64_LIB/libmingw32.a" "$MINGW64_LIB/libmsvcrt.a" "$MINGW64_LIB/libmingwex.a" \
         "$MINGW64_LIB/libkernel32.a" "$MINGW64_LIB/libuser32.a" "$MINGW64_LIB/libgdi32.a" \
-        "$MINGW64_LIB/libshell32.a" "$MINGW64_LIB/libcomdlg32.a" "$MINGW64_LIB/libole32.a" "$MINGW64_LIB/libadvapi32.a"
+        "$MINGW64_LIB/libshell32.a" "$MINGW64_LIB/libcomdlg32.a" "$MINGW64_LIB/libole32.a" "$MINGW64_LIB/libadvapi32.a" \
+        "$MINGW64_LIB/libwinhttp.a" "$MINGW64_LIB/libbcrypt.a"
 
       clang --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
         -O2 -Wall -Wextra -c /src/port/tools/extract-odst-dlc/extract_odst_dlc.c -o "$wdir/extract_odst_dlc.obj"
@@ -405,6 +406,8 @@ fi
           exit 1
         fi
         local imports bad="" allowed="$allowed_dlls"
+        # the launcher looks for updates
+        if [[ $rel == Halo3.exe ]]; then allowed="$allowed WINHTTP.dll"; fi
         if [[ $rel == bin/openssl/* ]]; then
           [[ $ptype == *"DLL"* ]] || { echo "VERIFY FAIL: $rel is not a DLL" >&2; exit 1; }
           allowed="$allowed CRYPT32.dll WS2_32.dll"

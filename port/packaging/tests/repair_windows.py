@@ -10,17 +10,19 @@ import tempfile
 import threading
 import zipfile
 
-updater = Path(__file__).resolve().parents[1] / "update-windows.ps1"
+import windows_updater
+
+updater = windows_updater.PLACEHOLDER
 tag = "v1.2.3-beta.4"
 package = "Halo3-Windows-Portable.zip"
 
 
 def run(root, api, expected, repair=True):
+    program = root.parent / "updater.exe"
     env = dict(os.environ, HALO3_UPDATE_API_URL=api, RECOMPLAUNCHER="0",
                HALO3_UPDATE_BETA_API_URL=api + "/list", HALO3_UPDATE_WEB_URL="")
     result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(updater),
-         "-InstallDir", str(root), "-CurrentVersion", tag if repair else "v1.2.3-beta.3",
+        [str(program), "-InstallDir", str(root), "-CurrentVersion", tag if repair else "v1.2.3-beta.3",
          "-Report", "-Channel", "beta"] + (["-Repair"] if repair else []),
         env=env, timeout=30, capture_output=True, text=True)
     assert result.returncode == expected, (result.returncode, result.stdout, result.stderr)
@@ -31,6 +33,7 @@ def test_repair():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "test install"
         (root / "bin").mkdir(parents=True)
+        windows_updater.build(tmp)
         files = {name: name.encode() for name in (
             "Halo3.exe", "SHADER_ABI", "bin/halo3.exe", "bin/update.ps1", "bin/xiso.exe",
             "bin/xex2pe.exe", "bin/shaderpack.exe", "bin/extract-odst-dlc.exe")}

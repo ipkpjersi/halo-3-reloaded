@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Prepare or publish one beta build for Windows, Linux and both Mac architectures. The
-// files go to the public repository as a pre-release tagged vX.Y.Z-<line>.N; the updater (update-windows.ps1,
+// files go to the public repository as a pre-release tagged vX.Y.Z-<line>.N; the updater (launcher_update_windows.h,
 // -Channel beta) offers the newest of them. The launcher only follows the line "beta".
 //
 //   node publish-beta.js <line> --next

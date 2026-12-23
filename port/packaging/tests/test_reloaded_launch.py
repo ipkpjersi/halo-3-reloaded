@@ -28,7 +28,7 @@ class DirectLaunch(unittest.TestCase):
         cls.entry = cls.driver if WIN else cls.program / "AppRun"
         if not WIN:
             cls.entry.write_bytes((HERE.parent / "AppRun").read_bytes())
-        flags = (["-municode", "-lgdi32", "-lshell32", "-lcomdlg32", "-lole32", "-ladvapi32"] if WIN else
+        flags = (["-municode", "-lgdi32", "-lshell32", "-lcomdlg32", "-lole32", "-ladvapi32", "-lwinhttp", "-lbcrypt"] if WIN else
                  ["-I/usr/include/freetype2", "-I/usr/include/dbus-1.0", "-I/usr/lib/x86_64-linux-gnu/dbus-1.0/include",
                   "-lpthread", "-lm", "-ldl"])
         subprocess.run([os.environ.get("CC", "gcc" if WIN else "clang"), "-std=gnu11", "-Wall", "-Wextra",

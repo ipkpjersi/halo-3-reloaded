@@ -7,7 +7,7 @@ import tempfile
 
 def main():
     windows = os.name == "nt"
-    flags = (["-municode", "-lgdi32", "-lshell32", "-lcomdlg32", "-lole32", "-ladvapi32"] if windows else
+    flags = (["-municode", "-lgdi32", "-lshell32", "-lcomdlg32", "-lole32", "-ladvapi32", "-lwinhttp", "-lbcrypt"] if windows else
              [*subprocess.check_output(["pkg-config", "--cflags", "freetype2", "dbus-1", "x11"], text=True).split(),
               "-lpthread", "-lm", "-ldl"])
     with tempfile.TemporaryDirectory(prefix="import-360-") as scratch:

@@ -2016,7 +2016,7 @@ static void pick_odst_dlc_file(HWND hwnd) {
     start_setup_worker();
 }
 
-// The updater is a script beside the game. It is absent from copies that something else keeps up to date.
+// Whether another launcher keeps this copy up to date.
 static int externally_managed(void) {
     wchar_t managed[2];
     return GetEnvironmentVariableW(L"RECOMPLAUNCHER", managed, 2) == 1 && managed[0] == L'1';
@@ -2027,11 +2027,14 @@ static int game_binary_present(void) {
     return join_path(path, PATH_CAP, g_cfg.bin_dir, L"halo3.exe") && file_exists(path);
 }
 
-static int updater_path(wchar_t ps1[PATH_CAP]) {
-    return !externally_managed() && join_path(ps1, PATH_CAP, g_cfg.bin_dir, L"update.ps1") && file_exists(ps1);
+// Every copy we publish has this file. It is absent from copies that something else keeps up to date. Older
+// launchers ran it to update; this one only looks whether it is there (see update-windows.ps1).
+static int updates_itself(void) {
+    wchar_t path[PATH_CAP];
+    return !externally_managed() && join_path(path, PATH_CAP, g_cfg.bin_dir, L"update.ps1") && file_exists(path);
 }
 
-// Release launchers carry their own repair script and tag. Even a missing bin
+// Release launchers carry their own tag and the small files a repair may need. Even a missing bin
 // directory or VERSION can be repaired without trusting the damaged copy.
 static const void *repair_resource(int id, DWORD *size) {
     HRSRC resource = FindResourceW(NULL, MAKEINTRESOURCEW(id), RT_RCDATA);
@@ -2048,42 +2051,11 @@ static int embedded_version(wchar_t version[128]) {
     return n != 0;
 }
 
-// A release should never ask a stale or partially written script to update itself.
-static int updater_matches_launcher(const wchar_t *installed) {
-    DWORD size, got;
-    const unsigned char *expected = repair_resource(102, &size);
-    if (!expected || externally_managed()) return 1;
-    wchar_t path[PATH_CAP], version[128];
-    if (!embedded_version(version) || wcscmp(version, installed) || !updater_path(path)) return 0;
-    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (f == INVALID_HANDLE_VALUE) return 0;
-    LARGE_INTEGER length;
-    int ok = GetFileSizeEx(f, &length) && length.QuadPart == size;
-    unsigned char chunk[4096];
-    for (DWORD at = 0; ok && at < size; at += got) {
-        DWORD n = size - at > sizeof(chunk) ? sizeof(chunk) : size - at;
-        if (!ReadFile(f, chunk, n, &got, NULL) || got != n || memcmp(chunk, expected + at, n)) {
-            ok = 0;
-            break;
-        }
-    }
-    CloseHandle(f);
-    return ok;
-}
-
-static int write_repair_script(wchar_t path[PATH_CAP], wchar_t version[128]) {
-    DWORD size, written;
-    if (!embedded_version(version)) return 0;
-    const void *script = repair_resource(102, &size);
-    if (!script || !format_wide(path, PATH_CAP, L"%ls\\.halo3-repair-%lu-%lu.ps1", g_cfg.here_dir,
-                                GetCurrentProcessId(), GetTickCount()))
-        return 0;
-    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, NULL);
-    if (file == INVALID_HANDLE_VALUE) return 0;
-    int ok = WriteFile(file, script, size, &written, NULL) && written == size;
-    CloseHandle(file);
-    if (!ok) DeleteFileW(path);
-    return ok;
+// A release only updates a copy it belongs to. Anything else is a half-finished install, which wants a repair.
+static int version_matches_launcher(const wchar_t *installed) {
+    wchar_t version[128];
+    if (externally_managed() || !embedded_version(version)) return 1;
+    return !wcscmp(version, installed) && updates_itself();
 }
 
 // Whether this copy follows the beta.
@@ -2093,6 +2065,8 @@ static int follows_beta(void) {
     if (embedded_version(version)) return wcsstr(version, L"-beta.") != NULL;
     return wcsstr(g_cfg.local_version, L"-beta.") != NULL;
 }
+
+#include "launcher_update_windows.h"
 
 // What a look for a newer release found: its version and, in plain text, what its release notes say.
 typedef struct {
@@ -2104,7 +2078,7 @@ typedef struct {
     wchar_t *notes;  // from malloc, or NULL
 } UpdateFound;
 
-// One line the updater printed while only looking (see update-windows.ps1). The notes arrive as base64.
+// One line the updater said while only looking (see launcher_update_windows.h).
 static void update_check_said(const char *line, void *ctx) {
     UpdateFound *found = ctx;
     if (strncmp(line, "LATEST ", 7) == 0) {
@@ -2118,29 +2092,7 @@ static void update_check_said(const char *line, void *ctx) {
     } else if (strcmp(line, "ISSUE beta") == 0) {
         found->beta_failed = 1;
     } else if (strncmp(line, "NOTES ", 6) == 0 && !found->notes) {
-        static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        const char *in = line + 6;
-        char *bytes = malloc(strlen(in) * 3 / 4 + 4);
-        size_t n = 0;
-        unsigned acc = 0;
-        int bits = 0;
-        for (; bytes && *in; ++in) {
-            const char *at = strchr(digits, *in);
-            if (!at) continue;
-            acc = (acc << 6) | (unsigned)(at - digits);
-            bits += 6;
-            if (bits >= 8) {
-                bits -= 8;
-                bytes[n++] = (char)((acc >> bits) & 0xFF);
-            }
-        }
-        int wide = bytes && n ? MultiByteToWideChar(CP_UTF8, 0, bytes, (int)n, NULL, 0) : 0;
-        if (wide > 0) found->notes = malloc(((size_t)wide + 1) * sizeof(wchar_t));
-        if (found->notes) {
-            MultiByteToWideChar(CP_UTF8, 0, bytes, (int)n, found->notes, wide);
-            found->notes[wide] = 0;
-        }
-        free(bytes);
+        found->notes = wide_text(line + 6);
     }
 }
 
@@ -2152,7 +2104,7 @@ typedef struct {
 
 static InstallResult install_result;
 
-// One line the updater printed while the window waits on it to download and install.
+// One line the updater said while the window waits on it to download and install.
 static void update_install_said(const char *line, void *ctx) {
     InstallResult *result = ctx;
     if (strncmp(line, "ISSUE ", 6) == 0) {
@@ -2182,145 +2134,6 @@ static void update_install_said(const char *line, void *ctx) {
         g_ui.updating = UPDATE_INSTALLING;
         if (g_ui.hwnd) PostMessageW(g_ui.hwnd, WM_APP_LAYOUT, 0, 0);
     }
-}
-
-#define UPDATE_LINE_CAP (64 * 1024)
-
-// Halo Reloaded can inherit the progress pipe and keep it open for its entire
-// session. Wait for PowerShell, then drain only the bytes queued at its exit.
-static void read_update_reports(HANDLE process, HANDLE pipe, char *line,
-                                void (*said)(const char *line, void *ctx), void *ctx) {
-    char chunk[4096];
-    size_t len = 0;
-    for (;;) {
-        // Check for exit before peeking so we never miss the script's final write.
-        DWORD state = WaitForSingleObject(process, 0);
-        DWORD available;
-        if (state == WAIT_FAILED || !PeekNamedPipe(pipe, NULL, 0, NULL, &available, NULL)) return;
-        if (!available && state == WAIT_TIMEOUT) {
-            WaitForSingleObject(process, 25);
-            continue;
-        }
-        while (available) {
-            DWORD count = available < sizeof(chunk) ? available : (DWORD)sizeof(chunk);
-            DWORD got;
-            if (!ReadFile(pipe, chunk, count, &got, NULL) || !got) return;
-            available -= got;
-            for (DWORD i = 0; i < got; ++i) {
-                if (chunk[i] == '\r') continue;
-                if (chunk[i] == '\n') {
-                    line[len] = 0;
-                    said(line, ctx);
-                    len = 0;
-                } else if (len < UPDATE_LINE_CAP - 1) {
-                    line[len++] = chunk[i];
-                }
-            }
-        }
-        if (state == WAIT_OBJECT_0) return;
-    }
-}
-
-// Runs the updater script and waits until it is over. Returns the script's answer: 10 = a newer version
-// was installed, 0 = nothing to do. With `report` the script tells more apart: 11 = the release list could
-// not be read, 12 = a newer version exists but could not be installed, 13 = this copy is a test build,
-// which is never updated, 14 = cancelled; and with `check_only` it installs nothing and answers 20 when a
-// newer version is there to install. `said` is given each line the script prints. `cancel_event` names the
-// event that asks the script to stop, or is NULL. A copy that follows the beta is told so (-Channel beta).
-// A successful upgrade to Halo Reloaded returns 23.
-static int run_update_script(int force, int report, int check_only, const wchar_t *repair_script,
-                             const wchar_t *version, const wchar_t *cancel_event,
-                             void (*said)(const char *line, void *ctx), void *ctx) {
-    int failed = report ? 11 : 0;
-    wchar_t ps1[PATH_CAP];
-    if (!repair_script && !updater_matches_launcher(version)) return report ? 15 : 0;
-    if (!repair_script && !updater_path(ps1)) return failed;
-
-    wchar_t system_dir[PATH_CAP], powershell[PATH_CAP];
-    UINT system_len = GetSystemDirectoryW(system_dir, PATH_CAP);
-    if (!system_len || system_len >= PATH_CAP ||
-        !join_path(powershell, PATH_CAP, system_dir, L"WindowsPowerShell\\v1.0\\powershell.exe")) return failed;
-
-    wchar_t cmd[CMD_CAP];
-    const wchar_t *argv[32];
-    int n = 0;
-    argv[n++] = powershell;
-    argv[n++] = L"-NoProfile";
-    argv[n++] = L"-NonInteractive";
-    argv[n++] = L"-WindowStyle";
-    argv[n++] = L"Hidden";
-    argv[n++] = L"-ExecutionPolicy";
-    argv[n++] = L"Bypass";
-    argv[n++] = L"-File";
-    argv[n++] = repair_script ? repair_script : ps1;
-    argv[n++] = L"-InstallDir";
-    argv[n++] = g_cfg.here_dir;
-    argv[n++] = L"-CurrentVersion";
-    argv[n++] = version;
-    if (force) argv[n++] = L"-Force";
-    if (report) argv[n++] = L"-Report";
-    if (check_only) argv[n++] = L"-CheckOnly";
-    if (report && !check_only && !repair_script && g_ui.upgrade_reloaded) {
-        argv[n++] = L"-UpgradeReloaded";
-        argv[n++] = L"-GameData";
-        argv[n++] = g_cfg.data_dir;
-    }
-    if (repair_script) argv[n++] = L"-Repair";
-    if (follows_beta()) {
-        argv[n++] = L"-Channel";
-        argv[n++] = L"beta";
-    }
-    if (cancel_event) {
-        argv[n++] = L"-CancelEvent";
-        argv[n++] = cancel_event;
-    }
-    argv[n] = NULL;
-    if (!build_command_line(cmd, CMD_CAP, argv)) return failed;
-
-    // What the script prints comes back through a pipe, when someone is listening.
-    HANDLE read_pipe = NULL, write_pipe = NULL;
-    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
-    char *line = said ? malloc(UPDATE_LINE_CAP) : NULL;
-    if (said) {
-        if (!line || !CreatePipe(&read_pipe, &write_pipe, &sa, 0)) {
-            free(line);
-            return failed;
-        }
-        SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
-    }
-
-    STARTUPINFOW si;
-    ZeroMemory(&si, sizeof(si));
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW | (said ? STARTF_USESTDHANDLES : 0);
-    si.wShowWindow = SW_HIDE;
-    si.hStdOutput = write_pipe;
-    si.hStdError = write_pipe;
-    PROCESS_INFORMATION pi;
-    ZeroMemory(&pi, sizeof(pi));
-    BOOL started = CreateProcessW(powershell, cmd, NULL, NULL, said ? TRUE : FALSE, CREATE_NO_WINDOW, NULL,
-                                  g_cfg.here_dir, &si, &pi);
-    if (!started) {
-        if (said) {
-            CloseHandle(read_pipe);
-            CloseHandle(write_pipe);
-            free(line);
-        }
-        return report ? 16 : failed;
-    }
-    if (said) {
-        CloseHandle(write_pipe);
-        read_update_reports(pi.hProcess, read_pipe, line, said, ctx);
-        CloseHandle(read_pipe);
-        free(line);
-    }
-    // The script bounds the release check. Wait for any file replacement to finish.
-    DWORD code = (DWORD)failed;
-    if (WaitForSingleObject(pi.hProcess, INFINITE) == WAIT_OBJECT_0)
-        GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    return (int)code;
 }
 
 // Starts the launcher that an update just installed, and ends this one. `extra` is added to the options
@@ -2376,7 +2189,7 @@ static void maybe_auto_update(int window_will_open) {
         g_cfg.offer_update = 1;
         return;
     }
-    if (run_update_script(g_cfg.do_update > 0, 0, 0, NULL, g_cfg.local_version, NULL, NULL, NULL) == 10)
+    if (run_updater(g_cfg.do_update > 0, 0, 0, 0, g_cfg.local_version, NULL, NULL, NULL) == 10)
         relaunch_after_update(NULL);
 }
 
@@ -2548,6 +2361,12 @@ static DWORD prepare_shaders(const char *what) {
 }
 
 static int launch_game(void) {
+    const wchar_t *blocked = update_blocks_start();
+    if (blocked) {
+        if (g_cfg.headless) fprintf(stderr, "Halo 3: %ls\n", blocked);
+        else launcher_error(blocked, L"Halo 3 - Update");
+        return 1;
+    }
     prepare_packages();
     if (prepare_direct_packs()) return 1;
     int abi = g_cfg.custom_shader_pack ? 0 : shader_pack_abi(g_cfg.shader_pack);
@@ -2887,7 +2706,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
 
     // Hold Shift on launch to reopen launcher even when "Skip launcher" is checked
     if (!g_cfg.headless && ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 || !game_binary_present() ||
-                            !updater_matches_launcher(g_cfg.local_version))) {
+                            !version_matches_launcher(g_cfg.local_version) || update_unfinished())) {
         g_cfg.force_setup = 1;
     }
 

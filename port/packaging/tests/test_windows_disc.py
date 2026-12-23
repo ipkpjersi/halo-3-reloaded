@@ -16,7 +16,7 @@ class DiscLocation(unittest.TestCase):
         cls.driver = Path(tmp.name) / "test.exe"
         subprocess.run(["gcc", "-std=gnu11", "-municode", "-DHALO3_RELEASE_BUILD", "-Wall", "-Wextra",
                         str(Path(__file__).with_name("launcher_disc_windows.c")), "-o", str(cls.driver),
-                        "-lgdi32", "-lshell32", "-lcomdlg32", "-lole32", "-ladvapi32"], check=True)
+                        "-lgdi32", "-lshell32", "-lcomdlg32", "-lole32", "-ladvapi32", "-lwinhttp", "-lbcrypt"], check=True)
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -53,6 +53,36 @@ class DiscLocation(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
             self.assertIn(message, result.stdout)
             self.assertEqual(saved.read_text(), f"fixture graphics result {code or 6}")
+
+    def test_no_game_during_an_update(self):
+        import ctypes
+        os.link(self.driver, self.root / "bin/halo3.exe")
+        self.extract(self.disc)
+        saved = self.user / "last-failed-halo3.log"
+
+        def play():
+            return subprocess.run([str(self.root / "test.exe"), "--play"], cwd=self.root, capture_output=True, text=True,
+                                  env=dict(self.env, TEST_DISC_ROOT=str(self.disc), TEST_GAME_EXIT="1"), timeout=15)
+
+        mark = self.root / ".halo3-update.unfinished"  # and no list of files that would show they are all right
+        mark.touch()
+        self.assertIn("update stopped halfway", play().stdout)
+        self.assertFalse(saved.exists())  # the game never ran
+        mark.unlink()
+        lock = self.root / ".halo3-update.lock"
+        create = ctypes.windll.kernel32.CreateFileW
+        create.restype = ctypes.c_void_p
+        held = create(str(lock), 0xC0000000, 0, None, 4, 0, None)
+        self.assertNotEqual(held, ctypes.c_void_p(-1).value)
+        try:
+            self.assertIn("launcher is updating", play().stdout)
+            self.assertFalse(saved.exists())
+        finally:
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(held))
+        # The file alone, left by a power cut, blocks nothing.
+        self.assertTrue(lock.exists())
+        self.assertNotIn("updat", play().stdout)
+        self.assertTrue(saved.exists())
 
     def test_prepare_reuses_existing_dlc(self):
         disc = self.user / "disc"
