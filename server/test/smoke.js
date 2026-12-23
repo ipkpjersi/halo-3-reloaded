@@ -3,7 +3,8 @@
 // usage: node server/test/smoke.js
 'use strict';
 const assert = require('assert');
-const { spawn } = require('child_process');
+const crypto = require('crypto');
+const { execFileSync, spawn } = require('child_process');
 const dgram = require('dgram');
 const fs = require('fs');
 const http = require('http');
@@ -114,11 +115,12 @@ fs.writeFileSync(path.join(storageDir, 'default_hoppers', 'manifest_001.bin'),
         '/default_hoppers/en/motd.bin', '/default_hoppers/jpn/blue_motd_image.jpg',
         '/default_hoppers/network_configuration_125.bin']));
 
-const start = () => spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+const start = (extra = {}, file = path.join(__dirname, '..', 'server.js')) => spawn(process.execPath, [file], {
     env: { ...process.env, SKILL_SETTLE_MS: '1000', BOT_TELEMETRY_MIN_INTERVAL_MS: '250', BOT_DATA_MAX_BYTES: '32768', API_PORT: API, RELAY_PORT: RELAY,
         STORAGE_PORT: STORAGE, DATA_DIR: path.join(dir, 'data'), STORAGE_DIR: storageDir, PUBLIC_IP: '127.0.0.1',
         MOTD_ORIGINS: 'https://halo3online.net',
-        BETA_GITHUB_API: 'http://127.0.0.1:' + GITHUB, BETA_GITHUB_TOKEN: 'smoke-github-token', BETA_REPO: 'tester/builds' },
+        BETA_GITHUB_API: 'http://127.0.0.1:' + GITHUB, BETA_GITHUB_TOKEN: 'smoke-github-token', BETA_REPO: 'tester/builds',
+        ...extra },
     stdio: ['ignore', 'inherit', 'inherit'],
 });
 let server = start();
@@ -206,6 +208,708 @@ async function started() {
                 throw e;
         }
     }
+}
+
+// Stop the server (killed, so nothing is written on the way out where that is possible) and start it again.
+async function restart(extra, file, whileStopped = () => {}) {
+    const stopped = new Promise((r) => server.once('exit', r));
+    server.kill('SIGKILL');
+    await stopped;
+    whileStopped();
+    server = start(extra, file);
+    return started();
+}
+
+const accountsFile = () => JSON.parse(fs.readFileSync(path.join(dir, 'data', 'accounts.json'), 'utf8'));
+const machinesTool = (...args) => execFileSync(process.execPath,
+    [path.join(__dirname, '..', 'deploy', 'account-machines.js'), path.join(dir, 'data'), ...args],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+// A machine as the launcher makes it: its own sign-in, of which the server is only ever told the hash.
+function machine(platform) {
+    const token = crypto.randomBytes(36).toString('base64url');
+    return { platform, token, tokenHash: crypto.createHash('sha256').update(token).digest('hex') };
+}
+const linkStart = (token, body = {}) => call('POST', '/account/v1/link/start', body, token);
+const linkJoin = (code, m, address = '192.0.2.1') => call('POST', '/account/v1/link/join',
+    { code, platform: m.platform, tokenHash: m.tokenHash }, undefined, { 'X-Forwarded-For': address });
+const linkAnswer = (token, number, approve) => call('POST', '/account/v1/link/answer', { number, approve }, token);
+const devices = (token) => call('GET', '/account/v1/devices', undefined, token);
+const removeDevice = (token, id) => call('POST', '/account/v1/devices/remove', { id }, token);
+async function link(from, m) {
+    const { code } = (await linkStart(from))[1];
+    const { number } = (await linkJoin(code, m))[1];
+    assert.deepStrictEqual(await linkAnswer(from, number, true), [200, {}]);
+    m.id = (await devices(m.token))[1].machines.find((x) => x.you).id;
+    return { code, number };
+}
+
+// One account on several machines: codes, approval, the list, removing.
+async function linking(a, b) {
+    const env = { PLAYER_TIMEOUT_MS: '1500' };
+    await restart(env);
+    const pc = a.token, mac = machine('mac'), linux = machine('linux'), other = machine('windows');
+
+    // an account from before linking: its sign-in works and it is the first machine
+    const alone = { xuid: a.xuid, name: a.name, machines: [{ id: 'first', platform: null, you: true, canRemove: false }] };
+    assert.deepStrictEqual(await devices(pc), [200, alone]);
+    for (const [method, p] of [['POST', '/account/v1/link/start'], ['POST', '/account/v1/link/answer'],
+        ['GET', '/account/v1/devices'], ['POST', '/account/v1/devices/remove']])
+        for (const token of [undefined, mac.token])
+            assert.strictEqual((await call(method, p, method === 'POST' ? {} : undefined, token))[0], 401, p);
+
+    // a code: six characters, only the newest works
+    let [status, reply] = await linkStart(pc);
+    assert.strictEqual(status, 200);
+    assert.match(reply.code, /^[2-9A-HJ-NP-Z]{6}$/);
+    assert.strictEqual(reply.seconds, 300);
+    const replaced = reply.code;
+    assert.strictEqual((await linkStart(pc, { platform: 'xbox' }))[0], 400);
+    const code = (await linkStart(pc, { platform: 'windows' }))[1].code;
+    assert.strictEqual((await devices(pc))[1].machines[0].platform, 'windows', "the first machine's platform is kept");
+    assert.strictEqual((await linkJoin(replaced, mac))[0], 404, 'a code replaced by a newer one');
+
+    // joining: malformed, wrong, right, repeated, used by another machine
+    for (const bad of [{ ...mac, platform: 'xbox' }, { ...mac, tokenHash: mac.tokenHash.toUpperCase() }, { platform: 'mac' }])
+        assert.strictEqual((await linkJoin(code, bad))[0], 400);
+    assert.strictEqual((await linkJoin('222222', mac))[0], 404);
+    assert.strictEqual((await linkJoin(code, { platform: 'mac',
+        tokenHash: crypto.createHash('sha256').update(b.token).digest('hex') }))[0], 409, "another account's sign-in");
+    [status, reply] = await linkJoin(code.toLowerCase(), mac);
+    assert.strictEqual(status, 200);
+    assert.match(reply.number, /^\d{6}$/);
+    assert.deepStrictEqual(reply, { number: reply.number, name: a.name, xuid: a.xuid });
+    assert.deepStrictEqual(await linkJoin(code, mac), [200, reply], 'a repeated join');
+    [status, reply] = await linkJoin(code, other);
+    assert.deepStrictEqual([status, reply.error], [409, 'used']);
+    const { number } = (await linkJoin(code, mac))[1];
+
+    // both wait: the first machine sees the request, the new one is not signed in, nobody else can answer
+    assert.deepStrictEqual((await devices(pc))[1].request, { number, platform: 'mac' });
+    assert.strictEqual((await devices(mac.token))[0], 401);
+    assert.strictEqual((await devices(b.token))[1].request, undefined);
+    assert.strictEqual((await linkAnswer(b.token, number, true))[0], 404);
+    assert.strictEqual((await linkAnswer(pc, number === '000000' ? '000001' : '000000', true))[0], 404);
+    assert.strictEqual((await linkAnswer(pc, +number, true))[0], 400);
+    assert.strictEqual((await linkAnswer(pc, number))[0], 400);
+
+    // the disk refuses the approval: no machine is added, and approving again works
+    const blocked = path.join(dir, 'data', 'accounts.json.tmp');
+    fs.mkdirSync(blocked);
+    assert.strictEqual((await linkAnswer(pc, number, true))[0], 500);
+    assert.strictEqual((await devices(mac.token))[0], 401);
+    assert.strictEqual((await devices(pc))[1].machines.length, 1);
+    fs.rmdirSync(blocked);
+
+    // approved: written down before the reply, only as a hash
+    assert.deepStrictEqual(await linkAnswer(pc, number, true), [200, {}]);
+    let kept = accountsFile().find((x) => x.xuid === a.xuid);
+    assert.deepStrictEqual(kept.devices.map((d) => [d.platform, d.tokenHash]), [['mac', mac.tokenHash]]);
+    assert.strictEqual(kept.tokenHash, crypto.createHash('sha256').update(pc).digest('hex'), 'the first sign-in stays put');
+    assert.ok(kept.nameLocked);
+    mac.id = kept.devices[0].id;
+    assert.deepStrictEqual(await linkAnswer(pc, number, true), [200, {}], 'a repeated approval');
+    assert.strictEqual((await linkAnswer(pc, number, false))[0], 404, 'too late to cancel');
+    assert.strictEqual((await linkJoin(code, mac))[0], 200, 'a repeated join after the approval');
+    assert.strictEqual((await linkJoin(code, other))[0], 409, 'one use');
+    assert.strictEqual(accountsFile().find((x) => x.xuid === a.xuid).devices.length, 1);
+    assert.deepStrictEqual(await devices(mac.token), [200, { xuid: a.xuid, name: a.name, machines: [
+        { id: 'first', platform: 'windows', you: false, canRemove: false }, { id: mac.id, platform: 'mac', you: true, canRemove: false }] }]);
+
+    // the new machine's game signs in as the same account, and neither can rename it
+    for (const token of [pc, mac.token])
+        assert.deepStrictEqual(await call('POST', '/xlive/v1/accounts', { gamertag: 'Old Profile' }, token),
+            [200, { xuid: a.xuid, gamertag: a.name }]);
+    // a sign-in that is linked cannot be linked again
+    assert.strictEqual((await linkJoin((await linkStart(b.token))[1].code, mac))[0], 409);
+
+    // cancelled
+    const cancelled = (await linkStart(pc))[1].code;
+    const no = (await linkJoin(cancelled, linux))[1].number;
+    assert.deepStrictEqual(await linkAnswer(pc, no, false), [200, {}]);
+    assert.deepStrictEqual(await linkAnswer(pc, no, false), [200, {}], 'a repeated cancel');
+    assert.strictEqual((await linkAnswer(pc, no, true))[0], 404);
+    assert.strictEqual((await linkJoin(cancelled, linux))[0], 404);
+    assert.strictEqual((await devices(pc))[1].request, undefined);
+
+    // two accounts asked to take the same sign-in: the first approval has it
+    const codes = [(await linkStart(pc))[1].code, (await linkStart(b.token))[1].code];
+    const numbers = [(await linkJoin(codes[0], linux))[1].number, (await linkJoin(codes[1], linux))[1].number];
+    assert.strictEqual((await linkAnswer(pc, numbers[0], true))[0], 200);
+    assert.strictEqual((await linkAnswer(b.token, numbers[1], true))[0], 404);
+    assert.strictEqual((await linkAnswer(b.token, numbers[1], false))[0], 200);
+    linux.id = (await devices(linux.token))[1].machines.find((x) => x.you).id;
+
+    // removing: only machines linked later; repeating it changes nothing
+    assert.deepStrictEqual((await devices(mac.token))[1].machines.map((x) => x.canRemove), [false, false, true]);
+    for (const [token, id] of [[mac.token, 'first'], [mac.token, mac.id], [linux.token, mac.id], [pc, 'first']])
+        assert.strictEqual((await removeDevice(token, id))[0], 403);
+    assert.strictEqual((await removeDevice(pc))[0], 400);
+    assert.deepStrictEqual(await removeDevice(mac.token, linux.id), [200, {}]);
+    assert.deepStrictEqual(accountsFile().find((x) => x.xuid === a.xuid).devices.map((d) => d.id), [mac.id]);
+    assert.strictEqual((await devices(linux.token))[0], 401);
+    assert.deepStrictEqual(await removeDevice(mac.token, linux.id), [200, {}]);
+
+    // a restart: before the approval the code is gone; after an approval or a removal the change is kept
+    const lost = (await linkStart(pc))[1].code;
+    const lostNumber = (await linkJoin(lost, linux))[1].number;
+    await restart(env);
+    assert.strictEqual((await linkAnswer(pc, lostNumber, true))[0], 404);
+    assert.strictEqual((await linkJoin(lost, linux))[0], 404);
+    assert.strictEqual((await devices(mac.token))[0], 200);
+    const answered = await link(pc, linux);
+    await restart(env);
+    assert.strictEqual((await linkAnswer(pc, answered.number, true))[0], 404);
+    assert.deepStrictEqual((await devices(pc))[1].machines.map((x) => x.id), ['first', mac.id, linux.id]);
+    assert.strictEqual((await devices(linux.token))[0], 200);
+    await removeDevice(pc, linux.id);
+    await restart(env);
+    assert.deepStrictEqual(await removeDevice(pc, linux.id), [200, {}], 'removed again after a restart');
+    assert.strictEqual((await devices(linux.token))[0], 401);
+
+    // wrong codes: ten an hour for each address
+    for (let i = 0; i < 10; i++)
+        assert.strictEqual((await linkJoin('ZZZZZ' + (i % 8 + 2), other, '192.0.2.9'))[0], 404);
+    const good = (await linkStart(pc))[1].code;
+    [status, reply] = await linkJoin(good, other, '192.0.2.9');
+    assert.deepStrictEqual([status, reply.error], [429, 'slow_down']);
+    assert.strictEqual((await linkJoin(good, other))[0], 200, 'another address is not held up');
+
+    // a code runs out, joined or not
+    await restart({ ...env, LINK_MS: '1000' });
+    const brief = (await linkStart(pc))[1];
+    assert.strictEqual(brief.seconds, 1);
+    const late = (await linkJoin(brief.code, other))[1].number;
+    await new Promise((r) => setTimeout(r, 1100));
+    assert.strictEqual((await devices(pc))[1].request, undefined);
+    assert.strictEqual((await linkAnswer(pc, late, true))[0], 404);
+    assert.strictEqual((await linkJoin(brief.code, other))[0], 404);
+
+    // One machine plays online at a time.
+    await restart(env);
+    const send = (token, newInstance, machineId = 'FA00020000000001') => call('POST', '/xlive/v1/players',
+        { xuid: a.xuid, machineId, macAddress: '020000000001', ...(newInstance ? { newInstance } : {}) }, token);
+    const signIn = (token) => call('POST', '/xlive/v1/accounts', { gamertag: a.name }, token);
+    // fresh: a real start of the game signs in first. retry: a refused game sends newInstance again on its own.
+    const register = async (token, fresh, machineId) => {
+        if (fresh)
+            await signIn(token);
+        return send(token, fresh, machineId);
+    };
+    const retry = (token) => send(token, true);
+    const sid = 'AB00000000000001', session = `${T}/sessions/${sid}`;
+    const host = { sessionId: sid, flags: 8, publicSlots: 8, privateSlots: 0, xnaddr: b64(36, 7), xnkey: b64(16, 9) };
+    const refused = async (token) => {
+        for (const [method, p, sent] of [['POST', '/xlive/v1/relay/ticket', {}], ['POST', `${T}/sessions`, host],
+            ['POST', `${T}/sessions/search`, {}], ['GET', session], ['DELETE', session], ['POST', session + '/join', {}],
+            ['POST', session + '/leave', {}], ['POST', session + '/start', {}], ['POST', session + '/migrate', {}]]) {
+            const [status, reply] = await call(method, p, sent, token);
+            assert.deepStrictEqual([status, reply.error], [409, 'other_machine'], method + ' ' + p);
+        }
+        // everything else is as it was
+        assert.strictEqual((await call('GET', '/xlive/v1/friends', undefined, token))[0], 200);
+        assert.strictEqual((await call('POST', `${T}/stats/read`, {}, token))[0], 200);
+    };
+    // nobody online: whoever comes first
+    assert.strictEqual((await call('POST', '/xlive/v1/relay/ticket', {}, mac.token))[0], 200);
+    assert.strictEqual((await register(pc, true))[0], 200);
+    await refused(mac.token);
+    assert.strictEqual((await register(mac.token, false))[0], 409, 'a heartbeat alone takes nothing over');
+    // holder idle: starting the game on the other machine takes over, and the first one's heartbeats do not take it back
+    assert.strictEqual((await register(mac.token, true))[0], 200);
+    assert.strictEqual((await register(pc, false))[0], 409);
+    await refused(pc);
+    assert.strictEqual((await register(pc, true))[0], 200);
+    // in a lobby, then in a match: refused; the same sign-in starting again works as ever
+    assert.strictEqual((await call('POST', `${T}/sessions`, host, pc))[0], 200);
+    [status, reply] = await register(mac.token, true);
+    assert.deepStrictEqual([status, reply.error], [409, 'other_machine']);
+    await refused(mac.token);
+    assert.strictEqual((await call('POST', session + '/start', {}, pc))[0], 200);
+    assert.strictEqual((await register(mac.token, true))[0], 409);
+    assert.strictEqual((await call('GET', session, undefined, pc))[1].state, 'in_game', 'the match is untouched');
+    assert.strictEqual((await register(pc, true))[0], 200);
+    assert.strictEqual((await call('GET', session, undefined, pc))[0], 404, 'a restarted host drops its session');
+    // in somebody else's lobby
+    const theirs = 'AB00000000000002';
+    assert.strictEqual((await call('POST', `${T}/sessions`, { ...host, sessionId: theirs }, b.token))[0], 200);
+    const theirPlayers = (action, sent) => call('POST', `${T}/sessions/${theirs}/${action}`, sent, b.token);
+    await theirPlayers('join', { players: [{ xuid: a.xuid }] });
+    assert.strictEqual((await register(mac.token, true))[0], 409);
+    await theirPlayers('leave', { xuids: [a.xuid] });
+    assert.strictEqual((await register(mac.token, true))[0], 200);
+    // the lobby above refused a start: its retry cannot take the account from an idle machine, only a new start can
+    assert.strictEqual((await register(pc, true))[0], 200);
+    assert.strictEqual((await call('POST', `${T}/sessions`, host, pc))[0], 200);
+    assert.strictEqual((await register(mac.token, true))[0], 409);
+    assert.strictEqual((await call('DELETE', session, undefined, pc))[0], 200);
+    for (let i = 0; i < 3; i++) {
+        [status, reply] = await retry(mac.token);
+        assert.deepStrictEqual([status, reply.error], [409, 'other_machine'], 'a retry takes nothing over');
+    }
+    assert.strictEqual((await register(pc, false))[0], 200, 'the machine that is online keeps the account');
+    assert.strictEqual((await register(mac.token, true))[0], 200, 'a new start takes over');
+    // the machine it was taken from: its retries do not take it back either
+    assert.strictEqual((await retry(pc))[0], 409);
+    assert.strictEqual((await register(mac.token, false))[0], 200);
+    // a retry gets in once the account is free
+    await new Promise((r) => setTimeout(r, 1600));
+    assert.strictEqual((await retry(pc))[0], 200);
+    // signing in twice is still one takeover
+    await signIn(mac.token);
+    assert.strictEqual((await register(mac.token, true))[0], 200);
+    assert.strictEqual((await register(pc, true))[0], 200);
+    assert.strictEqual((await retry(mac.token))[0], 409);
+    // the server restarts between the two calls: refused while the other machine is online, then in, by itself or by
+    // starting again
+    for (const again of [
+        async () => { await new Promise((r) => setTimeout(r, 1600)); return retry(mac.token); },
+        () => register(mac.token, true),
+    ]) {
+        await signIn(mac.token);
+        await restart(env);
+        assert.strictEqual((await register(pc, false))[0], 200);
+        assert.strictEqual((await retry(mac.token))[0], 409);
+        assert.strictEqual((await again())[0], 200);
+    }
+
+    // the first machine's finished match still counts, though the other one is online by now
+    const stats = { xuid: a.xuid, views: [{ viewId: 3, properties: [{ id: '10000010', value: 1 }] }] };
+    const played = async () => (await call('POST', `${T}/stats/read`,
+        { xuids: [a.xuid], specs: [{ viewId: 3, columnIds: [1] }] }, b.token))[1].views[0].rows[0]?.columns[0].value || 0;
+    const before = await played();
+    assert.strictEqual((await call('POST', `${T}/sessions/${theirs}/stats`, stats, pc))[0], 200);
+    assert.strictEqual(await played(), before + 1);
+    // gone: a machine that stopped answering is replaced, and its lobby goes with it
+    await call('POST', `${T}/sessions`, host, mac.token);
+    assert.strictEqual((await register(pc, false))[0], 409);
+    await new Promise((r) => setTimeout(r, 1600));
+    assert.strictEqual((await register(pc, false))[0], 200);
+    assert.strictEqual((await call('GET', session, undefined, pc))[0], 404);
+    assert.strictEqual((await register(mac.token, false))[0], 409);
+
+    // a machine removed while it plays: its lobby ends and the account is free at once
+    assert.strictEqual((await register(mac.token, true))[0], 200);
+    await call('POST', `${T}/sessions`, host, mac.token);
+    assert.strictEqual((await call('GET', session, undefined, b.token))[0], 200);
+    await removeDevice(pc, mac.id);
+    assert.strictEqual((await call('GET', session, undefined, b.token))[0], 404);
+    assert.strictEqual((await register(mac.token, true))[0], 401);
+    assert.strictEqual((await register(pc, false))[0], 200);
+    // removing a machine that is not playing leaves the one that is alone
+    await link(pc, mac);
+    await call('POST', `${T}/sessions`, host, pc);
+    await removeDevice(pc, mac.id);
+    assert.strictEqual((await call('GET', session, undefined, pc))[0], 200);
+
+    // the owner's tool: any machine, and the next one takes the first one's place
+    const next = machine('mac'), last = machine('linux');
+    await link(pc, next);
+    await link(pc, last);
+    await restart(env, undefined, () => {
+        assert.match(machinesTool(a.name), new RegExp(`${a.xuid}.*\n  first  windows\n  ${next.id}  mac\n  ${last.id}  linux`));
+        machinesTool(a.xuid, 'remove', last.id);
+        machinesTool(a.name.toUpperCase(), 'remove', 'first');
+        assert.throws(() => machinesTool(a.name, 'remove', 'first'), /only machine/);
+        assert.throws(() => machinesTool(a.name, 'remove', 'nothing'), /Nothing changed/);
+        assert.throws(() => machinesTool('Nobody Here'), /No account/);
+    });
+    for (const token of [pc, last.token])
+        assert.strictEqual((await devices(token))[0], 401);
+    assert.deepStrictEqual((await devices(next.token))[1].machines, [{ id: 'first', platform: 'mac', you: true, canRemove: false }]);
+    a.token = next.token;
+
+    // SMOKE_PREVIOUS_SERVER=<a server.js from before linking>: it reads these accounts, the first machine is still
+    // signed in, and the linked ones are there again once the new server is back
+    if (process.env.SMOKE_PREVIOUS_SERVER) {
+        const second = machine('linux');
+        await link(a.token, second);
+        await restart(env, process.env.SMOKE_PREVIOUS_SERVER);
+        assert.strictEqual((await devices(a.token))[0], 404, 'the server from before linking');
+        assert.deepStrictEqual(await call('POST', '/xlive/v1/accounts', { gamertag: a.name }, a.token),
+            [200, { xuid: a.xuid, gamertag: a.name }]);
+        assert.strictEqual((await register(a.token, true))[0], 200);
+        assert.strictEqual((await call('POST', '/xlive/v1/accounts', { gamertag: a.name }, second.token))[0], 401);
+        // it writes the accounts itself (a new one), and keeps what it does not know
+        assert.strictEqual((await call('POST', '/xlive/v1/accounts', { gamertag: 'Rolled Back' }))[0], 201);
+        await new Promise((r) => setTimeout(r, 400));
+        await restart(env);
+        assert.strictEqual((await devices(second.token))[0], 200);
+        await removeDevice(a.token, second.id);
+        console.log('the previous server reads the new accounts.json');
+    }
+}
+
+// Saves: versions, two machines at once, restarts and both limits.
+async function saving(a, b) {
+    const pc = a.token, mac = machine('mac');
+    const folder = path.join(dir, 'data', 'saves', a.xuid);
+    const total = 6 * 1024 * 1024; // everybody's, for this test
+    const env = { PLAYER_TIMEOUT_MS: '1500', SAVES_MAX_BYTES: String(total) };
+    await restart(env);
+    await link(pc, mac);
+    const list = async (token = pc) => (await call('GET', '/sync/v1', undefined, token))[1].items;
+    const put = (token, item, base, bytes, ago = 0) => callRaw('PUT', '/sync/v1/' + item, bytes, token,
+        { 'X-Base-Version': String(base), 'X-Changed-Seconds': String(ago) });
+    const get = (token, item) => new Promise((resolve, reject) => {
+        http.get({ host: '127.0.0.1', port: API, path: '/sync/v1/' + item, headers: { Authorization: 'Bearer ' + token } }, (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => resolve({ status: res.statusCode, version: +res.headers['x-version'],
+                type: res.headers['content-type'], body: Buffer.concat(chunks) }));
+        }).on('error', reject);
+    });
+    const parts = () => fs.readdirSync(folder).filter((f) => f.endsWith('.part'));
+    const settled = async () => { // what a refused or broken upload left is cleared up a moment after its reply
+        for (let i = 0; i < 40 && parts().length; i++)
+            await new Promise((r) => setTimeout(r, 25));
+        assert.deepStrictEqual(parts(), []);
+    };
+
+    // nothing yet, and what is refused
+    assert.deepStrictEqual(await call('GET', '/sync/v1', undefined, pc), [200, { items: {} }]);
+    assert.strictEqual((await get(pc, 'settings')).status, 404);
+    for (const token of [undefined, 'bogus']) {
+        assert.strictEqual((await call('GET', '/sync/v1', undefined, token))[0], 401);
+        assert.strictEqual((await get(token, 'settings')).status, 401);
+        assert.strictEqual((await put(token, 'settings', 0, Buffer.from('x')))[0], 401);
+    }
+    for (const item of ['maps', 'constructor', '..%2Fsettings', 'settings/x'])
+        assert.strictEqual((await put(pc, item, 0, Buffer.from('x')))[0], 404, item);
+    for (const [base, ago] of [['', 0], ['-1', 0], ['x', 0], [0, ''], [0, '-5'], [0, '1.5']])
+        assert.strictEqual((await put(pc, 'settings', base, Buffer.from('x'), ago))[0], 400);
+    assert.strictEqual((await callRaw('PUT', '/sync/v1/settings', Buffer.from('x'), pc))[0], 400);
+    assert.strictEqual(await new Promise((resolve, reject) => { // no length: not a deletion
+        const req = http.request({ host: '127.0.0.1', port: API, method: 'PUT', path: '/sync/v1/settings', headers: {
+            Authorization: 'Bearer ' + pc, 'X-Base-Version': '0', 'X-Changed-Seconds': '0', 'Transfer-Encoding': 'chunked' } },
+        (res) => { res.resume(); resolve(res.statusCode); });
+        req.on('error', reject);
+        req.end();
+    }), 411);
+    assert.strictEqual((await put(pc, 'settings', 5, Buffer.from('x')))[0], 409);
+    assert.deepStrictEqual(await list(), {});
+
+    // one machine sends, the other picks it up and sends its own back
+    const one = crypto.randomBytes(900), two = crypto.randomBytes(950);
+    let [status, reply] = await put(pc, 'settings', 0, one, 3600);
+    assert.strictEqual(status, 200);
+    const v1 = reply.version;
+    assert.ok(Number.isSafeInteger(v1) && v1 > 0);
+    let items = await list(mac.token);
+    assert.ok(items.settings.age >= 3600 && items.settings.age < 3605, 'when it changed, not when it was sent');
+    assert.deepStrictEqual(items, { settings: { version: v1, age: items.settings.age, size: 900, deleted: false } });
+    let got = await get(mac.token, 'settings');
+    assert.deepStrictEqual([got.status, got.version, got.type], [200, v1, 'application/zip']);
+    assert.ok(got.body.equals(one));
+    [status, reply] = await put(mac.token, 'settings', v1, two);
+    assert.strictEqual(status, 200);
+    const v2 = reply.version;
+    assert.ok(v2 > v1);
+    assert.strictEqual(fs.readdirSync(folder).length, 1, 'the version before is gone');
+    // the first machine has not seen that yet: refused, and nothing changes
+    for (const base of [v1, 0, v2 + 1]) {
+        [status, reply] = await put(pc, 'settings', base, one);
+        assert.deepStrictEqual([status, reply.error, reply.version], [409, 'newer', v2]);
+    }
+    assert.ok((await get(pc, 'settings')).body.equals(two));
+    // another account sees none of it
+    assert.deepStrictEqual(await list(b.token), {});
+    assert.strictEqual((await get(b.token, 'settings')).status, 404);
+
+    // both send at once, started from the same version: one is kept whole and the other is told
+    let base = 0;
+    for (let round = 0; round < 6; round++) {
+        const sent = [crypto.randomBytes(300000 + round), crypto.randomBytes(300100 + round)];
+        const answers = await Promise.all([put(pc, 'checkpoints', base, sent[0]), put(mac.token, 'checkpoints', base, sent[1])]);
+        assert.deepStrictEqual(answers.map((x) => x[0]).sort(), [200, 409]);
+        const won = answers.findIndex((x) => x[0] === 200);
+        base = answers[won][1].version;
+        assert.strictEqual(answers[1 - won][1].version, base);
+        got = await get(pc, 'checkpoints');
+        assert.ok(got.version === base && got.body.equals(sent[won]));
+        // the one refused starts again from the version it was told, and is kept too
+        [status, reply] = await put(won ? pc : mac.token, 'checkpoints', base, sent[1 - won]);
+        assert.strictEqual(status, 200);
+        base = reply.version;
+    }
+    await settled();
+
+    // an upload cut short changes nothing
+    const checkpoints = (await get(pc, 'checkpoints')).body;
+    await new Promise((resolve) => {
+        const req = http.request({ host: '127.0.0.1', port: API, method: 'PUT', path: '/sync/v1/checkpoints', headers: {
+            Authorization: 'Bearer ' + pc, 'X-Base-Version': base, 'X-Changed-Seconds': 0, 'Content-Length': 2000000 } });
+        req.on('error', resolve).on('close', resolve);
+        req.write(crypto.randomBytes(500000));
+        setTimeout(() => req.destroy(), 150);
+    });
+    await settled();
+    assert.strictEqual((await list()).checkpoints.version, base);
+
+    // a machine removed in the middle of its upload: not kept
+    const slow = await new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port: API, method: 'PUT', path: '/sync/v1/checkpoints', headers: {
+            Authorization: 'Bearer ' + mac.token, 'X-Base-Version': base, 'X-Changed-Seconds': 0, 'Content-Length': 20 } },
+        (res) => { res.resume(); resolve(res.statusCode); });
+        req.on('error', reject);
+        req.write(Buffer.alloc(10));
+        setTimeout(() => removeDevice(pc, mac.id).then(() => req.end(Buffer.alloc(10))), 100);
+    });
+    assert.strictEqual(slow, 401);
+    assert.strictEqual((await get(mac.token, 'checkpoints')).status, 401);
+    assert.strictEqual((await list()).checkpoints.version, base);
+    await link(pc, mac);
+
+    // a restart keeps everything, and clears up what a power cut leaves: half an upload, and a version already replaced
+    items = await list();
+    await restart(env, undefined, () => {
+        fs.writeFileSync(path.join(folder, '0123456789abcdef.part'), 'half');
+        fs.writeFileSync(path.join(folder, `settings.${v1}.1.zip`), one);
+        fs.writeFileSync(path.join(folder, `checkpoints.${base - 1}.1.zip`), one);
+    });
+    const after = await list(mac.token);
+    for (const item of ['settings', 'checkpoints'])
+        assert.deepStrictEqual({ ...after[item], age: 0 }, { ...items[item], age: 0 });
+    assert.ok((await get(pc, 'settings')).body.equals(two) && (await get(pc, 'checkpoints')).body.equals(checkpoints));
+    assert.strictEqual(fs.readdirSync(folder).length, 2);
+
+    // deleted: an empty body, a version like any other
+    [status, reply] = await put(pc, 'checkpoints', base, Buffer.alloc(0));
+    assert.strictEqual(status, 200);
+    base = reply.version;
+    assert.deepStrictEqual((await list(mac.token)).checkpoints, { version: base, age: 0, size: 0, deleted: true });
+    got = await get(mac.token, 'checkpoints');
+    assert.deepStrictEqual([got.status, got.version, got.body.length], [200, base, 0]);
+
+    // 5 MB for an account: the most both items can hold together, and not a byte more
+    const most = { settings: 64 * 1024, checkpoints: (5 * 1024 - 64) * 1024 };
+    for (const [item, size] of Object.entries(most)) {
+        [status, reply] = await put(pc, item, (await list())[item].version, Buffer.alloc(size + 1));
+        assert.deepStrictEqual([status, reply.error], [413, 'payload_too_large']);
+    }
+    assert.strictEqual((await put(pc, 'checkpoints', base, Buffer.alloc(6 * 1024 * 1024)))[0], 413);
+    const biggest = crypto.randomBytes(most.checkpoints);
+    [status, reply] = await put(pc, 'checkpoints', base, biggest);
+    assert.strictEqual(status, 200);
+    base = reply.version;
+    assert.ok((await get(mac.token, 'checkpoints')).body.equals(biggest));
+
+    // everybody's limit: no new checkpoints, but settings still go through, and so does anything that takes less room
+    const room = total - most.checkpoints - 950;
+    assert.strictEqual((await put(b.token, 'checkpoints', 0, Buffer.alloc(room + 1)))[0], 507);
+    [status, reply] = await put(b.token, 'checkpoints', 0, Buffer.alloc(room));
+    assert.strictEqual(status, 200);
+    const theirs = reply.version;
+    [status, reply] = await put(b.token, 'checkpoints', theirs, Buffer.alloc(room + 1));
+    assert.deepStrictEqual([status, reply.error], [507, 'full']);
+    assert.strictEqual((await put(b.token, 'settings', 0, one))[0], 200);
+    [status, reply] = await put(pc, 'settings', v2, Buffer.alloc(most.settings, 1));
+    assert.strictEqual(status, 200);
+    [status, reply] = await put(pc, 'checkpoints', base, biggest.subarray(1));
+    assert.strictEqual(status, 200, 'smaller than the one it replaces');
+    base = reply.version;
+    await restart(env); // counted again from the disk
+    assert.strictEqual((await put(b.token, 'checkpoints', theirs, Buffer.alloc(room + 1)))[0], 507);
+    [status, reply] = await put(pc, 'checkpoints', base, Buffer.alloc(0));
+    assert.strictEqual(status, 200);
+    assert.strictEqual((await put(b.token, 'checkpoints', theirs, Buffer.alloc(room + 1)))[0], 200, 'there is room again');
+    // uploads arriving together cannot pass the limit between them
+    const rush = await Promise.all([put(pc, 'checkpoints', reply.version, Buffer.alloc(3 * 1024 * 1024)),
+        put(b.token, 'checkpoints', (await list(b.token)).checkpoints.version, Buffer.alloc(4 * 1024 * 1024))]);
+    assert.deepStrictEqual(rush.map((x) => x[0]).sort(), [200, 507]);
+
+    // the relay answers while a big upload arrives
+    const sock = dgram.createSocket('udp4');
+    await new Promise((r) => sock.bind(0, '127.0.0.1', r));
+    await call('POST', '/xlive/v1/players', { xuid: b.xuid, machineId: b.machineId, macAddress: b.macHex, newInstance: true }, b.token);
+    const ticket = Buffer.from((await call('POST', '/xlive/v1/relay/ticket', {}, b.token))[1].ticket, 'latin1');
+    const register = Buffer.concat([header(1, b.mac), Buffer.from(b.xuid, 'hex'), Buffer.alloc(8), Buffer.from([0, ticket.length]), ticket]);
+    let sending = true, slowest = 0;
+    const mine = (await list()).checkpoints.version, ours = (await list(b.token)).checkpoints.version;
+    await put(b.token, 'checkpoints', ours, Buffer.alloc(0));
+    const upload = put(pc, 'checkpoints', mine, biggest).finally(() => (sending = false));
+    while (sending) {
+        const asked = Date.now();
+        await relayRequest(sock, register, 2);
+        slowest = Math.max(slowest, Date.now() - asked);
+    }
+    assert.strictEqual((await upload)[0], 200);
+    assert.ok(slowest < 500, `the relay waited ${slowest} ms`);
+    sock.close();
+
+    // the owner's tool deletes an account's saves; the next ones do not repeat a number a machine may remember
+    const last = (await list()).settings.version;
+    await restart(env, undefined, () => assert.match(machinesTool(a.name, 'delete-saves'), /Saves deleted/));
+    assert.deepStrictEqual(await list(), {});
+    assert.ok((await list(b.token)).settings, "another account's saves stay");
+    [status, reply] = await put(mac.token, 'settings', last, one);
+    assert.deepStrictEqual([status, reply.version], [409, 0]);
+    [status, reply] = await put(mac.token, 'settings', 0, one);
+    assert.strictEqual(status, 200);
+    assert.ok(reply.version > last);
+}
+
+// What a save call answers, with nothing read back: opened as raw connections, to leave them hanging or hang up.
+const saveHeaders = (method, token, more = '') => `${method} /sync/v1/checkpoints HTTP/1.1\r\nHost: x\r\n` +
+    `Authorization: Bearer ${token}\r\n${more}\r\n`;
+function open(text) {
+    return new Promise((resolve, reject) => {
+        const s = net.connect(API, '127.0.0.1', () => s.write(text, () => resolve(s)));
+        s.on('error', reject).pause();
+    });
+}
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const putSave = (c, item, base, bytes) => callRaw('PUT', '/sync/v1/' + item, bytes, c.token,
+    { 'X-Base-Version': String(base), 'X-Changed-Seconds': '0' });
+const savesOf = async (c) => (await call('GET', '/sync/v1', undefined, c.token))[1].items;
+const versionOf = async (c, item) => ((await savesOf(c))[item] || { version: 0 }).version;
+const download = (c, item) => new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port: API,
+    path: '/sync/v1/' + item, headers: { Authorization: 'Bearer ' + c.token } }, (res) => {
+    let size = 0;
+    res.on('data', (d) => (size += d.length)).on('end', () => resolve([res.statusCode, size]));
+}).on('error', reject));
+
+// Downloads count for what was sent, and an account has a daily allowance of them.
+async function downloadLimits(a) {
+    await restart();
+    const size = 4 * 1024 * 1024;
+    assert.strictEqual((await putSave(a, 'checkpoints', await versionOf(a, 'checkpoints'), Buffer.alloc(size)))[0], 200);
+    assert.strictEqual((await putSave(a, 'settings', await versionOf(a, 'settings'), Buffer.alloc(500)))[0], 200);
+    const month = async () => (await call('GET', '/status'))[1].dataThisMonthMB;
+    let before = await month();
+    for (let i = 0; i < 40; i++)
+        (await open(saveHeaders('GET', a.token))).destroy();
+    await pause(200);
+    const hungUp = await month() - before;
+    assert.ok(hungUp < 40, `40 downloads of 4 MB that hung up at once counted as ${hungUp} MB`);
+
+    await restart(); // the allowance starts again
+    before = await month();
+    let got = 0, answer;
+    for (let i = 0; i < 40 && (answer = await download(a, 'checkpoints'))[0] === 200; i++)
+        got += answer[1];
+    assert.strictEqual(answer[0], 429);
+    assert.ok(got > 25 * 1024 * 1024 && got <= 30 * 1024 * 1024, got + ' bytes in a day');
+    const counted = await month() - before;
+    assert.ok(Math.abs(counted - got / 1048576) < 2, `${got} bytes sent, counted as ${counted} MB`);
+    assert.deepStrictEqual(await download(a, 'settings'), [200, 500], 'settings still go through');
+    const full = Buffer.alloc(64 * 1024);
+    assert.strictEqual((await putSave(a, 'settings', await versionOf(a, 'settings'), full))[0], 200);
+    let copies = 0;
+    while (copies < 2000 && (answer = await download(a, 'settings'))[0] === 200)
+        copies++;
+    assert.strictEqual(answer[0], 429, 'but not for ever');
+    assert.ok(copies > 400, copies + ' copies');
+}
+
+// Two transfers at a time for an account, none that stands still, and the disk's reserve is left alone.
+async function transferLimits(a, b) {
+    const env = { TRANSFER_IDLE_MS: '700' };
+    await restart(env);
+    const base = await versionOf(a, 'checkpoints');
+    const other = Buffer.alloc(1000);
+    for (const text of [saveHeaders('PUT', a.token, `X-Base-Version: ${base}\r\nX-Changed-Seconds: 0\r\nContent-Length: 4000000\r\n`),
+        saveHeaders('GET', a.token)]) {
+        const stuck = [await open(text), await open(text)]; // sends nothing more, or reads nothing
+        await pause(200);
+        for (const refused of [await download(a, 'settings'), await putSave(a, 'settings', 1, other)])
+            assert.strictEqual(refused[0], 429, text.slice(0, 3));
+        const theirs = await versionOf(b, 'settings');
+        assert.strictEqual((await putSave(b, 'settings', theirs, other))[0], 200, 'another account is not held up');
+        await pause(1500);
+        assert.strictEqual((await download(a, 'settings'))[0], 200, 'closed after standing still: ' + text.slice(0, 3));
+        stuck.forEach((s) => s.destroy());
+    }
+    const folder = path.join(dir, 'data', 'saves', a.xuid);
+    assert.deepStrictEqual(fs.readdirSync(folder).filter((f) => f.endsWith('.part')), []);
+
+    // less disk free than the queue of reports leaves: no checkpoints of any size, but settings and deletions
+    await restart({ BOT_DATA_DISK_RESERVE_MB: String(2 ** 40) });
+    const [status, reply] = await putSave(a, 'checkpoints', base, other);
+    assert.deepStrictEqual([status, reply.error], [507, 'full']);
+    assert.strictEqual((await putSave(a, 'settings', await versionOf(a, 'settings'), other))[0], 200);
+    assert.strictEqual((await putSave(a, 'checkpoints', base, Buffer.alloc(0)))[0], 200);
+}
+
+// Things in data/saves that are not saves: the server starts, and everybody's saves are there.
+async function straySaves(a, b) {
+    const root = path.join(dir, 'data', 'saves');
+    const strays = [path.join(root, 'notes.txt'), path.join(root, '0009000000000001')];
+    const folders = [path.join(root, 'lost+found', 'x'), path.join(root, a.xuid, '0123456789abcdef.part'),
+        path.join(root, a.xuid, 'settings.99999999999999.1.zip')];
+    const before = [await savesOf(a), await savesOf(b)];
+    assert.ok(before.every((items) => items.settings));
+    await restart({}, undefined, () => {
+        strays.forEach((f) => fs.writeFileSync(f, 'x'));
+        folders.forEach((f) => fs.mkdirSync(f, { recursive: true }));
+    });
+    const versions = (list) => list.map((items) => Object.entries(items).map(([k, v]) => [k, v.version]).sort());
+    assert.deepStrictEqual(versions([await savesOf(a), await savesOf(b)]), versions(before));
+    for (const f of [...strays, ...folders])
+        assert.ok(fs.existsSync(f), 'left alone: ' + f);
+}
+
+// Ten machines for an account, and twenty approvals an hour. Removing is never limited.
+async function machineLimits(b) {
+    await restart();
+    const linked = [];
+    for (let i = 0; i < 9; i++)
+        await link(b.token, linked[i] = machine('linux'));
+    const ask = async (m) => (await linkJoin((await linkStart(b.token))[1].code, m))[1].number;
+    const extra = machine('mac');
+    let number = await ask(extra);
+    const file = JSON.stringify(accountsFile());
+    let [status, reply] = await linkAnswer(b.token, number, true);
+    assert.deepStrictEqual([status, reply.error], [409, 'too_many_machines']);
+    assert.strictEqual(JSON.stringify(accountsFile()), file, 'nothing written');
+    assert.strictEqual((await devices(extra.token))[0], 401);
+    await removeDevice(b.token, linked.pop().id);
+    assert.strictEqual((await linkAnswer(b.token, number, true))[0], 200, 'the same request, once there is room');
+    for (const m of (await devices(b.token))[1].machines.slice(1))
+        assert.strictEqual((await removeDevice(b.token, m.id))[0], 200);
+    for (let i = 10; i < 20; i++) {
+        const m = machine('linux');
+        await link(b.token, m);
+        assert.strictEqual((await removeDevice(b.token, m.id))[0], 200);
+    }
+    number = await ask(extra);
+    [status, reply] = await linkAnswer(b.token, number, true);
+    assert.deepStrictEqual([status, reply.error], [429, 'slow_down']);
+    assert.strictEqual((await devices(b.token))[1].machines.length, 1);
+    assert.strictEqual((await linkAnswer(b.token, number, false))[0], 200, 'cancelling still works');
+}
+
+// The owner's tool changes nothing while the server runs.
+async function toolWhileRunning(b) {
+    await restart();
+    const m = machine('mac');
+    await link(b.token, m);
+    assert.match(machinesTool(b.xuid), /mac/, 'looking is fine');
+    const file = JSON.stringify(accountsFile());
+    assert.throws(() => machinesTool(b.xuid, 'remove', m.id), /server is running/);
+    assert.throws(() => machinesTool(b.xuid, 'delete-saves'), /server is running/);
+    assert.strictEqual(JSON.stringify(accountsFile()), file);
+    assert.ok((await savesOf(b)).settings);
+    await restart({}, undefined, () => {
+        const theirs = path.join(dir, 'data', 'accounts.json.tmp'); // the server's temporary file, not the tool's
+        fs.writeFileSync(theirs, 'x');
+        machinesTool(b.xuid, 'remove', m.id);
+        assert.strictEqual(fs.readFileSync(theirs, 'utf8'), 'x');
+    });
+    assert.strictEqual((await devices(m.token))[0], 401);
+}
+
+// An account made just before an ordinary restart is kept (Windows has no such signal: there it is only ever killed).
+async function lastAccount() {
+    if (process.platform === 'win32')
+        return;
+    await restart();
+    const [, made] = await call('POST', '/xlive/v1/accounts', { gamertag: 'Just In Time' });
+    const stopped = new Promise((r) => server.once('exit', r));
+    server.kill('SIGTERM');
+    await stopped;
+    assert.ok(accountsFile().some((x) => x.xuid === made.xuid));
+    assert.ok(!fs.existsSync(path.join(dir, 'data', 'server.pid')));
 }
 
 async function main() {
@@ -1851,6 +2555,15 @@ async function main() {
                 github.close();
         }
     }
+
+    await linking(a, b);
+    await saving(a, b);
+    await downloadLimits(a);
+    await transferLimits(a, b);
+    await straySaves(a, b);
+    await machineLimits(b);
+    await toolWhileRunning(b);
+    await lastAccount();
 
     console.log('smoke test passed');
 }

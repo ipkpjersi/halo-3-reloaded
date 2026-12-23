@@ -35,6 +35,7 @@ const fs = require('fs');
 const http = require('http');
 const net = require('net');
 const path = require('path');
+const { pipeline } = require('stream/promises');
 const zlib = require('zlib');
 const { promisify } = require('util');
 
@@ -60,7 +61,7 @@ const TITLE = '4D5307E6';
 const ODST_TITLE = '4D530877';
 const TITLE_NAMES = { [TITLE]: 'Halo 3', [ODST_TITLE]: 'Halo 3: ODST' };
 const PROTOCOL_VERSION = 1;
-const PLAYER_TIMEOUT_MS = 60000; // the game heartbeats every 15 s
+const PLAYER_TIMEOUT_MS = +(process.env.PLAYER_TIMEOUT_MS || 60000); // the game heartbeats every 15 s
 const RELAY_REGISTRATION_MS = 20000; // the game re-registers every 5 s
 const TICKET_TTL_S = 3600;
 const MONTHLY_BYTES = +(process.env.MONTHLY_MB || 0) * 1024 * 1024;
@@ -180,6 +181,7 @@ if (require.main === module && process.argv[2] === 'motd-manager') {
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const ACCOUNTS_FILE = path.join(DATA_DIR, 'accounts.json');
 const KEY_FILE = path.join(DATA_DIR, 'ticket.key');
+const PID_FILE = path.join(DATA_DIR, 'server.pid'); // tells deploy/account-machines.js that the server is running
 
 let ticketKey;
 try {
@@ -191,6 +193,8 @@ try {
 
 // xuid (16 uppercase hex) -> { xuid, gamertag, tokenHash, created, port }. port: the game it was made with (see
 // clientOf). Every account made before the server knew of other ports was made by Halo 3 Online's own game.
+// devices: the machines linked to the account since, oldest first: [{ id, platform, tokenHash }]. The first machine's
+// sign-in stays in tokenHash, where a server from before linking looks for it, and its platform is the account's.
 const accounts = new Map();
 try {
     for (const a of JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8'))) {
@@ -202,10 +206,11 @@ try {
     if (e.code !== 'ENOENT')
         throw e;
 }
-const byToken = new Map(); // tokenHash -> account
+const byToken = new Map(); // tokenHash -> account, for every machine of the account
 const byName = new Map(); // lower-case gamertag -> account
 for (const a of accounts.values()) {
-    byToken.set(a.tokenHash, a);
+    for (const machine of [a, ...(a.devices || [])])
+        byToken.set(machine.tokenHash, a);
     byName.set(a.gamertag.toLowerCase(), a);
 }
 
@@ -215,10 +220,29 @@ function saveAccounts() {
         return;
     saveTimer = setTimeout(() => {
         saveTimer = null;
-        const tmp = ACCOUNTS_FILE + '.tmp';
-        fs.writeFileSync(tmp, JSON.stringify([...accounts.values()], null, 1), { mode: 0o600 });
-        fs.renameSync(tmp, ACCOUNTS_FILE);
+        writeAccountsFile();
     }, 200);
+}
+// flush: on the disk itself before this returns, so not even a power cut undoes it.
+function writeAccountsFile(flush = false) {
+    const tmp = ACCOUNTS_FILE + '.tmp';
+    const fd = fs.openSync(tmp, 'w', 0o600);
+    try {
+        fs.writeFileSync(fd, JSON.stringify([...accounts.values()], null, 1));
+        if (flush)
+            fs.fsyncSync(fd);
+    } finally {
+        fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, ACCOUNTS_FILE);
+    if (flush && process.platform !== 'win32') {
+        const parent = fs.openSync(DATA_DIR, 'r');
+        try {
+            fs.fsyncSync(parent);
+        } finally {
+            fs.closeSync(parent);
+        }
+    }
 }
 
 // Player statistics (EXP, games played, games won): xuid -> { view id -> { column id -> number } }, the leaderboard
@@ -444,6 +468,11 @@ for (const signal of ['SIGTERM', 'SIGINT'])
             clearTimeout(betaUseTimer);
             writeBetaUseFile();
         }
+        if (saveTimer) {
+            clearTimeout(saveTimer);
+            writeAccountsFile();
+        }
+        fs.rmSync(PID_FILE, { force: true });
         process.exit(0);
     });
 
@@ -471,6 +500,49 @@ function newXuid() {
         const xuid = '0009' + low;
         if (!accounts.has(xuid) && !low.startsWith('B070')) // 0009B070...: the game's bots
             return xuid;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Saves: what the launcher carries from one machine of an account to the next. Each item is one file the server never
+// looks inside, DATA_DIR/saves/<xuid>/<item>.<version>.<when it changed, ms>.zip. Its name says all there is to know,
+// so one rename puts a new version in place. An empty file: the player's copy was deleted.
+const SAVES_DIR = path.join(DATA_DIR, 'saves');
+const SAVE_ITEMS = { settings: 64 * 1024, checkpoints: (5 * 1024 - 64) * 1024 }; // the most each may hold: 5 MB together
+const SAVES_MAX_BYTES = +(process.env.SAVES_MAX_BYTES || 1536 * 1024 * 1024); // everybody's
+const saves = new Map(); // xuid -> { item: { version, changed, size } }
+let savesBytes = 0; // stored, and room for the uploads arriving now
+const saveFile = (xuid, item, { version, changed }) => path.join(SAVES_DIR, xuid, `${item}.${version}.${changed}.zip`);
+const saveOf = (xuid, item) => (saves.get(xuid) || {})[item] || null;
+fs.mkdirSync(SAVES_DIR, { recursive: true, mode: 0o700 });
+function loadSaves(xuid) {
+    const kept = {};
+    for (const entry of fs.readdirSync(path.join(SAVES_DIR, xuid), { withFileTypes: true })) {
+        const { name } = entry;
+        const file = path.join(SAVES_DIR, xuid, name);
+        if (!entry.isFile())
+            continue;
+        if (/^[0-9a-f]{16}\.part$/.test(name))
+            fs.rmSync(file); // an upload cut short
+        const m = /^([a-z-]+)\.(\d+)\.(\d+)\.zip$/.exec(name);
+        if (!m)
+            continue;
+        const item = { version: +m[2], changed: +m[3], size: fs.statSync(file).size };
+        const other = kept[m[1]];
+        if (!other || other.version < item.version)
+            kept[m[1]] = item;
+        if (other) // a stop between putting a new version in place and deleting the one before
+            fs.rmSync(saveFile(xuid, m[1], other.version < item.version ? other : item));
+    }
+    saves.set(xuid, kept);
+    for (const item of Object.values(kept))
+        savesBytes += item.size;
+}
+for (const xuid of fs.readdirSync(SAVES_DIR).filter((name) => /^[0-9A-F]{16}$/i.test(name))) {
+    try {
+        loadSaves(xuid);
+    } catch (e) {
+        log('saves not read:', xuid, e.code || e.message);
     }
 }
 
@@ -513,7 +585,8 @@ setInterval(() => {
 // ---------------------------------------------------------------------------------------------------------------
 // in-memory state: online consoles, sessions, relay registrations
 
-// xuid -> { xuid, gamertag, machineId, mac, lastSeen, sponsor, title }
+// xuid -> { xuid, gamertag, machineId, mac, lastSeen, sponsor, title, signIn }. signIn: the hash of the sign-in that
+// registered it, which tells one machine of an account from another.
 const players = new Map();
 // SID -> session (see createSession)
 const sessions = new Map();
@@ -545,20 +618,44 @@ class HttpError extends Error {
     }
 }
 
+// The account a request is signed in to, or null. req.signIn: the hash of the sign-in it used.
+function findAccount(req) {
+    const m = /^Bearer (\S+)$/.exec(req.headers.authorization || '');
+    req.signIn = m ? sha256(m[1]) : null;
+    return byToken.get(req.signIn) || null;
+}
+
 function authAccount(req, required = true) {
-    const h = req.headers.authorization || '';
-    const m = /^Bearer (\S+)$/.exec(h);
-    if (!m) {
-        if (required)
-            throw new HttpError(401, 'unauthorized', 'Sign in again.');
-        return null;
-    }
-    const account = byToken.get(sha256(m[1]));
+    const account = findAccount(req);
     if (!account && required)
-        throw new HttpError(401, 'unauthorized', 'Your sign-in was not recognised.');
+        throw new HttpError(401, 'unauthorized', req.signIn ? 'Your sign-in was not recognised.' : 'Sign in again.');
     if (account)
         noteClient(account, req);
-    return account || null;
+    return account;
+}
+
+// For the launcher's own calls. Not authAccount: that notes which game an account plays with, and a launcher is not
+// a game.
+function launcherAccount(req) {
+    const account = findAccount(req);
+    if (!account)
+        throw new HttpError(401, 'unauthorized', 'Your sign-in was not recognised.');
+    return account;
+}
+
+// One machine of an account plays online at a time: while the sign-in that registered the player is online, the
+// account's other sign-ins are refused. routePlayers says when another machine takes over.
+const heldElsewhere = (req, xuid) => !!online(xuid) && players.get(xuid).signIn !== req.signIn;
+// Sign-ins that may take their account over. The game signs in (POST /accounts) at every start, and its next newInstance
+// uses that up: a game that was refused sends newInstance again a minute later, and that is not a new start. In memory:
+// after a restart of the server a game waits until the account is free, or is started again.
+const mayTakeOver = new Set();
+const otherMachine = () => new HttpError(409, 'other_machine', 'This account is online on another machine.');
+function authPlaying(req) {
+    const account = authAccount(req);
+    if (heldElsewhere(req, account.xuid))
+        throw otherMachine();
+    return account;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -652,6 +749,7 @@ function routeAccounts(req, body) {
         throw new HttpError(401, 'unauthorized', 'Your sign-in was not recognised.');
     const wanted = typeof body.gamertag === 'string' ? body.gamertag.trim() : '';
     if (presented) {
+        mayTakeOver.add(req.signIn);
         // A name given by the server's owner (deploy/rename-account.js) stays: the game keeps sending the old one,
         // and gets the new one back, which it then saves and uses.
         if (presented.nameLocked)
@@ -690,6 +788,290 @@ function routeAccounts(req, body) {
     log('account created', account.xuid, JSON.stringify(account.gamertag), account.port);
     noteClient(account, req);
     return [201, { xuid: account.xuid, gamertag: account.gamertag, token }];
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// One account on several machines, for the launcher. A machine that has the account gets a code (link/start), the new
+// one sends it with the hash of a sign-in it made itself (link/join), both show the same number, and the first machine
+// approves or cancels (link/answer). Codes wait in memory: a restart only means starting again.
+const LINK_MS = +(process.env.LINK_MS || 5 * 60000);
+const LINK_WRONG_CODES = 10; // an hour, per address
+const MAX_MACHINES = 10; // per account, with the first
+const LINK_LETTERS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // the launcher's: none that look alike
+// code -> { account, by: the sign-in that asked for it, expires } and, once joined, { number, platform, tokenHash },
+// and, once answered, { approved }
+const links = new Map();
+
+const machinesOf = (account) =>
+    [{ id: 'first', platform: account.platform || null, tokenHash: account.tokenHash }, ...(account.devices || [])];
+const isPlatform = (x) => ['windows', 'mac', 'linux'].includes(x);
+
+// An account's linked machines, on disk before the reply, or unchanged.
+function setDevices(account, devices) {
+    const before = { devices: account.devices, nameLocked: account.nameLocked };
+    // nameLocked: an old profile on one of the machines must not rename the account back
+    Object.assign(account, { devices, nameLocked: true });
+    try {
+        writeAccountsFile(true);
+    } catch (e) {
+        Object.assign(account, before);
+        throw e;
+    }
+}
+
+function routeLinkStart(req, body) {
+    const account = launcherAccount(req);
+    const { platform } = body; // the game never says, so this is how the first machine's becomes known
+    if (platform !== undefined && !isPlatform(platform))
+        throw new HttpError(400, 'invalid', 'Unknown platform.');
+    if (platform && req.signIn === account.tokenHash && account.platform !== platform) {
+        account.platform = platform;
+        saveAccounts();
+    }
+    for (const [code, link] of links)
+        if (link.by === req.signIn || link.expires <= now())
+            links.delete(code);
+    let code;
+    do
+        code = Array.from(crypto.randomBytes(6), (b) => LINK_LETTERS[b & 31]).join('');
+    while (links.has(code));
+    links.set(code, { account, by: req.signIn, expires: now() + LINK_MS });
+    return [200, { code, seconds: Math.floor(LINK_MS / 1000) }];
+}
+
+function routeLinkJoin(req, body) {
+    const code = typeof body.code === 'string' ? body.code.trim().toUpperCase() : '';
+    const { platform, tokenHash } = body;
+    if (!isPlatform(platform) || typeof tokenHash !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(tokenHash))
+        throw new HttpError(400, 'invalid', 'platform and tokenHash are required.');
+    let link = links.get(code);
+    if (link && (link.expires <= now() || link.approved === false))
+        link = undefined;
+    if (!link || link.tokenHash !== tokenHash) { // not a repeat of a join already made
+        const wrong = 'link ' + req.clientIp;
+        if (betaGuessing(wrong, false) >= LINK_WRONG_CODES)
+            throw new HttpError(429, 'slow_down', 'Too many wrong codes. Wait an hour and try again.');
+        if (!link) {
+            betaGuessing(wrong, true);
+            throw new HttpError(404, 'not_found', 'That code is wrong or has expired.');
+        }
+        if (link.tokenHash || byToken.has(tokenHash))
+            throw new HttpError(409, 'used', 'That code has already been used.');
+        Object.assign(link, { platform, tokenHash, number: String(crypto.randomInt(1000000)).padStart(6, '0') });
+    }
+    return [200, { number: link.number, name: link.account.gamertag, xuid: link.account.xuid }];
+}
+
+function routeLinkAnswer(req, body) {
+    const account = launcherAccount(req);
+    const { number, approve } = body;
+    if (typeof number !== 'string' || typeof approve !== 'boolean')
+        throw new HttpError(400, 'invalid', 'number and approve are required.');
+    const link = [...links.values()].find((l) => l.by === req.signIn && l.number === number && l.expires > now());
+    const answered = link && link.approved !== undefined;
+    if (!link || (answered ? link.approved !== approve : approve && byToken.has(link.tokenHash)))
+        throw new HttpError(404, 'not_found', 'No such request.');
+    if (!answered) {
+        if (approve) {
+            if (machinesOf(account).length >= MAX_MACHINES)
+                throw new HttpError(409, 'too_many_machines', 'This account has as many machines as it can. Remove one first.');
+            if (!requestAllowed('link ' + account.xuid)) // 20 an hour
+                throw new HttpError(429, 'slow_down', 'Too many machines linked. Wait an hour and try again.');
+            const machine = { id: crypto.randomBytes(8).toString('hex'), platform: link.platform, tokenHash: link.tokenHash };
+            setDevices(account, [...(account.devices || []), machine]);
+            byToken.set(machine.tokenHash, account);
+            log('machine linked', account.xuid, machine.platform);
+        }
+        link.approved = approve;
+    }
+    return [200, {}];
+}
+
+function routeDevices(req) {
+    const account = launcherAccount(req);
+    const machines = machinesOf(account);
+    const mine = machines.findIndex((x) => x.tokenHash === req.signIn);
+    const asked = [...links.values()].find((l) => l.by === req.signIn && l.number && l.approved === undefined &&
+        l.expires > now());
+    return [200, {
+        xuid: account.xuid, name: account.gamertag,
+        machines: machines.map(({ id, platform }, i) => ({ id, platform, you: i === mine, canRemove: i > mine })),
+        ...(asked ? { request: { number: asked.number, platform: asked.platform } } : {}),
+    }];
+}
+
+// A machine removes any linked after it. One that is not there was removed already.
+function routeDeviceRemove(req, body) {
+    const account = launcherAccount(req);
+    if (typeof body.id !== 'string' || !body.id)
+        throw new HttpError(400, 'invalid', 'id is required.');
+    const machines = machinesOf(account);
+    const mine = machines.findIndex((x) => x.tokenHash === req.signIn);
+    const at = machines.findIndex((x) => x.id === body.id);
+    if (at >= 0) {
+        if (at <= mine)
+            throw new HttpError(403, 'forbidden', 'This machine cannot remove that one.');
+        const removed = machines[at];
+        setDevices(account, account.devices.filter((x) => x !== removed));
+        byToken.delete(removed.tokenHash);
+        mayTakeOver.delete(removed.tokenHash);
+        if ((players.get(account.xuid) || {}).signIn === removed.tokenHash) {
+            leaveSessions(account.xuid);
+            players.delete(account.xuid);
+        }
+        log('machine removed', account.xuid, removed.platform);
+    }
+    return [200, {}];
+}
+
+function leaveSessions(xuid) {
+    for (const [sid, s] of sessions) {
+        s.members.delete(xuid);
+        if (s.hostXuid === xuid)
+            deleteSession(sid, 'machine changed');
+    }
+}
+
+// ---- saves (see SAVES_DIR)
+
+const TRANSFERS = 2; // uploads and downloads at a time, per account
+const TRANSFER_IDLE_MS = +(process.env.TRANSFER_IDLE_MS || 60000); // one that stands still this long is closed
+const DAILY_DOWNLOADS = 30 * 1024 * 1024; // per account; settings are tiny and have as much again
+const transfers = new Map(); // xuid -> how many now
+let downloads = { day: '', bytes: new Map() }; // today's: xuid -> bytes sent
+
+function routeSaves(req) {
+    const account = launcherAccount(req);
+    return [200, { items: Object.fromEntries(Object.entries(saves.get(account.xuid) || {}).map(([item, kept]) =>
+        [item, { version: kept.version, age: Math.max(0, Math.floor((now() - kept.changed) / 1000)), size: kept.size,
+            deleted: kept.size === 0 }])) }];
+}
+
+async function sendSave(req, res, account, item) {
+    const kept = saveOf(account.xuid, item);
+    if (!kept)
+        throw new HttpError(404, 'not_found', 'Nothing is saved.');
+    const day = new Date().toISOString().slice(0, 10);
+    if (downloads.day !== day)
+        downloads = { day, bytes: new Map() };
+    const today = downloads.bytes;
+    if ((today.get(account.xuid) || 0) + kept.size > DAILY_DOWNLOADS * (item === 'settings' ? 2 : 1))
+        throw new HttpError(429, 'slow_down', 'Too many downloads today. Try again tomorrow.');
+    // opened at once: a newer version may take its place while this one is being sent
+    const fd = fs.openSync(saveFile(account.xuid, item, kept), 'r');
+    res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': kept.size, 'X-Version': kept.version,
+        'Cache-Control': 'private, no-store' });
+    const { socket } = req, before = socket.bytesWritten;
+    await pipeline(fs.createReadStream('', { fd }), res).catch(() => {}); // the launcher went away
+    const sent = socket.bytesWritten - before; // not the whole file, when it did
+    countOut(sent);
+    today.set(account.xuid, (today.get(account.xuid) || 0) + sent);
+}
+
+async function receiveSave(req, account, item) {
+    const { xuid } = account;
+    const arrived = now();
+    const [base, ago] = ['x-base-version', 'x-changed-seconds'].map((name) => req.headers[name] || '');
+    if (!/^\d{1,15}$/.test(base) || !/^\d{1,15}$/.test(ago))
+        throw new HttpError(400, 'invalid', 'X-Base-Version and X-Changed-Seconds are required.');
+    if (req.headers['content-length'] === undefined) // never take a request without a body for a deletion
+        throw new HttpError(411, 'length_required', 'Content-Length is required.');
+    const size = +req.headers['content-length'];
+    const disk = await fs.promises.statfs(SAVES_DIR);
+    const checkVersion = () => {
+        const version = (saveOf(xuid, item) || { version: 0 }).version;
+        if (version !== +base) {
+            const refusal = new HttpError(409, 'newer', 'The server has a newer version.');
+            refusal.body.version = version;
+            throw refusal;
+        }
+    };
+    checkVersion();
+    if (size > SAVE_ITEMS[item])
+        throw new HttpError(413, 'payload_too_large', 'Too large to keep.');
+    // Settings are tiny, and go through even when the server is full. So does anything smaller than it replaces.
+    const had = (saveOf(xuid, item) || { size: 0 }).size;
+    if (item !== 'settings' && ((size > had && savesBytes + size - had > SAVES_MAX_BYTES) ||
+        (size && disk.bavail * disk.bsize - size < BOT_DATA_DISK_RESERVE)))
+        throw new HttpError(507, 'full', 'The server has no room for more saves.');
+
+    // Straight to disk as it arrives. Two uploads may arrive together: the first one finished counts.
+    const tmp = path.join(SAVES_DIR, xuid, crypto.randomBytes(8).toString('hex') + '.part');
+    let old, kept;
+    savesBytes += size;
+    try {
+        await fs.promises.mkdir(path.dirname(tmp), { recursive: true, mode: 0o700 });
+        const handle = await fs.promises.open(tmp, 'wx', 0o600);
+        try {
+            await handle.writeFile(req);
+            await handle.sync();
+        } finally {
+            await handle.close();
+        }
+        // from here to the new version in place, nothing else runs
+        if (byToken.get(req.signIn) !== account)
+            throw new HttpError(401, 'unauthorized', 'This machine was removed.');
+        checkVersion();
+        old = saveOf(xuid, item);
+        // Numbers follow the clock (ms): should an account's saves be deleted (deploy/account-machines.js), the next
+        // ones never repeat a number a machine still remembers.
+        const next = { version: Math.max(now(), old ? old.version + 1 : 0),
+            changed: Math.max(0, arrived - ago * 1000), size };
+        fs.renameSync(tmp, saveFile(xuid, item, next));
+        kept = next;
+        saves.set(xuid, { ...saves.get(xuid), [item]: kept });
+        savesBytes -= old ? old.size : 0;
+    } catch (e) {
+        throw ['ECONNRESET', 'ERR_STREAM_PREMATURE_CLOSE'].includes(e.code)
+            ? new HttpError(400, 'invalid', 'The upload was cut short.') : e;
+    } finally {
+        if (!kept) {
+            savesBytes -= size;
+            await fs.promises.rm(tmp, { force: true });
+        }
+    }
+    if (process.platform !== 'win32') {
+        const parent = await fs.promises.open(path.dirname(tmp), 'r');
+        try {
+            await parent.sync();
+        } finally {
+            await parent.close();
+        }
+    }
+    if (old)
+        await fs.promises.rm(saveFile(xuid, item, old), { force: true });
+    return [200, { version: kept.version }];
+}
+
+// GET and PUT /sync/v1/<item>, apart from the other calls: these bodies never wait in memory.
+async function serveSave(req, res, path0) {
+    const item = path0.slice('/sync/v1/'.length);
+    let status, body;
+    req.socket.setTimeout(TRANSFER_IDLE_MS); // Node closes it then; the next request on it sets its own
+    try {
+        if (!Object.hasOwn(SAVE_ITEMS, item) || (req.method !== 'GET' && req.method !== 'PUT'))
+            throw new HttpError(404, 'not_found', 'No such route.');
+        const account = launcherAccount(req);
+        const running = transfers.get(account.xuid) || 0;
+        if (running >= TRANSFERS)
+            throw new HttpError(429, 'slow_down', 'Two transfers are already running. Try again in a moment.');
+        transfers.set(account.xuid, running + 1);
+        try {
+            if (req.method === 'GET')
+                return await sendSave(req, res, account, item);
+            [status, body] = await receiveSave(req, account, item);
+        } finally {
+            const left = transfers.get(account.xuid) - 1;
+            left ? transfers.set(account.xuid, left) : transfers.delete(account.xuid);
+        }
+    } catch (e) {
+        [status, body] = apiFailure(req, e);
+        // Take in what is still coming, so the launcher gets to read why it was refused
+        if (!req.complete && !req.destroyed && !(+req.headers['content-length'] > 2 * SAVE_ITEMS.checkpoints))
+            await new Promise((done) => req.on('end', done).on('close', done).resume());
+    }
+    apiReply(req, res, path0, status, body);
 }
 
 const NOTICE_FILE = path.join(DATA_DIR, 'notice.json');
@@ -1111,6 +1493,12 @@ function routePlayers(req, body, res) {
     if (guest === 0) {
         if (!account || account.xuid !== xuid)
             throw new HttpError(401, 'unauthorized', 'Sign in again.');
+        // Starting the game on another machine takes the account over, unless it is in a lobby or a match.
+        const starting = body.newInstance === true && mayTakeOver.delete(req.signIn);
+        if (heldElsewhere(req, xuid) && (!starting || sessionsOf(xuid).size))
+            throw otherMachine();
+        if (players.has(xuid) && players.get(xuid).signIn !== req.signIn)
+            leaveSessions(xuid); // what the machine before this one left behind
     } else {
         // a guest: its sponsor must be online from the same console
         const sponsor = players.get(sponsorOf(xuid));
@@ -1128,6 +1516,7 @@ function routePlayers(req, body, res) {
     players.set(xuid, {
         xuid, gamertag, machineId, title, mac: upper(body.macAddress || ''), lastSeen: now(),
         sponsor: guest === 0 ? null : sponsorOf(xuid), ip: plainIp(req.clientIp),
+        signIn: guest === 0 ? req.signIn : null,
         ...(guest === 0 ? playerActivity(body.activity, players.get(xuid)) : {}),
     });
     if (guest !== 0) return [200, {}];
@@ -1184,7 +1573,7 @@ function checkTicket(ticket, xuid) {
 }
 
 function routeRelayTicket(req) {
-    const account = authAccount(req);
+    const account = authPlaying(req);
     return [200, { ticket: relayTicket(account.xuid), ttlSeconds: TICKET_TTL_S }];
 }
 
@@ -1239,7 +1628,7 @@ function hostFields(s, body) {
 }
 
 function routeCreate(req, body) {
-    const account = authAccount(req);
+    const account = authPlaying(req);
     const sid = upper(body.sessionId || '');
     if (!HEX16.test(sid))
         throw new HttpError(400, 'invalid', 'sessionId is required.');
@@ -1788,7 +2177,8 @@ function routeStatsRead(body) {
 }
 
 function routeSession(req, sid, action, body) {
-    const account = authAccount(req);
+    // a finished match counts whichever machine is online by now
+    const account = action === 'stats' ? authAccount(req) : authPlaying(req);
     switch (action) {
     case 'modify': {
         const s = sessionFor(sid);
@@ -1951,7 +2341,7 @@ function searchSkillRank(want, props) {
 // answering QoS probes. Closer-skill lobbies come first (in-range, then skill band), fuller lobbies first within a
 // band, and out-of-range lobbies are still returned after closer ones so high-skill players can always widen.
 function routeSearch(req, body) {
-    const account = authAccount(req);
+    const account = authPlaying(req);
     const want = propsMap(body.properties);
     const wantCtx = propsMap(body.contexts);
     const numUsers = Math.max(1, +body.numUsers || 1);
@@ -3042,9 +3432,7 @@ function betaChannels(admin, entry) {
 
 // The account and the code of a request, or a refusal. The first account to use a code keeps it.
 function betaAccess(req, rawCode) {
-    // Not authAccount: that notes which game an account plays with, and a launcher is not a game.
-    const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization || '');
-    const account = bearer && byToken.get(sha256(bearer[1]));
+    const account = findAccount(req); // a launcher's call: see launcherAccount
     if (!account)
         throw new HttpError(401, 'unauthorized', 'Play Halo 3 Online once with this gamertag, then enter the code again.');
     const code = betaCode(rawCode);
@@ -3379,11 +3767,11 @@ async function handleApi(req, res, raw) {
         if (other && other.title !== (req.title || TITLE))
             throw new HttpError(404, 'not_found', 'No such session.'); // the other game's session
         if (!sm[2] && m === 'GET') {
-            authAccount(req);
+            authPlaying(req);
             return [200, full(sessionFor(sid))];
         }
         if (!sm[2] && m === 'DELETE') {
-            const account = authAccount(req);
+            const account = authPlaying(req);
             const s = sessions.get(sid);
             if (s) {
                 requireHost(account, s);
@@ -3410,11 +3798,53 @@ async function handleApi(req, res, raw) {
         return routeInvites(req, im[1], body);
     if (p.startsWith('/beta/v1/'))
         return routeBeta(req, m, p, url, body);
+    if (m === 'POST' && p === '/account/v1/link/start')
+        return routeLinkStart(req, body);
+    if (m === 'POST' && p === '/account/v1/link/join')
+        return routeLinkJoin(req, body);
+    if (m === 'POST' && p === '/account/v1/link/answer')
+        return routeLinkAnswer(req, body);
+    if (m === 'GET' && p === '/account/v1/devices')
+        return routeDevices(req);
+    if (m === 'POST' && p === '/account/v1/devices/remove')
+        return routeDeviceRemove(req, body);
+    if (m === 'GET' && p === '/sync/v1')
+        return routeSaves(req);
     throw new HttpError(404, 'not_found', 'No such route.');
+}
+
+// what a call that failed answers: [status, body]
+function apiFailure(req, e) {
+    if (e instanceof HttpError)
+        return [e.status, e.body];
+    log('error', req.method, req.url, e.stack);
+    return [500, { error: 'server_error', detail: 'Server error.' }];
+}
+
+function apiReply(req, res, path0, status, body) {
+    const text = JSON.stringify(body);
+    const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) };
+    if (/^\/(?:xlive\/v1\/social|account|sync)\//.test(path0) || path0 === '/xlive/v1/invites/poll')
+        headers['Cache-Control'] = 'private, no-store';
+    if (path0 === '/status' || path0.startsWith('/web/')) {
+        // public, read-only numbers the website (halo3online.net) reads from the visitor's browser
+        headers['Access-Control-Allow-Origin'] = '*';
+        headers['Cache-Control'] = 'public, max-age=30';
+    }
+    res.writeHead(status, headers);
+    res.end(text);
+    countOut(text.length + 120);
+    if (VERBOSE)
+        log('api', req.clientIp, req.method, req.url, status);
 }
 
 const apiHandler = (req, res) => {
     const path0 = String(req.url || '').split('?')[0];
+    req.clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+    if (path0.startsWith('/sync/v1/')) {
+        serveSave(req, res, path0).catch((e) => log('error', req.method, path0, e.stack));
+        return;
+    }
     req.managerAction = MANAGER_ROUTE.exec(path0)?.[1];
     if (req.managerAction) {
         res.setHeader('Cache-Control', 'no-store');
@@ -3471,7 +3901,6 @@ const apiHandler = (req, res) => {
         }
     });
     req.on('end', async () => {
-        req.clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
         let status, body;
         try {
             if (req.managerAction) {
@@ -3491,29 +3920,9 @@ const apiHandler = (req, res) => {
             else
                 [status, body] = await handleApi(req, res, Buffer.concat(chunks).toString('utf8'));
         } catch (e) {
-            if (e instanceof HttpError) {
-                status = e.status;
-                body = e.body;
-            } else {
-                log('error', req.method, req.url, e.stack);
-                status = 500;
-                body = { error: 'server_error', detail: 'Server error.' };
-            }
+            [status, body] = apiFailure(req, e);
         }
-        const text = JSON.stringify(body);
-        const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) };
-        if (path0.startsWith('/xlive/v1/social/') || path0 === '/xlive/v1/invites/poll')
-            headers['Cache-Control'] = 'private, no-store';
-        if (path0 === '/status' || path0.startsWith('/web/')) {
-            // public, read-only numbers the website (halo3online.net) reads from the visitor's browser
-            headers['Access-Control-Allow-Origin'] = '*';
-            headers['Cache-Control'] = 'public, max-age=30';
-        }
-        res.writeHead(status, headers);
-        res.end(text);
-        countOut(text.length + 120);
-        if (VERBOSE)
-            log('api', req.clientIp, req.method, req.url, status);
+        apiReply(req, res, path0, status, body);
     });
 };
 const api = TLS_CERT
@@ -4795,7 +5204,10 @@ setInterval(() => {
     }
 }, 10000).unref();
 
-api.listen(API_PORT, API_HOST, () => log(`api on ${TLS_CERT ? 'https' : 'http'}://${API_HOST}:${API_PORT}`));
+api.listen(API_PORT, API_HOST, () => {
+    fs.writeFile(PID_FILE, String(process.pid), (e) => e && log('server.pid not written:', e.message));
+    log(`api on ${TLS_CERT ? 'https' : 'http'}://${API_HOST}:${API_PORT}`);
+});
 relay.bind(RELAY_PORT, () => log(`relay on udp ${RELAY_PORT}`));
 storage.listen(STORAGE_PORT, () => log(`title storage on tcp ${STORAGE_PORT} from ${STORAGE_DIR}`));
 for (const s of [api, storage])
