@@ -224,6 +224,14 @@ port_dword PORT_MS_ABI port_storage_data_write(const char *name, const void *dat
     return port_host_write_file_atomic(path, data, size);
 }
 
+port_dword PORT_MS_ABI port_storage_data_write_unflushed(const char *name, const void *data, port_dword size)
+{
+    char path[PORT_STORAGE_PATH];
+    if (!port_storage_data_file(name, path))
+        return PORT_ERROR_PATH_NOT_FOUND;
+    return port_host_write_file_unflushed(path, data, size);
+}
+
 port_dword PORT_MS_ABI port_storage_data_set_aside(const char *name)
 {
     static const char suffix[] = ".corrupt";

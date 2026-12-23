@@ -3139,7 +3139,11 @@ void main_loop()
         simulation_netstats_phase(_net_render_wait);
         if (pace_publication)
             rasterizer_main_wait_for_render_completion(16);
-        if (!disable_main_loop_throttle && frame == last_frame && !wall_clock) {
+        // The wait below returns at once when a late frame left its event set. main_time_update then waited with this
+        // frame's input already read, and so did every frame after it.
+        const bool waited = !wall_clock && !disable_main_loop_throttle && main_render_thread_enabled() &&
+            main_time_wait_for_frame();
+        if (!waited && !disable_main_loop_throttle && frame == last_frame && !wall_clock) {
 #else
         if (!disable_main_loop_throttle && frame == last_frame) {
 #endif

@@ -32,5 +32,28 @@ int main(void)
     CHECK(port_linux_playstation_hid_button(8, 1, 0) == PORT_JS_DIGITAL_RT);
     CHECK(port_linux_playstation_hid_button(14, 1, 1) == 0);
     CHECK(port_linux_playstation_hid_button(15, 1, 1) == 0);
+
+    // Keyboard and mouse play with a joystick that is not a gamepad: four players look for a controller every two
+    // seconds. Ten minutes of that must open the device once.
+    port_js_node node = {0};
+    int opens = 0;
+    for (unsigned look = 0; look < 300 * PORT_INPUT_USER_COUNT; ++look)
+        if (port_js_should_open(&node, 700, 1000, 5)) {
+            ++opens;
+            port_js_rejected(&node, 1);
+        }
+    CHECK(opens == 1);
+    // A replug, and a permission granted later (same inode, new change time), are looked at again.
+    CHECK(port_js_should_open(&node, 701, 1000, 5));
+    port_js_rejected(&node, 1);
+    CHECK(!port_js_should_open(&node, 701, 1000, 5));
+    CHECK(port_js_should_open(&node, 701, 1000, 6));
+    // An open that fails is tried a few more times, then left alone until the node changes.
+    for (opens = 0; port_js_should_open(&node, 702, 1, 0) && opens < 100; ++opens)
+        port_js_rejected(&node, 0);
+    CHECK(opens == PORT_JS_OPEN_TRIES);
+    CHECK(port_js_should_open(&node, 702, 2, 0));
+    // A gamepad is never rejected, so it can be opened whenever a player needs one.
+    CHECK(port_js_should_open(&node, 703, 3, 0) && port_js_should_open(&node, 703, 3, 0));
     return 0;
 }

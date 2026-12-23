@@ -43,6 +43,7 @@ enum port_setting {
     PORT_SETTING_FPS_CAP,       // [display] fps_cap        HALO3_FPS            0 (uncapped) | 30..1000          (live)
     PORT_SETTING_FRAME_INTERPOLATION, // [display] frame_interpolation HALO3_INTERPOLATE 0 | 1 (live)
     PORT_SETTING_VSYNC,         // [display] vsync          HALO3_VSYNC          auto | 1 | 0                     (live)
+    PORT_SETTING_VARIABLE_REFRESH, // [display] variable_refresh HALO3_VRR       0 | 1 (G-SYNC, FreeSync)         (live)
     PORT_SETTING_RENDERER,      // [display] renderer       HALO3_RENDERER       auto | vulkan | d3d12
     PORT_SETTING_DRAW_DISTANCE, // [display] draw_distance  HALO3_DRAW_DISTANCE  1 | 2 | 4                        (live)
     PORT_SETTING_ANISOTROPY,    // [display] anisotropy     HALO3_ANISOTROPY     0 | 4 | 8 | 16                   (live)
@@ -168,6 +169,7 @@ int port_config_window_mode(void);  // port_window_mode
 unsigned long port_config_fps_cap(void); // 0 uncapped, 30..1000
 PORT_MS_ABI int port_config_frame_interpolation(void);
 int port_config_vsync(void);        // -1 auto (on at 30 FPS, off above), 0 off, 1 on
+PORT_MS_ABI int port_config_variable_refresh(void); // 1: the display follows the game's frames (off by default)
 PORT_MS_ABI float port_config_draw_distance(void); // 1 original, 2 high, 4 ultra
 PORT_MS_ABI unsigned int port_config_anisotropy(void); // 0 original, 4, 8, 16
 PORT_MS_ABI unsigned int port_config_antialiasing(void); // 0 off (Halo 3's own), 1 fxaa, 2 smaa: pre-HUD, Vulkan only

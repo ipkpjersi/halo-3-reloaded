@@ -285,7 +285,7 @@ static void port_sync_parent(const char *path)
     }
 }
 
-static unsigned long write_and_close(int fd, const void *data, unsigned long size)
+static unsigned long write_and_close(int fd, const void *data, unsigned long size, int flush)
 {
     unsigned long done = 0;
     int err = 0;
@@ -299,24 +299,34 @@ static unsigned long write_and_close(int fd, const void *data, unsigned long siz
         }
         done += (unsigned long)n;
     }
-    if (err == 0 && fsync(fd) != 0)
+    if (err == 0 && flush && fsync(fd) != 0)
         err = errno;
     if (close(fd) != 0 && err == 0)
         err = errno;
     return port_file_error(err);
 }
 
-unsigned long port_host_write_file_durable(const char *path, const void *data, unsigned long size)
+static unsigned long write_file(const char *path, const void *data, unsigned long size, int flush)
 {
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
     if (fd < 0)
         return port_file_error(errno);
-    unsigned long error = write_and_close(fd, data, size);
+    unsigned long error = write_and_close(fd, data, size, flush);
     if (error != PORT_ERROR_SUCCESS)
         unlink(path);
-    else
+    else if (flush)
         port_sync_parent(path);
     return error;
+}
+
+unsigned long port_host_write_file_durable(const char *path, const void *data, unsigned long size)
+{
+    return write_file(path, data, size, 1);
+}
+
+unsigned long port_host_write_file_unflushed(const char *path, const void *data, unsigned long size)
+{
+    return write_file(path, data, size, 0);
 }
 
 unsigned long port_host_create_file_atomic(const char *path, const void *data, unsigned long size)
@@ -327,7 +337,7 @@ unsigned long port_host_create_file_atomic(const char *path, const void *data, u
     int fd = mkstemp(temporary);
     if (fd < 0)
         return port_file_error(errno);
-    unsigned long error = write_and_close(fd, data, size);
+    unsigned long error = write_and_close(fd, data, size, 1);
     if (error == PORT_ERROR_SUCCESS && renameat2(AT_FDCWD, temporary, AT_FDCWD, path, RENAME_NOREPLACE) == 0) {
         port_sync_parent(path);
         return PORT_ERROR_SUCCESS;

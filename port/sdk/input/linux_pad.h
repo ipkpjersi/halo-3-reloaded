@@ -51,4 +51,32 @@ static inline unsigned port_linux_playstation_hid_button(unsigned usage, int ana
     }
 }
 
+// The joystick fallback looks for controllers on the game's own thread. Opening a device can power it up and take
+// 100 ms or more, so a node that is not a gamepad is opened once, not every two seconds for each player. A replug or
+// a permission change gives the node a new inode or change time, and it is looked at again.
+enum { PORT_JS_OPEN_TRIES = 5 };
+typedef struct {
+    unsigned long long inode;
+    long long seconds, nanoseconds;
+    int failures;
+} port_js_node;
+
+static inline int port_js_should_open(port_js_node *node, unsigned long long inode, long long seconds,
+                                      long long nanoseconds)
+{
+    if (node->inode != inode || node->seconds != seconds || node->nanoseconds != nanoseconds) {
+        node->inode = inode;
+        node->seconds = seconds;
+        node->nanoseconds = nanoseconds;
+        node->failures = 0;
+    }
+    return node->failures < PORT_JS_OPEN_TRIES;
+}
+
+// `opened`: it answered and is not a gamepad. Otherwise the open failed, which may pass.
+static inline void port_js_rejected(port_js_node *node, int opened)
+{
+    node->failures = opened ? PORT_JS_OPEN_TRIES : node->failures + 1;
+}
+
 #endif

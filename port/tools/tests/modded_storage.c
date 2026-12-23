@@ -18,6 +18,10 @@ unsigned long port_host_write_file_durable(const char *p, const void *data, unsi
 {
     return port_host_write_file_atomic(p, data, n);
 }
+unsigned long port_host_write_file_unflushed(const char *p, const void *data, unsigned long n)
+{
+    return port_host_write_file_atomic(p, data, n);
+}
 unsigned long port_host_rename_file(const char *a, const char *b) { (void)a; (void)b; return ++unexpected_writes; }
 unsigned long port_host_remove_file(const char *p) { (void)p; return ++unexpected_writes; }
 unsigned long port_host_lock_file(const char *p) { (void)p; return ++unexpected_writes; }

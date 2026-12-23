@@ -121,6 +121,9 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
       "blend movement between simulation ticks above 30 FPS: 1 (on) or 0 (off)" },
     { k_section_display, "vsync", "HALO3_VSYNC", k_kind_choice, 1, 0, 0, k_vsync_modes, "auto",
       "vertical sync: auto (on only at 30 FPS), 1 (on) or 0 (off). On Windows, use 1 with a matching fps_cap for display pacing" },
+    { k_section_display, "variable_refresh", "HALO3_VRR", k_kind_flag, 1, 0, 0, 0, "0",
+      "for a G-SYNC or FreeSync display: 1 shows each frame when it is ready and, on Windows, stays just below the\n"
+      "display's refresh rate, or 0 (off). Turn it on in the graphics driver and the monitor too" },
     { k_section_display, "renderer", "HALO3_RENDERER", k_kind_choice, 0, 0, 0, k_renderers, "auto",
       PORT_RENDERER_COMMENT },
     { k_section_display, "draw_distance", "HALO3_DRAW_DISTANCE", k_kind_choice, 1, 0, 0, k_draw_distances, "2",
@@ -290,6 +293,7 @@ static int exported(int setting)
            setting != PORT_SETTING_EXTENDED_COLORS && setting != PORT_SETTING_MAIN_MENU_SCENE &&
            setting != PORT_SETTING_CROSSHAIR_POSITION && setting != PORT_SETTING_MIC_DEVICE &&
            setting != PORT_SETTING_MULTIPLAYER_MOTION &&
+           setting != PORT_SETTING_VARIABLE_REFRESH &&
            setting != PORT_SETTING_BOT_VOICE_FEEDBACK &&
            setting != PORT_SETTING_BOT_VOICE &&
            (setting < PORT_SETTING_VOLUME_MASTER || setting > PORT_SETTING_VOLUME_VOICE_CHAT) &&
@@ -344,6 +348,7 @@ static char g_file[CONFIG_FILE_MAX];
 static char g_text[CONFIG_TEXT_MAX];
 static unsigned int g_quality_cache[4];
 static unsigned long g_quality_revision;
+static unsigned long g_variable_refresh; // the revision it was read at, plus 1, and the value in the lowest bit
 
 static void config_lock(void)
 {
@@ -1300,6 +1305,7 @@ void port_config_init(void)
     if (g_config.initialized)
         return;
     __atomic_store_n(&g_quality_revision, 0ul, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_variable_refresh, 0ul, __ATOMIC_RELAXED);
     read_release_version();
     // 1. what the launch set, and the defaults
     for (int i = 0; i < PORT_SETTING_COUNT; i++) {
@@ -1622,6 +1628,18 @@ static int flag_now(int setting, int fallback)
     config_unlock();
     const int on = flag_of(value, length_of(value));
     return on >= 0 ? on : fallback;
+}
+
+// The frame clock asks many times a frame, on several threads: read again only after a change.
+PORT_MS_ABI int port_config_variable_refresh(void)
+{
+    const unsigned long revision = (port_config_revision() + 1) << 1;
+    unsigned long now = __atomic_load_n(&g_variable_refresh, __ATOMIC_RELAXED);
+    if ((now & ~1ul) != revision) {
+        now = revision | (flag_now(PORT_SETTING_VARIABLE_REFRESH, 0) > 0);
+        __atomic_store_n(&g_variable_refresh, now, __ATOMIC_RELAXED);
+    }
+    return (int)(now & 1);
 }
 
 PORT_MS_ABI int port_config_frame_interpolation(void) { return flag_now(PORT_SETTING_FRAME_INTERPOLATION, 1); }

@@ -3468,7 +3468,7 @@ static int live_pack_with_graph(const u8 *raw, u32 total, u32 base, u32 graph_st
     return live_pack_recording(raw, total, base, gz, cap, length);
 }
 
-// Atomic file writes protect each chunk independently. Confirm continuity before
+// A chunk is written without a flush, so it can be cut short. Check each one and the order before
 // packing the chain, including when talking to an older service.
 static int live_brec_chunk(const u8 *first, const u8 *chunk, u32 length, u32 ordinal)
 {

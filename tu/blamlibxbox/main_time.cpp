@@ -241,6 +241,24 @@ void main_time_throttle(__int64 target)
     main_time_update_throttle_sample(target);
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+// Above 30 frames a second, waits here for the blank main_time_update would otherwise wait for once input has been
+// read, so a frame uses input read after the wait and not up to a whole frame before it. True if it waited.
+bool main_time_wait_for_frame()
+{
+    bool waited = false;
+    while (port_d3d_frames_between_ticks() && main_time_is_throttled() &&
+        rasterizer_get_vblank_index() == g_main_time_globals->vblank_index) {
+        publish_waiting_gamestate();
+        void *event = g_synch_globals.events[3].handle;
+        if (event)
+            WaitForSingleObjectEx(event, 0xffffffff, 0);
+        waited = true;
+    }
+    return waited;
+}
+#endif
+
 #define MAIN_TIME_MAX(a, b) ((a) > (b) ? (a) : (b))
 #define MAIN_TIME_MIN(a, b) ((a) < (b) ? (a) : (b))
 // @address 0x98640 ?main_time_update@@YAMXZ
