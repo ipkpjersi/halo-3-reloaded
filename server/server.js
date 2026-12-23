@@ -963,10 +963,16 @@ async function sendSave(req, res, account, item) {
     res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': kept.size, 'X-Version': kept.version,
         'Cache-Control': 'private, no-store' });
     const { socket } = req, before = socket.bytesWritten;
-    await pipeline(fs.createReadStream('', { fd }), res).catch(() => {}); // the launcher went away
-    const sent = socket.bytesWritten - before; // not the whole file, when it did
-    countOut(sent);
-    today.set(account.xuid, (today.get(account.xuid) || 0) + sent);
+    // Reserve before yielding. A second request can arrive before the first pipeline settles.
+    today.set(account.xuid, (today.get(account.xuid) || 0) + kept.size);
+    try {
+        await pipeline(fs.createReadStream('', { fd }), res).catch(() => {}); // the launcher went away
+    } finally {
+        const sent = socket.bytesWritten - before;
+        // Return the unused part of an interrupted download without disturbing other reservations.
+        today.set(account.xuid, today.get(account.xuid) - kept.size + Math.min(sent, kept.size));
+        countOut(sent);
+    }
 }
 
 async function receiveSave(req, account, item) {

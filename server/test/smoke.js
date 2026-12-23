@@ -792,6 +792,15 @@ async function downloadLimits(a) {
     assert.ok(got > 25 * 1024 * 1024 && got <= 30 * 1024 * 1024, got + ' bytes in a day');
     const counted = await month() - before;
     assert.ok(Math.abs(counted - got / 1048576) < 2, `${got} bytes sent, counted as ${counted} MB`);
+    await restart();
+    for (let i = 0; i < 6; ++i)
+        assert.deepStrictEqual(await download(a, 'checkpoints'), [200, size]);
+    // Only one more 4 MiB download fits. Two open connections must share the same allowance.
+    await pause(100);
+    const pair = await Promise.all([download(a, 'checkpoints'), download(a, 'checkpoints')]);
+    assert.deepStrictEqual(pair.map(([code]) => code).sort(), [200, 429]);
+    assert.strictEqual(pair.find(([code]) => code === 200)[1], size);
+    assert.strictEqual((await download(a, 'checkpoints'))[0], 429);
     assert.deepStrictEqual(await download(a, 'settings'), [200, 500], 'settings still go through');
     const full = Buffer.alloc(64 * 1024);
     assert.strictEqual((await putSave(a, 'settings', await versionOf(a, 'settings'), full))[0], 200);
