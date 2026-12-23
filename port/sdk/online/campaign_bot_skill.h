@@ -13,13 +13,12 @@ struct s_bot_skill {
     float aim_gain;      // 1/s: how fast the crosshair closes on the aim point
     float aim_turn_rate; // rad/s cap on turning
     float lead_accuracy; // share of the shot's flight time it leads by
-    float react_ms;      // usual time to notice something
 };
 static const struct s_bot_skill k_bot_skill[4] = {
-    { 9.0f, 6.0f, 0.85f, 275.0f },
-    { 10.5f, 6.8f, 0.90f, 262.0f },
-    { 12.0f, 7.6f, 0.95f, 250.0f },
-    { 13.5f, 8.5f, 1.00f, 238.0f },
+    { 9.0f, 6.0f, 0.85f },
+    { 10.5f, 6.8f, 0.90f },
+    { 12.0f, 7.6f, 0.95f },
+    { 13.5f, 8.5f, 1.00f },
 };
 struct s_bot_hand {
     float steady;     // rad the crosshair wanders by on someone standing still

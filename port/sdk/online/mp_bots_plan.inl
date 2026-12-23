@@ -42,8 +42,15 @@ struct s_plan_fight {
     real_point3d enemy_pos;
     long tick;
 };
-static s_plan_sighting g_plan_seen[18][16]; // [side slot][enemy]
-static s_plan_fight g_plan_fights[16];      // [player]
+static s_plan_sighting g_plan_seen_live[18][16]; // [side slot][enemy]
+static s_plan_fight g_plan_fights_live[16];      // [player]
+static s_plan_fight g_plan_aims_live[16];        // [bot] who it has in its sights, this tick
+static const s_plan_sighting (*g_plan_seen_seen)[18][16] = &g_plan_seen_live;
+#define g_plan_seen (*g_plan_seen_seen)
+static const s_plan_fight (*g_plan_fights_seen)[16] = &g_plan_fights_live;
+#define g_plan_fights (*g_plan_fights_seen)
+static const s_plan_fight (*g_plan_aims_seen)[16] = &g_plan_aims_live;
+#define g_plan_aims (*g_plan_aims_seen)
 static long g_plan_tick = -1, g_plan_scan_tick = -1;
 
 // Sides that share what they see: teams (0..15), and the two sides of Infection or Juggernaut. -1: a free-for-all,
@@ -62,23 +69,16 @@ static void plan_note_sighting(int side, int enemy, const real_point3d &pos, lon
     int slot = plan_side_slot(side);
     if (slot < 0 || enemy < 0 || enemy >= 16)
         return;
-    s_plan_sighting &s = g_plan_seen[slot][enemy];
+    s_plan_sighting &s = g_plan_seen_live[slot][enemy];
     s.pos = pos;
     s.tick = now_tick > 0 ? now_tick : 1;
     s.weak = weak;
 }
 
 // True only when player slot `p` is present, has a live (non-hidden, non-dead) unit.
-// (In Halo 3, player_datum::unit_index can stay attached to a dying/ragdolling corpse for ~10-15 ticks.)
 static bool plan_player_alive(int p)
 {
-    if (p < 0 || p >= 16 || !g_obj_players[p].present || !g_obj_players[p].alive || g_obj_players[p].unit == NONE)
-        return false;
-    const object_datum *o = (const object_datum *)object_try_and_get_unsafe_and_verify_type(
-        g_obj_players[p].unit, _object_mask_unit);
-    if (!o || (o->flags & 1) != 0 || (o->damage_flags & (1 << 2)) != 0)
-        return false;
-    return true;
+    return p >= 0 && p < 16 && g_obj_players[p].present && g_obj_players[p].alive && g_obj_players[p].standing;
 }
 
 // The freshest the side knows of an enemy near a place: someone a teammate saw within `range` of it in the last
@@ -109,21 +109,34 @@ static bool plan_side_threat_near(int side, const real_point3d &place, float ran
 static void plan_scan_fights(long now_tick)
 {
     if (now_tick < g_plan_tick) {
-        memset(g_plan_seen, 0, sizeof(g_plan_seen));
-        memset(g_plan_fights, 0, sizeof(g_plan_fights));
+        memset(g_plan_seen_live, 0, sizeof(g_plan_seen_live));
+        memset(g_plan_fights_live, 0, sizeof(g_plan_fights_live));
         g_plan_scan_tick = -1;
     }
     g_plan_tick = now_tick;
+    for (int p = 0; p < 16; p++) {
+        const s_bot_brain &b = g_brains[p];
+        const int e = (b.target_player_index != NONE) ? (int)(b.target_player_index & 0xFFFF) : -1;
+        s_plan_fight &aim = g_plan_aims_live[p];
+        aim.enemy = -1;
+        if (g_obj_players[p].bot && b.alive && e >= 0 && e < 16 && now_tick >= b.target_lost_tick &&
+            now_tick - b.target_lost_tick <= 2)
+        {
+            aim.enemy = e;
+            aim.enemy_pos = b.last_known_enemy_pos;
+            aim.tick = now_tick;
+        }
+    }
     if (g_plan_scan_tick >= 0 && now_tick - g_plan_scan_tick < 6 && now_tick >= g_plan_scan_tick)
         return;
     g_plan_scan_tick = now_tick;
     for (int p = 0; p < 16; p++) {
-        if (g_plan_fights[p].tick != 0 &&
-            (now_tick < g_plan_fights[p].tick || now_tick - g_plan_fights[p].tick > 150 ||
-             !plan_player_alive(g_plan_fights[p].enemy)))
+        if (g_plan_fights_live[p].tick != 0 &&
+            (now_tick < g_plan_fights_live[p].tick || now_tick - g_plan_fights_live[p].tick > 150 ||
+             !plan_player_alive(g_plan_fights_live[p].enemy)))
         {
-            g_plan_fights[p].tick = 0;
-            g_plan_fights[p].enemy = -1;
+            g_plan_fights_live[p].tick = 0;
+            g_plan_fights_live[p].enemy = -1;
         }
         const s_obj_player &o = g_obj_players[p];
         if (!plan_player_alive(p))
@@ -164,9 +177,9 @@ static void plan_scan_fights(long now_tick)
         chest.z += 0.44f;
         if (!bot_has_los(eye, chest, my_ignore, their_ignore))
             continue;
-        g_plan_fights[p].enemy = best;
-        g_plan_fights[p].enemy_pos = best_pos;
-        g_plan_fights[p].tick = now_tick > 0 ? now_tick : 1;
+        g_plan_fights_live[p].enemy = best;
+        g_plan_fights_live[p].enemy_pos = best_pos;
+        g_plan_fights_live[p].tick = now_tick > 0 ? now_tick : 1;
         plan_note_sighting(o.side, best, best_pos, now_tick, tu && tu->object.shield_vitality <= 0.30f);
     }
 }
@@ -176,15 +189,11 @@ static bool plan_fight_of(int mate, long now_tick, int *enemy, real_point3d *ene
 {
     if (!plan_player_alive(mate))
         return false;
-    const s_bot_brain &b = g_brains[mate];
-    int bt = (b.target_player_index != NONE) ? (int)(b.target_player_index & 0xFFFF) : -1;
-    if (g_obj_players[mate].bot && b.alive && bt >= 0 && bt < 16 && plan_player_alive(bt) &&
-        g_obj_players[bt].side != g_obj_players[mate].side &&
-        now_tick >= b.target_lost_tick && now_tick - b.target_lost_tick <= 2)
-    {
-        *enemy = bt;
-        *enemy_pos = b.last_known_enemy_pos;
-        *tick = now_tick;
+    const s_plan_fight &aim = g_plan_aims[mate];
+    if (aim.enemy >= 0 && plan_player_alive(aim.enemy) && g_obj_players[aim.enemy].side != g_obj_players[mate].side) {
+        *enemy = aim.enemy;
+        *enemy_pos = aim.enemy_pos;
+        *tick = aim.tick;
         return true;
     }
     const s_plan_fight &f = g_plan_fights[mate];

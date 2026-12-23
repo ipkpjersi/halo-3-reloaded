@@ -2,7 +2,7 @@
 // auction. Opponent locations come from the same dated callouts as the coach.
 static void team_player_tick(int p, const unit_datum *unit, long now)
 {
-    auto &data = g_director.players[p];
+    auto &data = g_director_live.players[p];
     const auto &member = g_obj_players[p];
     data = {};
     data.reserved = member.bot && (bot_order_holds(p) || bot_ab_off(p, _bot_ab_objective));
@@ -386,7 +386,7 @@ static bool team_strategy(int side, int self, const s_director_view &view, long 
 {
     if (side < 0 || side >= 8 || (g_game.engine != _game_engine_ctf && g_game.engine != _game_engine_assault))
         return false;
-    auto &d = g_director;
+    auto &d = g_director_live;
     auto &live = d.strategy[side];
     s_team_frame f = {};
     f.view = view;

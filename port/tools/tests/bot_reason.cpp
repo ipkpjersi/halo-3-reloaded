@@ -34,6 +34,35 @@ struct Pair {
         tick(3);
     }
 };
+// Nobody hears a call on the tick it is made, nor the answer: each has the others' side of the board a reaction late
+// (mp_bots_moment.inl). They still come to an agreement.
+static void hearing()
+{
+    Pair p;
+    static s_brain_signal said[200][16];
+    const long behind[2]={16,20};
+    long asked=0, answered=0, moving=0;
+    for (long now=2;now<200 && !moving;now++) {
+        if (now==20) p.v[0].need=true;
+        for (int j=0;j<16;j++) said[now][j]=p.board[j]; // (up on the board the tick after it is said)
+        for (int i=0;i<2;i++) {
+            s_brain_signal board[16]={};
+            if (now-behind[i]>=0) for (int j=0;j<16;j++) {
+                board[j]=said[now-behind[i]][j];
+                board[j].sent+=behind[i]; // (fresh when he said it)
+            }
+            board[i]=p.board[i];
+            p.v[i].now=now;
+            p.a[i]=reason_decide(p.v[i],board);
+        }
+        for (int i=0;i<2;i++) p.board[i]=p.a[i].signal;
+        if (!asked && p.board[0].kind==bm_request) asked=now;
+        if (!answered && p.board[1].kind==bm_accept) answered=now;
+        if (answered) p.v[0].distance[1]=p.v[1].distance[0]-=0.1f;
+        if (p.board[1].kind==bm_moving && now>=behind[0] && said[now-behind[0]][1].kind==bm_moving) moving=now;
+    }
+    assert(asked>=20 && asked<=40 && answered>=asked+20 && answered<=asked+23 && moving);
+}
 static void negotiation() {
     // Pit: the same pair used to exchange requests and declines every second.
     Pair pit;
@@ -206,5 +235,6 @@ int main(){
     assert(reason_advice(3,7,false,true,2,2,0,0,false,false,true)==ba_priority);
     assert(reason_advice(3,7,true,true,2,2,0,0,false,false,true)==ba_task);
     assert(reason_advice(3,30,false,false,1,2,0,0,false,true,false)==0);
+    hearing();
     puts("Bot reasoning checks passed");
 }

@@ -126,6 +126,10 @@ static float reason_distance(int p,const real_point3d &from,const real_point3d &
     if (walk>1e28f || now<g_pic_noway_until[p][b]) return -1;
     return walk>d ? walk : d;
 }
+// From here on, in the bots' turns: the board as each has heard it (mp_bots_moment.inl).
+static s_brain_signal (&g_reason_read_live)[16]=g_reason_read;
+static const s_brain_signal (*g_reason_read_seen)[16]=&g_reason_read_live;
+#define g_reason_read (*g_reason_read_seen)
 static bool reason_take_advice(int p,s_bot_task &mine,const s_bot_task &offer,
     const real_point3d &here,long now,float team)
 {
@@ -159,7 +163,7 @@ static bool reason_take_advice(int p,s_bot_task &mine,const s_bot_task &offer,
     // only on the next shared tick and this player owns just its relief slot.
     int side=g_obj_players[p].side;
     if (!take && side>=0 && side<16) {
-        auto &plan=g_director.strategy[side].plan;
+        auto &plan=g_director_live.strategy[side].plan;
         const auto &job=plan.jobs[p];
         if (plan.active && job.unit==g_obj_players[p].unit && job.order.role==role)
             plan.relief[p]={role,job.unit,job.object,now+90};
@@ -185,5 +189,8 @@ static void reason_publish(int p,s_brain_answer answer,int winner,int predicted,
         tele_event(now,p,"priority",winner,s.task);
         if (!live) tele_event(now,p,"compare",winner,predicted);
     }
+    // (Simulation log: how long a call had been out when it was answered.)
+    if (exchange && (s.kind==bm_accept || s.kind==bm_decline || s.kind==bm_refer) && s.peer>=0)
+        sense_late(p,_late_help,now-g_reason_read[s.peer].since,now);
     g_reason_write[p]=s;
 }

@@ -33,6 +33,10 @@ jobs:
             else { & ".\$test.exe" }
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
+          clang++ -std=c++17 -fms-extensions -Wall -Wextra -Werror -Wno-unused-function port/tools/tests/bot_senses.cpp -o bot_senses.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\bot_senses.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Check Campaign Bots, custom bot counts and Blam Network films
         shell: pwsh
         run: |

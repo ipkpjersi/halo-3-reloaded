@@ -150,7 +150,9 @@ struct s_world {
     s_world_item items[WORLD_ITEMS];
     int item_count;
 };
-static s_world g_world;
+static s_world g_world_live;
+static const s_world *g_world_seen = &g_world_live;
+#define g_world (*g_world_seen)
 
 // Sides are teams in a team game (0..15), 100/101 in Infection or Juggernaut, 200 + player in a free-for-all.
 static int world_side_slot(int side)
@@ -216,34 +218,34 @@ static void world_unit_motion(long unit_index, real_point3d *pos, real_vector3d 
 
 static void game_world_tick(long now_tick)
 {
-    if (now_tick >= g_world.tick && now_tick - g_world.tick < 15)
+    if (now_tick >= g_world_live.tick && now_tick - g_world_live.tick < 15)
         return;
     s_game_engine_globals *ge = game_engine_globals;
     bool in_round = (ge != 0 && game_engine_in_round());
-    bool round_began = (in_round && (!g_world.in_round || now_tick < g_world.tick));
+    bool round_began = (in_round && (!g_world_live.in_round || now_tick < g_world_live.tick));
     if (round_began)
-        g_world.round_start_tick = now_tick;
-    g_world.in_round = in_round;
-    g_world.tick = now_tick;
+        g_world_live.round_start_tick = now_tick;
+    g_world_live.in_round = in_round;
+    g_world_live.tick = now_tick;
     if (!ge)
         return;
     // The score, and the time.
     const c_game_variant *gv = current_game_variant();
     const c_game_engine_base_variant *base = gv ? gv->get_active_variant() : 0;
     long limit_minutes = base ? (long)base->get_miscellaneous_options()->get_round_time_limit_minutes() : 0;
-    g_world.time_left = (limit_minutes > 0) ? limit_minutes * 1800 - (now_tick - g_world.round_start_tick) : -1;
-    if (g_world.time_left < -1)
-        g_world.time_left = 0;
-    g_world.score_to_win = game_engine_get_score_to_win_round();
+    g_world_live.time_left = (limit_minutes > 0) ? limit_minutes * 1800 - (now_tick - g_world_live.round_start_tick) : -1;
+    if (g_world_live.time_left < -1)
+        g_world_live.time_left = 0;
+    g_world_live.score_to_win = game_engine_get_score_to_win_round();
     if (round_began && bot_tele_on()) {
         // What the game type says wins, as the bots read it (once a round).
         char line[256];
         csnzprintf(line, sizeof(line), "botsim V t=%ld engine=%d objective=%d ks=%d k=%ld o=%ld stw=%ld minutes=%ld teams=%d\n",
             now_tick, g_game.engine, g_game.objective ? 1 : 0, (int)(g_game.kill_share * 100.0f), (long)(g_game.k * 100.0f),
-            (long)(g_game.o * 100.0f), g_world.score_to_win, limit_minutes, game_engine_has_teams() ? 1 : 0);
+            (long)(g_game.o * 100.0f), g_world_live.score_to_win, limit_minutes, game_engine_has_teams() ? 1 : 0);
         bot_tele_out(line);
     }
-    memset(g_world.side_score, 0, sizeof(g_world.side_score));
+    memset(g_world_live.side_score, 0, sizeof(g_world_live.side_score));
     bool sides_present[WORLD_SIDES];
     memset(sides_present, 0, sizeof(sides_present));
     c_game_statborg *stats = game_engine_get_statborg();
@@ -255,9 +257,9 @@ static void game_world_tick(long now_tick)
         sides_present[s] = true;
         if (game_engine_has_teams() && o.team >= 0 && o.team < 8 && stats) {
             const s_statborg_team &t = stats->teams[o.team];
-            g_world.side_score[s] = t.round_locked ? (long)t.total : (long)t.total + (long)t.pending;
+            g_world_live.side_score[s] = t.round_locked ? (long)t.total : (long)t.total + (long)t.pending;
         } else if (!game_engine_has_teams()) {
-            g_world.side_score[s] = game_engine_get_player_score(o.handle, true);
+            g_world_live.side_score[s] = game_engine_get_player_score(o.handle, true);
         }
     }
     for (int s = 0; s < WORLD_SIDES; s++) {
@@ -265,49 +267,49 @@ static void game_world_tick(long now_tick)
         if (sides_present[s]) {
             long best_other = 0;
             for (int t = 0; t < WORLD_SIDES; t++)
-                if (t != s && sides_present[t] && g_world.side_score[t] > best_other)
-                    best_other = g_world.side_score[t];
-            long behind = best_other - g_world.side_score[s];
-            if (g_world.score_to_win > 0) {
-                float stw = (float)g_world.score_to_win;
+                if (t != s && sides_present[t] && g_world_live.side_score[t] > best_other)
+                    best_other = g_world_live.side_score[t];
+            long behind = best_other - g_world_live.side_score[s];
+            if (g_world_live.score_to_win > 0) {
+                float stw = (float)g_world_live.score_to_win;
                 if (behind > 0)
                     u += clampf(1.5f * (float)behind / stw, 0.0f, 0.6f);
                 float other_near = (float)best_other / stw; // how near the leader of the rest is to winning
                 if (other_near > 0.7f)
                     u += (other_near - 0.7f) * 2.0f;
             }
-            if (g_world.time_left >= 0 && g_world.time_left < 1800 && behind >= 0)
+            if (g_world_live.time_left >= 0 && g_world_live.time_left < 1800 && behind >= 0)
                 u += 0.4f; // the last minute, and not ahead
         }
-        g_world.urgency[s] = clampf(u, 0.0f, 1.0f);
+        g_world_live.urgency[s] = clampf(u, 0.0f, 1.0f);
     }
     // The hill.
-    g_world.hill = false;
-    memset(g_world.hill_count, 0, sizeof(g_world.hill_count));
+    g_world_live.hill = false;
+    memset(g_world_live.hill_count, 0, sizeof(g_world_live.hill_count));
     int holder = -1;
     if (ge->game_engine_index == _game_engine_king) {
         const c_area *hill = obj_selected_area(ge->king().areas);
         if (hill) {
-            g_world.hill = true;
-            hill->get_center(&g_world.hill_pos);
-            g_world.hill_radius = hill->get_radius();
+            g_world_live.hill = true;
+            hill->get_center(&g_world_live.hill_pos);
+            g_world_live.hill_radius = hill->get_radius();
             for (int p = 0; p < 16; p++) {
                 const s_obj_player &o = g_obj_players[p];
                 int s = world_side_slot(o.side);
                 if (!o.present || !o.alive || s < 0 || !obj_in_area(hill, o.pos))
                     continue;
-                if (g_world.hill_count[s]++ == 0)
+                if (g_world_live.hill_count[s]++ == 0)
                     holder = (holder == -1) ? s : -2;
             }
         }
     }
-    if (holder != g_world.hill_holder) {
-        g_world.hill_holder = holder;
-        g_world.hill_holder_since = now_tick;
+    if (holder != g_world_live.hill_holder) {
+        g_world_live.hill_holder = holder;
+        g_world_live.hill_holder_since = now_tick;
     }
-    g_world.hill_held = (holder >= 0 && now_tick - g_world.hill_holder_since >= 60) ? holder : -1;
+    g_world_live.hill_held = (holder >= 0 && now_tick - g_world_live.hill_holder_since >= 60) ? holder : -1;
     // Flags, bombs, balls.
-    g_world.item_count = 0;
+    g_world_live.item_count = 0;
     long count = ge->multiplayer_weapon_count;
     if (count > WORLD_ITEMS)
         count = WORLD_ITEMS;
@@ -317,7 +319,7 @@ static void game_world_tick(long now_tick)
         const s_multiplayer_weapon_tracker &tr = ge->multiplayer_weapons[i];
         if (tr.weapon_index == NONE)
             continue;
-        s_world_item &it = g_world.items[g_world.item_count];
+        s_world_item &it = g_world_live.items[g_world_live.item_count];
         memset(&it, 0, sizeof(it));
         it.weapon = tr.weapon_index;
         it.id = (int)tr.id;
@@ -353,7 +355,7 @@ static void game_world_tick(long now_tick)
         }
         if (ge->game_engine_index == _game_engine_assault && it.id >= 0 && it.id <= 8)
             it.armed = (ge->bomb_weapon_flags[it.id] & 4) != 0;
-        g_world.item_count++;
+        g_world_live.item_count++;
     }
 }
 

@@ -564,6 +564,10 @@ def checks(tmp, cc):
                 verify_fixture(path)
         else:
             subprocess.run([exe],check=True)
+    # What a bot has noticed, and when.
+    exe = tmp / "bot_senses.exe"
+    subprocess.run([cc,"-std=c++17","-O0",HERE.parent/"tests"/"bot_senses.cpp","-o",exe],check=True)
+    subprocess.run([exe],check=True)
 
 
 def compare(old, report):

@@ -3,6 +3,8 @@
 enum e_brain_message { bm_idle, bm_request, bm_accept, bm_decline, bm_moving,
     bm_arrived, bm_cancel, bm_complete, bm_refer };
 enum e_brain_advice { ba_task=1, ba_lane=2, ba_converge=4, ba_priority=8 };
+// Ticks a call may go unanswered: the other one has to hear it, make up his mind and be heard in turn.
+static const long k_reason_patience=60;
 struct s_brain_refusal { long unit, until; };
 struct s_brain_signal {
     int kind, peer, goal, task, predicted, evidence;
@@ -166,7 +168,7 @@ static s_brain_answer reason_decide(const s_brain_view &v, const s_brain_signal 
         bool coming=reply && in[peer].kind==bm_moving;
         if ((!v.need && v.now-out.last_need>(coming?36:12)) || (reply && in[peer].kind==bm_arrived)) {
             send(bm_complete,peer); out.cooldown=v.now+45;
-        } else if (v.now-old.since>(coming?270:120) || (!reply && v.now-old.since>6) ||
+        } else if (v.now-old.since>(coming?270:120) || (!reply && v.now-old.since>k_reason_patience) ||
             (reply && (in[peer].kind==bm_decline || in[peer].kind==bm_cancel ||
                        in[peer].kind==bm_refer || in[peer].kind==bm_request))) {
             retry(peer);

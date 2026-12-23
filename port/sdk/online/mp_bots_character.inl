@@ -80,12 +80,12 @@ struct s_bot_character {
     int last_killer;   // who killed it last (-1 nobody yet), and how many times running without being paid back
     int killer_streak;
     long last_tick;
-    // Reflexes (mp_bots_reflex.inl): its own difference from its tier's usual reaction time, how much one reaction
-    // differs from the next, and this match's ping (round trip).
-    float react_offset_ms, react_sigma, ping_ms;
+    // Reflexes (mp_bots_reflex.inl): how quick it is, and this match's ping (round trip).
+    s_bot_pace pace;
+    float ping_ms;
 };
 static s_bot_character g_char[16];
-static void bot_reflex_init(s_bot_character &c);
+static void bot_reflex_init(s_bot_character &c, long now_tick);
 
 struct s_bot_char_hit { int attacker; long tick; };
 static s_bot_char_hit g_char_hit[16]; // who last landed a shot on each player
@@ -132,10 +132,8 @@ static void bot_char_log(int abs, long now_tick)
     tele_event(now_tick, abs, "char", (long)c.archetype * 1000 + (long)((c.lean.bold + 1.0f) * 100.0f), packed);
     tele_event(now_tick, abs, "char2", (long)((c.ability + 1.0f) * 100.0f) * 1000 + (long)((c.form + 1.0f) * 100.0f),
         (long)(c.stubborn * 100.0f) * 1000 + (long)((c.lean.flank + 1.0f) * 100.0f));
-    // (Its reflexes. a: difference from its tier's usual reaction time in ms + 1000, b: ping in ms x 1000 + spread
-    // x 1000.)
-    tele_event(now_tick, abs, "reflex", (long)(c.react_offset_ms + 1000.0f),
-        (long)c.ping_ms * 1000 + (long)(c.react_sigma * 1000.0f));
+    // (Its reflexes. a: where its own pace is between the quickest and the slowest, in hundredths, b: ping in ms.)
+    tele_event(now_tick, abs, "reflex", (long)(c.pace.usual * 100.0f + 0.5f), (long)c.ping_ms);
 }
 
 // Makes sure the bot in this seat has its character: worked out from its name the first time, and its form and
@@ -170,7 +168,7 @@ static s_bot_character &bot_char_ensure(int abs, long seed, long now_tick)
     c.strafe_habit = (int)(bot_char_hash(seed, 10) * 3.0f) % 3;
     // Today: not from the name.
     c.form = bot_rand_float() + bot_rand_float() - 1.0f;
-    bot_reflex_init(c);
+    bot_reflex_init(c, now_tick);
     bot_char_log(abs, now_tick);
     return c;
 }

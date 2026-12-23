@@ -40,6 +40,7 @@ struct s_bot_order {
     int seat_kind;       // board: port_bot_command_seat
     long bot_unit;       // board, exit: the body it was given to (they end with that life)
     long issued_tick, until_tick;
+    long heed_tick;      // when the bot has taken it in and starts on it
     long seated_tick;    // board: when it sat down in a seat that fits (0: not yet)
     bool want_set;       // board: its walk to the seat has started
 };
@@ -168,7 +169,7 @@ static void order_clear(int p)
         brain.task.key = -1;
         brain.hold_until_tick = 0;
     }
-    brain.task_tick = 0;
+    sense_news(p, g_bot_orders_tick);
     if (o.kind == _bot_order_board && brain.veh_want == o.vehicle && brain.veh_in == NONE)
         brain.veh_want = NONE;
     tele_event(g_bot_orders_tick, p, "orderend", o.kind, 0);
@@ -407,10 +408,7 @@ static void order_start(int b, int kind, int issuer, long now_tick, long ticks)
     o.bot_unit = g_obj_players[b].unit;
     o.issued_tick = now_tick;
     o.until_tick = now_tick + ticks;
-    g_brains[b].task_tick = 0;
-    g_brains[b].hold_until_tick = 0;
-    g_brains[b].goal_node = -1;
-    g_brains[b].route_tick = 0;
+    o.heed_tick = now_tick + sense_react(b, _bot_react_news, now_tick);
     tele_event(now_tick, b, "order", kind, issuer);
 }
 
@@ -768,8 +766,16 @@ static void bot_order_apply(int abs, long now_tick, long my_unit, const real_poi
     bool carrying, s_bot_brain &brain)
 {
     s_bot_order &o = g_bot_orders[abs & 15];
-    if (o.kind == _bot_order_none)
+    if (o.kind == _bot_order_none || now_tick < o.heed_tick)
         return;
+    if (o.heed_tick != 0) {
+        // It has heard: whatever it was about is dropped.
+        o.heed_tick = 0;
+        brain.task_tick = 0;
+        brain.hold_until_tick = 0;
+        brain.goal_node = -1;
+        brain.route_tick = 0;
+    }
     switch (o.kind) {
     case _bot_order_follow:
     case _bot_order_cover: {
@@ -928,6 +934,8 @@ static bool bot_order_wants_out(int abs, long vehicle, int role)
     if (abs < 0 || abs >= 16)
         return false;
     const s_bot_order &o = g_bot_orders[abs];
+    if (o.heed_tick != 0)
+        return false; // (not heard yet)
     if (o.kind == _bot_order_exit)
         return o.vehicle == NONE || o.vehicle == vehicle;
     if (o.kind == _bot_order_board)

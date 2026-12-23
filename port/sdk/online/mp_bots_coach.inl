@@ -3,7 +3,7 @@
 // other. In particular a private radar dot is not a call for help.
 static void director_broadcast(long now, const s_director_member *members)
 {
-    auto &d = g_director;
+    auto &d = g_director_live;
     bool visible[16] = {};
     bool changed = false;
     auto *ge = game_engine_globals;
@@ -54,7 +54,7 @@ static void director_broadcast(long now, const s_director_member *members)
     for (int p = 0; p < 16; ++p) {
         d.marked[p] = visible[p];
         if (changed && members[p].bot)
-            g_brains[p].task_tick = 0;
+            sense_news(p, now);
         if (!members[p].live)
             continue;
         for (int side = 0; side < 16; ++side) {
@@ -160,7 +160,7 @@ static bool coach_stand(int p, const s_director_advice &a, long now)
 static void director_send(int p, int role, int subject, const s_director_trace &trace,
     long now, bool shared, s_coach_board &board)
 {
-    auto &d = g_director;
+    auto &d = g_director_live;
     auto &a = d.advice[p];
     const auto &r = trace.last;
     const auto &me = d.view[p].allies[p];
@@ -332,7 +332,7 @@ static int director_answer(const s_director_view &v, int caller, int role, int s
 // come from personal perception, a callout, or a permitted HUD cue.
 static s_director_trace director_evidence(int self, int c, int item, long now, bool shared)
 {
-    auto &d = g_director;
+    auto &d = g_director_live;
     auto t = shared ? d.radio[d.sides[self]][c] : d.personal[self][c];
     if (d.marker[c].tick > t.last.tick)
         director_remember(t, d.marker[c]);
@@ -347,7 +347,7 @@ static void director_coach(long now, const s_director_member *members)
 {
     if (!places_ready())
         return;
-    auto &d = g_director;
+    auto &d = g_director_live;
     bool teams = game_engine_has_teams();
     bool done[16] = {};
     for (int self = 0; self < 16; ++self) {
