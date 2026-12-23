@@ -58,7 +58,7 @@ int main(void)
         CHECK(campaign_bot_tier(level) == level);
         if (level == 0)
             continue;
-        CHECK(k_bot_skill[level].react_ms < k_bot_skill[level - 1].react_ms);
+        // Reaction time now varies per bot (covered in bot_senses.cpp). Difficulty still controls aim.
         CHECK(k_bot_skill[level].aim_gain > k_bot_skill[level - 1].aim_gain);
         CHECK(k_bot_skill[level].aim_turn_rate > k_bot_skill[level - 1].aim_turn_rate);
         CHECK(k_bot_skill[level].lead_accuracy > k_bot_skill[level - 1].lead_accuracy);
