@@ -46,7 +46,7 @@ def bake_one(args, map_id, out_dir):
     install_dir = os.path.join(local, "Programs", "Halo 3")
     main_data = os.path.join(local, "halo3")
     env = dict(os.environ)
-    for name in ("HALO3_INPUT_SCRIPT", "HALO3_BOT_SIM_AB", "HALO3_BOT_SIM_TEAMS", "HALO3_BOT_SIM_ENGINE",
+    for name in ("HALO3_BOT_SIM_AB", "HALO3_BOT_SIM_TEAMS", "HALO3_BOT_SIM_ENGINE",
                  "HALO3_DUMP_FRAMES"):
         env.pop(name, None)
     env.update({
@@ -64,6 +64,9 @@ def bake_one(args, map_id, out_dir):
         "HALO3_BOT_SIM_MAPS": str(map_id),
         "HALO3_BOT_SIM_ENGINE": str(args.engine),
         "HALO3_BOT_NAV_BAKE": "0" if args.check else "1",
+        # Nothing is pressed before the level is done. It keeps controller 0 signed in: with no pad on, the lobby
+        # waits for one for good (as in botsim.py).
+        "HALO3_INPUT_SCRIPT": "900000:space",
     })
     if args.window:
         env.update({"HALO3_VULKAN": "1", "HALO3_WINDOW_MODE": "windowed", "HALO3_RESOLUTION": "960x540",
@@ -91,6 +94,9 @@ def bake_one(args, map_id, out_dir):
                     result = "done"
                     line = data[i:j].decode("latin-1").strip()
                     break
+            if time.time() - started > 45 and b"-> in game" not in data:
+                result = "no match started"
+                break
             time.sleep(0.5)
     finally:
         if proc.poll() is None:

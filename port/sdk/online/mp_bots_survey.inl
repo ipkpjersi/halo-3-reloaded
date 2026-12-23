@@ -244,8 +244,7 @@ static bool sv_ray(const real_point3d &from, const real_vector3d &delta, float *
 {
     g_static_rays++;
     collision_result hit;
-    memset(&hit, 0, sizeof(hit));
-    if (!collision_test_vector(k_sv_ray_flags, false, &from, &delta, NONE, NONE, NONE, &hit))
+    if (!bot_ray_world(k_sv_ray_flags, from, delta, NONE, hit))
         return false;
     if (out_t)
         *out_t = hit.t;

@@ -56,6 +56,7 @@ static void leg_result(int slot,int from,int to,long now,bool landed,int lane) {
 #include "../tests/bot_discovery_scene.h"
 #include "collision_scene.h"
 #include "mp_bots_discovery.inl"
+struct s_walk_rays { explicit s_walk_rays(bool=true) {} ~s_walk_rays() {} }; // (no shield doors here)
 static bool bot_ray_solid(const real_point3d &from, const real_vector3d &delta,long, float *fraction,
                           float *normal=nullptr) {
     return bot_ray_static(from,delta,fraction,normal);
@@ -64,6 +65,9 @@ static bool bot_ray_solid(const real_point3d &from, const real_vector3d &delta,l
 #include "select.inc"
 #include "places.inc"
 #include "collision_trial.h"
+static void diag_graph_update(int,int,int) {}
+#include "join.inc"
+#include "trip_fixture.h"
 #include "survey_fixture.h"
 #include "mp_bots_spawn.inl"
 #include "spawn_fixture.h"
@@ -189,8 +193,67 @@ static void check_blocked_runway() {
     puts("Blocked crossing, physical alternate route and expiry checks passed");
 }
 
+// Two waypoints round a corner from each other: their floor touches, and the line between them runs into the wall.
+static void check_ground_join() {
+    auto corner=[](bool walled) {
+        reset_scene(.5f);
+        add_solid(-4,-4,1,4,4,2);
+        add_solid(-2,-4,2,4,2,4);       // the corner
+        if(walled) add_solid(-2.1f,2,2,-1.9f,4,4); // and something that has closed the way since the survey
+        const int a=add_node(-3,-1,2),b=add_node(2,3,2);
+        const int first=add_rect_world(-4,-4,-2,4,2,2,a),second=add_rect_world(-2,2,4,4,2,2,b);
+        const auto &r=g_surf.rects[second];
+        for(int side=0;side<2;++side) {
+            auto &q=g_surf.portals[g_surf.h.portal_count++];
+            q={};
+            q.to=(short)(side?first:second);
+            q.ax=q.bx=(short)(2*r.x0);
+            q.ay=(short)(2*r.y0+1);
+            q.by=(short)(2*r.y1+1);
+            g_surf.rects[side?second:first].portal_first=side;
+            g_surf.rects[side?second:first].portal_count=1;
+        }
+        surf_index();
+        g_nav.seeded_count=g_nav.count;
+        ground_reset();
+    };
+    auto join=[](bool allow) {
+        for(int i=0;!ground_tick(4,[&](int,int) {return allow;});++i) assert(i<50);
+    };
+    corner(false);
+    join(true);
+    assert(g_ground.linked==2 && bot_map_has_link(g_nav.nodes[0],1) && bot_map_has_link(g_nav.nodes[1],0));
+    // One taken off the map comes back, but not where the caller says it may not be.
+    corner(false);
+    g_nav.nodes[1].kind=5;
+    join(false);
+    assert(!g_ground.linked && g_nav.nodes[1].kind==5);
+    ground_reset();
+    join(true);
+    assert(g_ground.revived==1 && g_nav.nodes[1].kind==4 && bot_map_has_link(g_nav.nodes[1],0));
+    // Not through a wall, and nothing is left half done.
+    corner(true);
+    g_nav.nodes[1].kind=5;
+    join(true);
+    assert(!g_ground.linked && g_ground.refused && g_nav.nodes[1].kind==5 && !g_nav.nodes[0].neighbor_count);
+    // Not down a drop that cannot be walked back up.
+    corner(false);
+    g_surf.rects[1].portal_count=0;
+    join(true);
+    assert(!g_ground.linked && !g_ground.count);
+    // Floor below that was put down to the waypoint on the ledge above goes to the one beside it.
+    corner(false);
+    g_nav.nodes[1].pos.z=5;
+    const int below=add_node(-2.2f,3,2);
+    g_surf.rects[0].owner=(short)below;
+    join(true);
+    assert(g_ground.moved==1 && g_surf.rects[1].owner==below);
+    puts("Touching ground checks passed");
+}
+
 static void check_discovery_to_planner() {
     check_blocked_runway();
+    check_ground_join();
     check_ground_contact();
     build_blackout_opening(false);
     // Standing height is clear over this low rail, but a direct walk is
@@ -602,6 +665,7 @@ int main(int argc, char **argv) {
     if (argc==3 && !strcmp(argv[1],"spawn-samples")) return inspect_scene(argv[2],true,true);
     if (argc==3 && !strcmp(argv[1],"spawns")) return inspect_scene(argv[2],true);
     if (argc==3 && !strcmp(argv[1],"scene")) return inspect_scene(argv[2]);
+    if (argc==4 && !strcmp(argv[1],"trips")) return whole_trips(argv[2],atoi(argv[3]));
     if (argc==2 && !strcmp(argv[1],"examples")) {
         int map;
         unsigned long long survey;

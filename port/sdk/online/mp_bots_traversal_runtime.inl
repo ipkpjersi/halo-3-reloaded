@@ -3,6 +3,7 @@
 // next approach after a short block. Never rewrite the static graph.
 static bool nav_lane_probe(const s_nav_lane &lane, const s_motion_tx_phys &phys, long unit, int *why)
 {
+    const s_walk_rays walking;
     const auto &a = lane.edge.takeoff;
     const auto &b = lane.edge.land;
     const float span = vec_dist_2d(a, b);
@@ -80,6 +81,7 @@ static void nav_lane_observation(int slot, long tick, int id, long unit, const r
 
 static void nav_lanes_tick(long now)
 {
+    const s_walk_rays walking;
     g_nav_lanes.now = now;
     if (!g_surf.ready || !g_nav.flood_done || !g_phys.read || g_nav.count < 2)
         return;

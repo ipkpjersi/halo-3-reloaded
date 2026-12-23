@@ -46,7 +46,8 @@ def choose(kind,values):
 
 def run(exe,g,out):
     edges={s[:2]:s[2] for s in reversed(g["specials"])}
-    links=[(a,b) for a,adj in g["links"].items() for b in sorted(set(adj))]
+    # (Jump lanes have a controller of their own, checked by collision_audit.py.)
+    links=[(a,b) for a,adj in g["links"].items() for b in sorted(set(adj)) if (a,b) not in g["jumped"]]
     floor=exe.parent/"floor.bin"
     floor.write_bytes(g["surface"])
     data=g["stdin"]+"".join(f"{a} {b}\n" for a,b in links)

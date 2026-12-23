@@ -224,3 +224,15 @@ python -B port/tools/botsim/scenario.py --map "$map" --scenario "$lab/door/after
 The doorway comparison holds the controller, goal and physical start constant. It compares routes with and without the example links and their approach costs. The saved after replay includes the original graph's path in green. To sample real approach states, add `--frames <capture.frames> --ticks <start> <end>` to the comparison. It uses the first grounded position and horizontal velocity from each approach, separated by at least 45 ticks outside the sample. It resets intent, chooses a nearby waypoint, fixes the goal to the doorway and excludes combat. The samples may come from the same games that supplied the demonstrations.
 
 The original survey merges part of the railing with the floor. The report keeps the default midpoint result, the lower-bound result and a third run with three deck heights estimated from grounded samples. Only the simulator's physics uses these estimates. They must fall within the survey bounds and match the floor hash. The railings are approximate boxes. None of these runs evaluates raw engine collision, aiming, combat decisions or a live Oddball challenge.
+
+## Whole trips on every level
+
+```powershell
+python -B port/tools/botsim/trips.py --out "$out/trips" --work "$out/build"
+```
+
+This walks a bot from one spot to another on every installed level and reports how many trips arrive. It uses the game's route planner, crossing controller, floor search and ground joining (mp_bots_ground.inl) on the level's own collision. The body is the kinematic stand-in of collision_trial.h. It slides along walls and hops low things but it is not Havok. Crates, doors, lifts, vehicles and other players are not there, so do not read the arrival rate as a rate for matches. Use it to compare two builds or two sets of maps on the same trips.
+
+By default the spots are spread over each level. Use `--trips` for a folder of map<id>_*.trips files with a line per trip (from x y z, to x y z, and the seconds a person took if known). Use `--surveys` for a folder of other map files, for example new ones before they are shipped. `--joined 0` and `1` leave the ground joining out or in. trips.csv has a row per trip with the leg it failed on. Set BOT_TRIP_TRACE to a trip's number to print every step of it, or BOT_TRIP_PICTURE to x,y,z to draw the floor map against the level there.
+
+Shipped maps are made again with navbake.py after a change to the survey. Compare the old and new ones here before shipping them.

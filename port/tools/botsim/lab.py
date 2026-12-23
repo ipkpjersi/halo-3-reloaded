@@ -73,6 +73,10 @@ def compile_lab(tmp, cc, optimize=False):
     select+=section(src,"static int nav_find_nearest(")
     select+=section(src,"static int nav_find_nearest_reachable(")
     (tmp/"select.inc").write_text(select,encoding="utf8")
+    # Joining the ground that touches, as the game does once a map is loaded.
+    (tmp/"join.inc").write_text(section(src,"static void nav_add_edge(int a, int b)")+
+                                section(src,"static int nav_short_way(int a, int b, float limit, int *way)")+
+                                '#include "mp_bots_ground.inl"\n',encoding="utf8")
     runtime=(SDK/"mp_bots_traversal_runtime.inl").read_text(encoding="utf8")
     # Tactical layer consumes new links as discovery runs. Test the same
     # incremental distance update and full recomputation side by side.
@@ -159,14 +163,16 @@ def graph_data(file):
                 lanes.append((a,b,tuck|(blocked<<1),*v))
                 inputs.append(" ".join(map(str,lanes[-1])))
     live = {i:[j for j in adj if kinds[j]!=5] for i,adj in enumerate(links) if kinds[i]!=5}
+    jumped = set()   # joined by a jump lane alone
     for a,b,*_ in lanes:
         if a not in live or b not in live:
             raise ValueError("Jump lane points at pruned waypoint")
         if b not in live[a]:
             live[a].append(b)
+            jumped.add((a,b))
     return dict(map=mid, engine=engine, layout=f"{layout:08x}", builder=builder,
                 graph=hashlib.sha256(data[HEADER:HEADER+n*size]+data[offset:offset+4+count*32]+(tail if lanes else b"")).hexdigest(),
-                surface=surface, lanes=lanes, nodes=nodes, links=live, specials=specials,
+                surface=surface, lanes=lanes, jumped=jumped, nodes=nodes, links=live, specials=specials,
                 stdin="\n".join(inputs)+"\n")
 
 

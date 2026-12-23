@@ -9,8 +9,7 @@ struct s_spatial_trace {
 
 struct s_spatial_state {
     s_spatial_trace trace[16];
-    int cursor, passes, rect_cursor, training_cursor;
-    bool changed;
+    int training_cursor;
     long refresh, next_walk, next_retry;
     struct s_ride { real_point3d start, finish; long tick; } rides[8];
     int next_ride;
@@ -20,6 +19,7 @@ static s_spatial_state g_spatial;
 static void spatial_reset()
 {
     memset(&g_spatial, 0, sizeof(g_spatial));
+    ground_reset();
     // The same scenario can be re-surveyed with completely different waypoint indices.
     g_nav_objs_scenario = g_nav_tmp_scenario = -1;
     g_places.ready = false;
@@ -35,47 +35,11 @@ static void spatial_changed(long now)
         g_spatial.refresh = now + 30;
 }
 
-static bool spatial_reciprocal(int from, int to)
+// May this waypoint be on the map at all: inside the level's edges, and nothing big parked on it?
+static bool spatial_open(int node)
 {
-    const auto &r = g_surf.rects[to];
-    for (int i = 0; i < r.portal_count; ++i)
-        if (g_surf.portals[r.portal_first + i].to == from)
-            return true;
-    return false;
-}
-
-// The original ownership flood also follows jumps and drops. At a bridge that
-// can assign the floor below to a node above. Only borrow a neighbour's owner
-// through a two-way walking portal and only on the patch's actual level.
-static void spatial_floor_owner(int id)
-{
-    auto &r = g_surf.rects[id];
-    const auto &old = g_nav.nodes[r.owner].pos;
-    if (old.z >= r.zlo - 0.65f && old.z <= r.zhi + 0.65f)
-        return;
-    real_point3d centre = surf_rect_center(id);
-    float best = 3.5f * 3.5f;
-    for (int i = 0; i < r.portal_count; ++i) {
-        int next = g_surf.portals[r.portal_first + i].to;
-        int n = g_surf.rects[next].owner;
-        const auto &q = g_nav.nodes[n].pos;
-        if (q.z < r.zlo - 0.5f || q.z > r.zhi + 0.5f || !surf_rect_alive(next))
-            continue;
-        float d = vec_dist_sq(q, centre);
-        if (d < best && spatial_reciprocal(id, next)) {
-            r.owner = (short)n;
-            best = d;
-        }
-    }
-}
-
-// Search a small patch of the ORIGINAL survey, including discarded cells.
-// No jumping through ceilings, walking back up a drop, or reviving isolated pits.
-// Limit the flood to a local corridor and one collision test per candidate node.
-static bool spatial_reconnect(int node, long now)
-{
-    auto &wp = g_nav.nodes[node];
-    if (wp.kind != 5 || wp.sight == k_nav_free_object_slot || bot_out_of_bounds(wp.pos))
+    const auto &wp = g_nav.nodes[node];
+    if (wp.sight == k_nav_free_object_slot || bot_out_of_bounds(wp.pos))
         return false;
     for (const auto &o : g_nav_objs) {
         if (o.index == NONE)
@@ -84,6 +48,26 @@ static bool spatial_reconnect(int node, long now)
             if (o.covered[k] == node)
                 return false;
     }
+    return true;
+}
+
+static bool spatial_joinable(int a, int b)
+{
+    for (const auto &cut : g_nav_tmp_cuts) {
+        if ((cut.a == a + 1 && cut.b == b + 1) || (cut.a == b + 1 && cut.b == a + 1))
+            return false;
+    }
+    return spatial_open(a) && spatial_open(b) && !bot_line_out_of_bounds(g_nav.nodes[a].pos, g_nav.nodes[b].pos);
+}
+
+// Search a small patch of the ORIGINAL survey, including discarded cells.
+// No jumping through ceilings, walking back up a drop, or reviving isolated pits.
+// Limit the flood to a local corridor and one collision test per candidate node.
+static bool spatial_reconnect(int node, long now)
+{
+    auto &wp = g_nav.nodes[node];
+    if (wp.kind != 5 || !spatial_open(node))
+        return false;
     int start = surf_find(wp.pos, 1, 0.4f, true);
     if (start < 0)
         return false;
@@ -115,7 +99,7 @@ static bool spatial_reconnect(int node, long now)
             int k = 0;
             while (k < tail && queue[k] != next)
                 ++k;
-            if (k == tail && spatial_reciprocal(id, next))
+            if (k == tail && ground_two_way(id, next))
                 queue[tail++] = (short)next;
         }
     }
@@ -298,10 +282,10 @@ static void spatial_observe(int player, long now)
         n = -1;
     if (n >= 0 && g_nav.nodes[n].kind == 5) {
         // A grounded observation can retry a patch that lacked a way out at map load.
-        if (g_surf.ready && now >= g_spatial.next_retry && spatial_reconnect(n, now))
-            g_spatial.changed = true;
-        if (now >= g_spatial.next_retry)
+        if (g_surf.ready && now >= g_spatial.next_retry) {
             g_spatial.next_retry = now + 15;
+            spatial_reconnect(n, now);
+        }
     }
     if (t.have_floor && n >= 0 && t.node >= 0 && t.node != n && g_nav.nodes[n].kind != 5) {
         if (t.airborne && now - t.airborne >= 12 && now - t.grounded <= 150 &&
@@ -335,24 +319,14 @@ static void spatial_tick(long now)
         bot_nav_bake_enabled() || g_nav.count < 8)
         return;
     auto &s = g_spatial;
-    if (g_surf.ready) {
-        for (int i = 0; i < 64 && s.rect_cursor < g_surf.h.rect_count * 2; ++i)
-            spatial_floor_owner(s.rect_cursor++ % g_surf.h.rect_count);
-        // Scan a bounded number of slots, testing at most one pruned waypoint per tick.
-        for (int i = 0; i < 48 && s.passes < 4; ++i) {
-            if (s.cursor >= g_nav.seeded_count) {
-                s.cursor = 0;
-                if (s.rect_cursor >= g_surf.h.rect_count * 2)
-                    s.passes = s.changed ? s.passes + 1 : 4;
-                s.changed = false;
-                break;
-            }
-            int n = s.cursor++;
-            if (n < g_nav.count && g_nav.nodes[n].kind == 5) {
-                s.changed |= spatial_reconnect(n, now);
-                break;
-            }
-        }
+    // Once the map is loaded, whatever made it (shipped, saved or surveyed just now).
+    if (g_surf.ready && g_ground.phase != 2) {
+        const int joined = g_ground.linked + g_ground.revived;
+        const bool done = ground_tick(6, spatial_joinable);
+        if (g_ground.linked + g_ground.revived != joined)
+            spatial_changed(now);
+        if (done)
+            tele_event(now, -1, "ground", g_ground.linked, g_ground.revived);
     }
     // Recheck historical training under the current geometry, one candidate per tick.
     if (g_nav.vantage_ready) {
