@@ -7,13 +7,13 @@ const path = require('path');
 
 // A solid grey baseline JPEG. The single zero code in each Huffman table encodes no change and end of block.
 // Pad with a comment to exercise the editor's full 60 KiB upload (larger than the normal API body limit).
-function imageFixture() {
+function imageFixture(portrait = false) {
     const jpeg = Buffer.concat([
         Buffer.from('ffd8ffdb004300', 'hex'), Buffer.alloc(64, 1),
-        Buffer.from('ffc000110800be01dc03011100021100031100', 'hex'),
+        Buffer.from(portrait ? 'ffc000110801e0014003011100021100031100' : 'ffc000110800be01dc03011100021100031100', 'hex'),
         Buffer.from('ffc400140001', 'hex'), Buffer.alloc(16),
         Buffer.from('ffc400141001', 'hex'), Buffer.alloc(16),
-        Buffer.from('ffda000c03010002000300003f00', 'hex'), Buffer.alloc(60 * 24 * 6 / 8),
+        Buffer.from('ffda000c03010002000300003f00', 'hex'), Buffer.alloc(60 * (portrait ? 40 : 24) * 6 / 8),
         Buffer.from('ffd9', 'hex'),
     ]);
     const comment = Buffer.alloc(0xf000 - jpeg.length);
@@ -130,7 +130,14 @@ module.exports = async function testMotd({ call, rawStorageBytes, dir, storageDi
     const wrong = Buffer.from(jpg);
     wrong.writeUInt16BE(4000, wrong.indexOf(Buffer.from('ffc00011', 'hex')) + 7);
     await save({ ...message, image: wrong.toString('base64') }, 400);
-    await save({ ...message, image: jpg.toString('base64'), broadcast, startupPopup: true });
+    const portrait = imageFixture(true).toString('base64');
+    const capable = { ...startup, startupPortrait: true };
+    await save({ ...message, image: portrait }, 400);
+    await save({ ...message, startupImage: portrait }, 400);
+    await save({ ...message, startupPopup: true, startupImage: jpg.toString('base64') }, 400);
+    await save({ ...message, startupPopup: true, image: jpg.toString('base64') });
+    assert.strictEqual((await register(capable)).startupMotd.image, jpg.toString('base64'), 'fallback to the banner');
+    await save({ ...message, image: jpg.toString('base64'), broadcast, startupPopup: true, startupImage: portrait });
     assert.strictEqual(state.current.manager, email, 'the issued password can publish without being changed');
     const second = session(await login(issued));
     const change = (password, newPassword) =>
@@ -167,6 +174,9 @@ module.exports = async function testMotd({ call, rawStorageBytes, dir, storageDi
     assert.deepStrictEqual(popup, { notice: toast, startupMotd: { title: message.title,
         body64: Buffer.from(message.body).toString('base64'), image: jpg.toString('base64'), broadcastId: toast.id } });
     assert.ok(Buffer.byteLength(JSON.stringify(popup)) < 88 * 1024, 'fits the startup response buffer');
+    const transmission = await register(capable);
+    assert.deepStrictEqual(transmission, { ...popup, startupMotd: { ...popup.startupMotd, image: portrait } });
+    assert.ok(Buffer.byteLength(JSON.stringify(transmission)) < 88 * 1024, 'send only one image per client');
     const status = (await call('GET', '/status'))[1];
     assert.deepStrictEqual(status.notice, toast);
     assert.ok(!JSON.stringify(status).includes('community'), 'manager details stay private');
@@ -235,7 +245,8 @@ module.exports = async function testMotd({ call, rawStorageBytes, dir, storageDi
     checkBlf(await storage('en/motd.bin'), 'A\r' + body);
     assert.strictEqual(await heartbeat(), undefined);
     // The existing restart in smoke.js waits 1.3 s to flush other files. The successor will be due by then.
-    await save({ ...message, action: 'schedule', startsAt: Date.now() + 1000, broadcast, startupPopup: true });
+    await save({ ...message, action: 'schedule', startsAt: Date.now() + 1000, broadcast, startupPopup: true,
+        startupImage: portrait });
     const queued = state.scheduled;
     assert.strictEqual((await register(startup)).startupMotd, undefined, 'queued announcements stay private');
     checkBlf(await storage('en/motd.bin'), 'A\r' + body);
@@ -249,6 +260,9 @@ module.exports = async function testMotd({ call, rawStorageBytes, dir, storageDi
         assert.deepStrictEqual((await call('GET', '/status'))[1].notice, queued.broadcast);
         checkBlf(await storage('en/motd.bin'), expected);
         await save({ action: 'clear' }, 409);
+        assert.strictEqual((await register(capable)).startupMotd.image, portrait, 'scheduled portrait survives restart');
+        assert.strictEqual((await register(startup)).startupMotd.image, undefined, 'legacy popup remains text only');
+        assert.match((await storage('jpn/blue_motd_image.jpg', '12070')).head, /404/);
         state = loaded;
         const expiresAt = Date.now() + 300;
         await save({ ...message, expiresAt, broadcast, startupPopup: true });

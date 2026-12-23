@@ -1338,6 +1338,32 @@ static void draw_home(s_frame *frame, const guide_view_pane *pane, float left, f
 
 static void draw_guide(s_frame *frame, const guide_view *view, bool interactive, float card[2])
 {
+    const bool side = side_page(view);
+    // Keep gameplay visible alongside the Guide. Only modal dialogs blur the game.
+    if (!side) {
+        s_gui_bitmap_widget_render_data blur_data;
+        memset(&blur_data, 0, sizeof(blur_data));
+        blur_data.flags = 4; // c_screen_postprocess::blur_display under bounds
+        blur_data.corners[0].x = 0.0f;
+        blur_data.corners[0].y = 0.0f;
+        blur_data.corners[1].x = 0.0f;
+        blur_data.corners[1].y = frame->height;
+        blur_data.corners[2].x = frame->width;
+        blur_data.corners[2].y = 0.0f;
+        blur_data.corners[3].x = frame->width;
+        blur_data.corners[3].y = frame->height;
+        blur_data.bitmap_definition_index = NONE;
+        const unsigned long blur_a = (unsigned long)(frame->alpha * 255.0f + 0.5f);
+        blur_data.tint = ((blur_a > 255u ? 255u : blur_a) << 24) | 0x00ffffffu;
+        blur_data.blend_method = c_rasterizer::_alpha_blend_alpha_blend;
+        blur_data.shader_definition_index = NONE;
+        rectangle2d window;
+        window.x0 = 0;
+        window.y0 = 0;
+        window.x1 = (short)frame->width;
+        window.y1 = (short)frame->height;
+        c_gui_bitmap_widget_render(&blur_data, &window);
+    }
     if (startup_motd_showing(view)) {
         draw_startup_motd(frame, view, interactive);
         return;
@@ -1347,7 +1373,6 @@ static void draw_guide(s_frame *frame, const guide_view *view, bool interactive,
     for (long i = 0; i < view->pane_count; i++)
         focus_follow(&g_guide_render.focus[i], &view->panes[i], view->session, view->page_serial, frame->now);
     const bool tabs = !multi && view->panes[0].tab_count > 1;
-    const bool side = side_page(view);
     const bool home = side && view->panes[0].page == GUIDE_PAGE_MENU;
     // the card
     float x0, x1, y0, y1;
@@ -1378,31 +1403,6 @@ static void draw_guide(s_frame *frame, const guide_view *view, bool interactive,
     for (long i = 1; i < view->pane_count; i++)
         if (strcmp(view->panes[i].title, title) != 0)
             title = view->caption;
-    // Keep gameplay visible alongside the Guide. Only modal dialogs blur the game.
-    if (!side) {
-        s_gui_bitmap_widget_render_data blur_data;
-        memset(&blur_data, 0, sizeof(blur_data));
-        blur_data.flags = 4; // c_screen_postprocess::blur_display under bounds
-        blur_data.corners[0].x = 0.0f;
-        blur_data.corners[0].y = 0.0f;
-        blur_data.corners[1].x = 0.0f;
-        blur_data.corners[1].y = frame->height;
-        blur_data.corners[2].x = frame->width;
-        blur_data.corners[2].y = 0.0f;
-        blur_data.corners[3].x = frame->width;
-        blur_data.corners[3].y = frame->height;
-        blur_data.bitmap_definition_index = NONE;
-        const unsigned long blur_a = (unsigned long)(frame->alpha * 255.0f + 0.5f);
-        blur_data.tint = ((blur_a > 255u ? 255u : blur_a) << 24) | 0x00ffffffu;
-        blur_data.blend_method = c_rasterizer::_alpha_blend_alpha_blend;
-        blur_data.shader_definition_index = NONE;
-        rectangle2d window;
-        window.x0 = 0;
-        window.y0 = 0;
-        window.x1 = (short)frame->width;
-        window.y1 = (short)frame->height;
-        c_gui_bitmap_widget_render(&blur_data, &window);
-    }
     fill_vertical(frame, -frame->x / frame->scale, -frame->y / frame->scale, (frame->width - frame->x) / frame->scale,
                   (frame->height - frame->y) / frame->scale, side ? 0x5804112a : k_backdrop_top,
                   side ? 0x3804112a : k_backdrop_bottom);

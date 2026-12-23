@@ -38,6 +38,7 @@ static int live_http_request_auth(const char *method, const char *path, const ch
 {
     assert(!strcmp(method, "POST") && !strcmp(path, "/xlive/v1/players"));
     asked = strstr(body, "\"startupMotd\":true") != NULL;
+    assert(asked == (strstr(body, "\"startupPortrait\":true") != NULL));
     assert(!asked || (token && *token && strstr(body, "\"newInstance\":true")));
     assert(asked ? cap > 81920 : cap == 1024);
     assert(asked == (strstr(body, "\"startupReceipts\":true") != NULL));

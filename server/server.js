@@ -744,7 +744,8 @@ try {
             (item.startupFrequency !== 'launch' && !item.startupId)))
             invalidMotd('Invalid stored startup frequency.');
         if (!Number.isSafeInteger(item?.startsAt) || !Number.isSafeInteger(item.expiresAt) ||
-            typeof item.title !== 'string' || typeof item.body !== 'string' || (item.image && !validMotdImage(item.image)))
+            typeof item.title !== 'string' || typeof item.body !== 'string' || (item.image && !validMotdImage(item.image)) ||
+            (item.startupImage != null && !validMotdImage(item.startupImage, 320, 480)))
             invalidMotd('Invalid stored announcement.');
     }
     motd = saved;
@@ -949,7 +950,7 @@ function motdText(value, field, limit, multiline = false) {
 
 // The Service Record uses a 0xf000-byte downloader. Accept only the baseline, 3-channel JPEG size produced by
 // the editor. Walk segment boundaries rather than looking for dimensions inside arbitrary metadata.
-function validMotdImage(data) {
+function validMotdImage(data, width = 476, height = 190) {
     if (typeof data !== 'string' || data.length > 81920) return false;
     const jpg = Buffer.from(data, 'base64');
     if (jpg.length < 4 || jpg.toString('base64') !== data || jpg.readUInt16BE(0) !== 0xffd8 ||
@@ -961,8 +962,8 @@ function validMotdImage(data) {
         const len = jpg.readUInt16BE(pos);
         if (len < 2 || pos + len >= jpg.length - 2) return false;
         if (marker === 0xc0) {
-            if (frame || len !== 17 || jpg[pos + 2] !== 8 || jpg.readUInt16BE(pos + 3) !== 190 ||
-                jpg.readUInt16BE(pos + 5) !== 476 || jpg[pos + 7] !== 3) return false;
+            if (frame || len !== 17 || jpg[pos + 2] !== 8 || jpg.readUInt16BE(pos + 3) !== height ||
+                jpg.readUInt16BE(pos + 5) !== width || jpg[pos + 7] !== 3) return false;
             frame = true;
         } else if (marker === 0xdb) {
             quant = true;
@@ -996,6 +997,9 @@ function makeMotd(input, manager, time) {
     const image = input.image ?? null;
     if (image !== null && !validMotdImage(image))
         invalidMotd('Use a 476 × 190 baseline JPEG up to 60 KiB.');
+    const startupImage = input.startupImage ?? null;
+    if (startupImage !== null && (!input.startupPopup || !validMotdImage(startupImage, 320, 480)))
+        invalidMotd('Enable the startup popup and use a 320 × 480 baseline JPEG up to 60 KiB for its portrait.');
     const scheduled = input.action === 'schedule';
     const startsAt = scheduled ? input.startsAt : time;
     const expiresAt = input.expiresAt ?? 0;
@@ -1014,7 +1018,8 @@ function makeMotd(input, manager, time) {
             ...(hint ? { hint: motdText(hint, 'Hint', 63) } : {}),
             ...(end ? { expiresAt: expiresAt ? Math.min(end, expiresAt) : end } : {}) };
     }
-    return { title, body, image, startsAt, expiresAt, startupPopup: input.startupPopup === true, broadcast, manager, updatedAt: time };
+    return { title, body, image, ...(startupImage ? { startupImage } : {}), startsAt, expiresAt,
+        startupPopup: input.startupPopup === true, broadcast, manager, updatedAt: time };
 }
 
 // A stale tab must not clear a successor that has since gone live, even if nobody wrote to the file.
@@ -1138,10 +1143,12 @@ function routePlayers(req, body, res) {
     if (req.title === TITLE && body.newInstance === true && body.startupMotd === true &&
         current?.startupPopup === true && startupDue(current, xuid, time)) {
         const until = Math.min(current.expiresAt || Infinity, scheduled?.startsAt || Infinity);
+        // Send just one image. The original popup only accepts Service Record banners.
+        const image = body.startupPortrait === true && current.startupImage || current.image;
         reply.startupMotd = {
             title: current.title,
             body64: Buffer.from(current.body).toString('base64'),
-            ...(current.image ? { image: current.image } : {}),
+            ...(image ? { image } : {}),
             ...(current.broadcast ? { broadcastId: current.broadcast.id } : {}),
             ...(Number.isFinite(until) ? { validForMs: Math.min(until - time, 0x7fffffff) } : {}),
         };
@@ -3429,7 +3436,8 @@ const apiHandler = (req, res) => {
     }
     const isBotRecording = req.method === 'POST' && path0 === '/xlive/v1/bots/recordings';
     const isDiagnostics = req.method === 'POST' && path0 === '/xlive/v1/diagnostics';
-    const maxBytes = isDiagnostics ? 416 * 1024 : isBotRecording ? BOT_RECORDING_MAX_BYTES : req.managerAction === 'motd' ? 88 * 1024 :
+    // Managers can publish two 60 KiB JPEGs (80 KiB each in base64) plus the message.
+    const maxBytes = isDiagnostics ? 416 * 1024 : isBotRecording ? BOT_RECORDING_MAX_BYTES : req.managerAction === 'motd' ? 168 * 1024 :
         req.managerAction ? 4096 : 65536;
     const chunks = [];
     let size = 0;
