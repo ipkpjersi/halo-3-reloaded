@@ -190,6 +190,9 @@ extern "C" {
 #include "interface/c_window_manager.h"
 #include "networking/logic/life_cycle/life_cycle_handler_in_match_internals.h"
 #include "simulation/simulation_abort.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "game/players_globals.h"
+#endif
 struct s_game_state_file_handle { void * value; };
 typedef char game_state_watcher_initial_player_offset[
     (sizeof(void *) != 4 || ((offsetof(c_simulation_watcher, m_initial_player_update) == 0x13f5))) ? 1 : -1];
@@ -1513,6 +1516,65 @@ extern "C" unsigned char game_state_prepare_game_from_header(s_game_state_header
 }
 
 
+#if !defined(_XBOX) || defined(__clang__)
+// PC: a solo save made on another machine carries that machine's address, and a player identifier made from it.
+// The simulation would not find its player in this session and would end the game, so both become this machine's.
+static const game_player_options *game_state_get_solo_player(const game_options *options)
+{
+    if (game_state_count_options_players(options) == 1) {
+        for (long i = 0; i < 16; i++) {
+            if (options->players[i].valid)
+                return &options->players[i];
+        }
+    }
+    return 0;
+}
+
+static void game_state_replace_machine(s_machine_identifier *machine, const s_machine_identifier *from, const s_machine_identifier *to)
+{
+    if (memcmp(machine, from, sizeof(*machine)) == 0)
+        *machine = *to;
+}
+
+static void game_state_move_solo_options(game_options *options, const game_player_options *from, const game_player_options *to)
+{
+    for (long i = 0; i < 16; i++) {
+        game_state_replace_machine(&options->machines[i], &from->machine_identifier, &to->machine_identifier);
+        if (options->players[i].valid) {
+            game_state_replace_machine(&options->players[i].machine_identifier, &from->machine_identifier, &to->machine_identifier);
+            options->players[i].player_identifier = to->player_identifier;
+        }
+    }
+    game_state_replace_machine(&options->local_machine, &from->machine_identifier, &to->machine_identifier);
+}
+
+static void game_state_move_solo_save_to_player(const game_player_options *local_player)
+{
+    const game_player_options *solo_player = game_state_get_solo_player(&game_state_current_header()->game_options);
+    if (solo_player == 0 || memcmp(&solo_player->machine_identifier, &local_player->machine_identifier, sizeof(s_machine_identifier)) == 0)
+        return;
+    const game_player_options saved_player = *solo_player;
+    s_players_globals *players = tls_players_globals();
+    for (long i = 0; i < 16; i++)
+        game_state_replace_machine(&players->machines[i], &saved_player.machine_identifier, &local_player->machine_identifier);
+    game_state_replace_machine(&players->machine, &saved_player.machine_identifier, &local_player->machine_identifier);
+    c_data_iterator<player_datum> iterator;
+    iterator.begin(tls_player_data());
+    while (iterator.next()) {
+        game_state_replace_machine(&iterator.get_datum()->machine, &saved_player.machine_identifier, &local_player->machine_identifier);
+        iterator.get_datum()->player_identifier = local_player->player_identifier;
+    }
+    for (long i = 0; i < 4; i++) {
+        // Campaign scoring finds the player's score by the identifier.
+        unsigned char *scored_player = g_campaing_metagame_globals->players[i].identifier;
+        if (memcmp(scored_player, &saved_player.player_identifier, sizeof(s_player_identifier)) == 0)
+            memcpy(scored_player, &local_player->player_identifier, sizeof(s_player_identifier));
+    }
+    game_state_move_solo_options(&tls_game_globals()->options, &saved_player, local_player);
+    game_state_move_solo_options(&game_state_current_header()->game_options, &saved_player, local_player);
+}
+#endif
+
 // @address 0x1ab6d0 ?game_state_try_and_load_from_persistent_storage@@YAXW4e_controller_index@@@Z
 void game_state_try_and_load_from_persistent_storage(e_controller_index controller_index)
 {
@@ -1525,6 +1587,13 @@ void game_state_try_and_load_from_persistent_storage(e_controller_index controll
         && game_state_prepare_game_from_header(&header, true, true, &game_changed)
         && game_state_header_matches(game_state_current_header(), &header))
     {
+#if !defined(_XBOX) || defined(__clang__)
+        const game_player_options *solo_player = game_state_get_solo_player(&tls_game_globals()->options);
+        const bool solo = solo_player != 0;
+        game_player_options local_player;
+        if (solo)
+            local_player = *solo_player;
+#endif
         void *buffer = game_state_procs_try_and_get_slot(
             4, 2, g_game_state_async_file_state.save_buffer_size, &g_game_state_load_listener);
         g_game_state_async_file_state.load_buffer_address = buffer;
@@ -1536,6 +1605,10 @@ void game_state_try_and_load_from_persistent_storage(e_controller_index controll
                 game_state_prepare_for_load(0x404);
                 memcpy(game_state_globals.game_state_buffer, buffer, k_game_state_file_size);
                 game_state_call_before_load_procs();
+#if !defined(_XBOX) || defined(__clang__)
+                if (solo)
+                    game_state_move_solo_save_to_player(&local_player);
+#endif
                 game_state_handle_after_load(0x404);
                 loaded = true;
             }
@@ -1550,6 +1623,10 @@ void game_state_try_and_load_from_persistent_storage(e_controller_index controll
             bool valid = game_state_verify_hash(0, false);
             loaded = valid & read_ok;
             game_state_call_before_load_procs();
+#if !defined(_XBOX) || defined(__clang__)
+            if (solo)
+                game_state_move_solo_save_to_player(&local_player);
+#endif
             game_state_handle_after_load(0x404);
         }
         if (loaded)

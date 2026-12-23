@@ -2705,6 +2705,11 @@ static bool saved_game_files_get_game_state_options_for_player_count(
         file_close(&header_file);
         if (result && !game_state_saved_game_header_valid((const game_state_header *)buffer))
             result = false;
+#if !defined(_XBOX) || defined(__clang__)
+        // PC: the load refuses a save from an incompatible version, so do not offer it either.
+        if (result && !game_state_header_valid((s_game_state_header *)buffer))
+            result = false;
+#endif
     }
     return result;
 }
