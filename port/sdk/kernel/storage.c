@@ -437,6 +437,48 @@ void PORT_MS_ABI port_mod_enumerate_info(port_mod_info_callback visit)
         port_write_error("modded maps: cannot scan local metadata directory\n");
 }
 
+// The DLC menu has the same scenario path as Classic. Resolve only the disc
+// read, leaving the engine's map identity, cache validation and saves intact.
+static int port_mythic_menu_path(char path[PORT_STORAGE_PATH])
+{
+    const char *dlc = getenv("HALO3_DLC");
+    char data[PORT_STORAGE_PATH];
+    if (dlc && dlc[0]) {
+        if (!port_join_subpath(path, dlc, "odst_mythic/mythic_menu.map"))
+            return 0;
+    } else if (!port_resolve_data_root(data) || !port_join_subpath(path, data, "dlc/odst_mythic/mythic_menu.map"))
+        return 0;
+
+    void *file;
+    unsigned long long size;
+    if (port_host_open_read(path, &file, &size) != PORT_ERROR_SUCCESS)
+        return 0;
+    // Reject incomplete copies and other scenarios before substituting the boot map.
+    unsigned char header[0x198], footer[4];
+    int valid = size >= 0x3000 && size <= 0x4100000 &&
+        !port_host_read_at(file, 0, header, sizeof(header)) &&
+        !__builtin_memcmp(header, "head\0\0\0\x0b", 8) &&
+        size == ((unsigned)header[8] << 24 | (unsigned)header[9] << 16 | (unsigned)header[10] << 8 | header[11]) &&
+        header[0x13c] == 0 && header[0x13d] == 2 &&
+        !__builtin_memcmp(header + 0x18c, "mainmenu", sizeof("mainmenu")) &&
+        !port_host_read_at(file, 0x2ffc, footer, sizeof(footer)) && !__builtin_memcmp(footer, "foot", 4);
+    port_host_close(file, 0);
+    return valid;
+}
+
+int port_mythic_menu_available(void)
+{
+    char path[PORT_STORAGE_PATH];
+    return port_mythic_menu_path(path);
+}
+
+static int mythic_menu_active;
+
+int PORT_MS_ABI port_mythic_menu_active(void)
+{
+    return __atomic_load_n(&mythic_menu_active, __ATOMIC_RELAXED);
+}
+
 // The loader resolves the same map for several handles. Report the physical
 // path once per change, after case matching and any offline replacement.
 static void port_log_map_path(const char *path, int mod)
@@ -553,18 +595,29 @@ int port_storage_path(const char *xbox_path, int access, char host_path[PORT_STO
         host_path[out_len] = 0;
     }
 
-    if (drive == PORT_DRIVE_DISC && port_config_modded_maps()) {
+    if (drive == PORT_DRIVE_DISC) {
         const char *relative = host_path + root_length;
         if (*relative == PORT_HOST_SEPARATOR)
             ++relative;
         char candidate[PORT_STORAGE_PATH];
-        if (port_mod_overlay(relative, candidate)) {
+        if (port_config_modded_maps() && port_mod_overlay(relative, candidate)) {
             port_size rel_len = port_str_len(relative);
             int is_map = rel_len > 4 && port_drive_equals(relative + rel_len - 4, 4, ".map");
             __builtin_memcpy(host_path, candidate, port_str_len(candidate) + 1);
             if (is_map)
                 port_log_map_path(host_path, 1);
             return 1;
+        }
+        if (port_config_mythic_menu() && port_str_len(relative) == sizeof("maps/mainmenu.map") - 1 &&
+            port_drive_equals(relative, 4, "maps") && relative[4] == PORT_HOST_SEPARATOR &&
+            port_drive_equals(relative + 5, sizeof("mainmenu.map") - 1, "mainmenu.map")) {
+            int active = port_mythic_menu_path(candidate);
+            __atomic_store_n(&mythic_menu_active, active, __ATOMIC_RELAXED);
+            if (active) {
+                __builtin_memcpy(host_path, candidate, port_str_len(candidate) + 1);
+                port_log_map_path(host_path, 0);
+                return 1;
+            }
         }
     }
     port_host_match_case(host_path, root_length);

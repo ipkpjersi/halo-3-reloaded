@@ -4,6 +4,10 @@
 #include "interface/gui_data.h"
 #include "interface/user_interface_data.h"
 #include "game/extended_player_colors.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "interface/main_menu_scene.h"
+#include "interface/gui_screens/main_menu/gui_screen_main_menu.h"
+#endif
 // @address 0xbc5a0 ?datum_try_and_get@@YAPAXPBUs_data_array@@J@Z
 // @address 0x1fc750 ?data_dispose@@YAXPAUs_data_array@@@Z
 // @address 0x1fca48 ?data_delete_all@@YAXPAUs_data_array@@@Z
@@ -286,6 +290,18 @@ bool c_gui_tag_datasource::initialize(long name)
     bool result = m_definition_index != -1 ? c_gui_data::initialize(name) : false;
     return result;
 }
+#if !defined(_XBOX) || defined(__clang__)
+// Disc 2 omits the first three rows. Present the same handles as Classic so
+// the normal profile, save and controller checks still decide what to show.
+static const long k_campaign_rows[] = {
+    _main_menu_string_start_new_campaign, _main_menu_string_resume_campaign, _main_menu_string_campaign
+};
+static bool mythic_main_menu(c_gui_tag_datasource *data)
+{
+    return data->get_name() == _main_menu_string_main_menu && port_mythic_menu_active();
+}
+#endif
+
 // @address 0x4b86f0 ?get_current_item_count_internal@c_gui_tag_datasource@@MAAJXZ
 long c_gui_tag_datasource::get_current_item_count_internal()
 {
@@ -294,6 +310,8 @@ long c_gui_tag_datasource::get_current_item_count_internal()
     if (definition)
         result = definition->elements.count();
 #if !defined(_XBOX) || defined(__clang__)
+    if (result && mythic_main_menu(this))
+        return result + NUMBEROF(k_campaign_rows);
     if (get_name() == 0x10009 && result == k_player_black && port_config_extended_colors())
         return k_swatch_count;
 #endif
@@ -352,6 +370,10 @@ bool c_gui_tag_datasource::get_element(long element_handle, void *element, long 
 {
     const s_datasource_definition *definition = get_definition();
     bool result = false;
+#if !defined(_XBOX) || defined(__clang__)
+    if (element_handle >= 0 && mythic_main_menu(this))
+        element_handle -= NUMBEROF(k_campaign_rows);
+#endif
     if (definition && element_handle >= 0 && element_handle < definition->elements.count())
     {
         memcpy(element, &definition->elements[element_handle], sizeof(s_datasource_block));
@@ -408,6 +430,14 @@ bool c_gui_tag_datasource::get_text_value(long element_handle, long value_name, 
 // @address 0x4b8b30 ?get_string_id_value@c_gui_tag_datasource@@UAA_NJJPAJ@Z
 bool c_gui_tag_datasource::get_string_id_value(long element_handle, long value_name, long *value)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    if (value_name == _main_menu_string_name && (unsigned long)element_handle < NUMBEROF(k_campaign_rows) &&
+        mythic_main_menu(this))
+    {
+        *value = k_campaign_rows[element_handle];
+        return true;
+    }
+#endif
     bool result = false;
     s_datasource_block element;
     if (get_element(element_handle, &element, sizeof(element)))

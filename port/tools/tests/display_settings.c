@@ -6,6 +6,8 @@
 #include "../../sdk/include/port_context_settings.h"
 #include "../../sdk/xhv/xhv_voice.h"
 
+static int menu_installed;
+int port_mythic_menu_available(void) { return menu_installed; }
 static int brightness = 2, subtitles = 0;
 PORT_MS_ABI int port_display_preference_get(int setting)
 {
@@ -296,12 +298,36 @@ static int check_graphics_quality_settings(void)
     return 0;
 }
 
+static int check_main_menu_scene(void)
+{
+    const int display = PORT_DISPLAY_CATEGORY, scene = find_row(PORT_SETTING_MAIN_MENU_SCENE);
+    port_settings_row row;
+    CHECK(scene >= 0 && !port_config_mythic_menu());
+    CHECK(port_settings_read(display, scene, 0, 0, 0, &row) && !row.enabled);
+    CHECK(!strcmp(row.detail, "Classic") && strstr(row.hint, "Disc 2"));
+    CHECK(!port_settings_change(display, scene, 1));
+    menu_installed = 1;
+    port_settings_prepare(display);
+    CHECK(port_settings_change(display, scene, 1) && !port_config_mythic_menu());
+    CHECK(port_settings_read(display, scene, 0, 0, 0, &row) && row.enabled);
+    CHECK(!strcmp(row.detail, "Mythic") && strstr(row.hint, "Restart"));
+    memset(&g_config, 0, sizeof(g_config));
+    port_config_init();
+    CHECK(port_config_mythic_menu() && !port_config_restart_pending(PORT_SETTING_MAIN_MENU_SCENE));
+    CHECK(port_settings_change(display, scene, -1) && port_config_mythic_menu());
+    memset(&g_config, 0, sizeof(g_config));
+    port_config_init();
+    CHECK(!port_config_mythic_menu());
+    return 0;
+}
+
 int main(void)
 {
     copy_string(ini, sizeof(ini), "[display]\nresolution = native\nres_scale = 2\n");
     port_config_init();
     const int display = PORT_DISPLAY_CATEGORY;
     port_settings_prepare(display);
+    CHECK(!check_main_menu_scene());
     const int light = find_row(PORT_DISPLAY_BRIGHTNESS), subs = find_row(PORT_DISPLAY_SUBTITLES);
     const int resolution = find_row(PORT_SETTING_RESOLUTION), scale = find_row(PORT_SETTING_RES_SCALE);
     CHECK(light >= 0 && subs >= 0 && resolution >= 0 && scale == resolution + 1);

@@ -84,6 +84,7 @@ static const char *const k_bot_telemetry_modes[] = { "auto", "off", "summary", "
 static const char *const k_kbm_presets[] = { "modern", "classic", 0 }; // port_kbm_preset's order
 static const char *const k_controller_aimings[] = { "original", "modern", 0 };
 static const char *const k_crosshair_positions[] = { "lowered", "centered", 0 };
+static const char *const k_main_menu_scenes[] = { "classic", "mythic", 0 };
 static const char *const k_multiplayer_motion[] = { "smooth", "current", 0 };
 static const char *const k_audio_channels[] = { "2", "6", 0 };
 
@@ -151,6 +152,8 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
     { k_section_display, "crosshair_position", "HALO3_CROSSHAIR_POSITION", k_kind_choice, 1, 0, 0,
       k_crosshair_positions, "lowered",
       "first-person crosshair position: lowered (Halo 3's own) or centered" },
+    { k_section_display, "main_menu_scene", "HALO3_MAIN_MENU_SCENE", k_kind_choice, 0, 0, 0,
+      k_main_menu_scenes, "classic", "classic or mythic (requires the menu from Halo 3: ODST Disc 2)" },
     { k_section_display, "multiplayer_motion", "HALO3_MULTIPLAYER_MOTION", k_kind_choice, 1, 0, 0,
       k_multiplayer_motion, "smooth",
       "live multiplayer above 30 FPS: smooth (blend frames) or current (show the latest tick with less smoothing)" },
@@ -284,7 +287,7 @@ static int exported(int setting)
            setting != PORT_SETTING_AMBIENT_OCCLUSION && setting != PORT_SETTING_REFLECTIONS &&
            setting != PORT_SETTING_SPLITSCREEN_QUALITY &&
            setting != PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD && setting != PORT_SETTING_FIELD_OF_VIEW &&
-           setting != PORT_SETTING_EXTENDED_COLORS &&
+           setting != PORT_SETTING_EXTENDED_COLORS && setting != PORT_SETTING_MAIN_MENU_SCENE &&
            setting != PORT_SETTING_CROSSHAIR_POSITION && setting != PORT_SETTING_MIC_DEVICE &&
            setting != PORT_SETTING_MULTIPLAYER_MOTION &&
            setting != PORT_SETTING_BOT_VOICE_FEEDBACK &&
@@ -1730,6 +1733,11 @@ PORT_MS_ABI int port_config_centered_crosshair(void)
     current(PORT_SETTING_CROSSHAIR_POSITION, value);
     config_unlock();
     return same(value, "centered") ? 1 : 0;
+}
+
+PORT_MS_ABI int port_config_mythic_menu(void)
+{
+    return same(g_config.launch[PORT_SETTING_MAIN_MENU_SCENE], "mythic");
 }
 
 PORT_MS_ABI int port_config_current_multiplayer_motion(void)

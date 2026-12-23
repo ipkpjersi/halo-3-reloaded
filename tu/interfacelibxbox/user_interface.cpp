@@ -55,6 +55,7 @@
 #include "text/font_cache.h"
 #include "networking/session/network_session.h"
 #include "bink/bink_playback.h"
+#include "interface/main_menu_scene.h"
 #include "cache/cache_files_windows.h"
 #include "interface/user_interface_main_menu_music.h"
 #include "networking/logic/network_banhammer.h"
@@ -641,6 +642,14 @@ void user_interface_initialize_global_datasources(void)
 // and sets g_user_interface_is_alternate_title when it's non-zero; leaves the flag alone without one.
 static void user_interface_update_alternate_title(void)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    // A scene choice must not advertise a multiplayer-only title to peers or disable Resume.
+    if (port_mythic_menu_active())
+    {
+        g_user_interface_is_alternate_title = false;
+        return;
+    }
+#endif
     const long k_alternate_title_name = 0x105bb;
     c_gui_data *datasource = interface_get_global_datasource(k_alternate_title_name);
     if (datasource)

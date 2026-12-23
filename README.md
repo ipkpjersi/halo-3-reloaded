@@ -36,7 +36,7 @@ Choose **Menu → Profiles → Repair profile** and select your gamertag. Halo R
 - **Graphics:** Linux requires Vulkan 1.3. Vulkan 1.3 is recommended on Windows, where Direct3D 11 and 12 are also available for testing. The Mac app includes MoltenVK for rendering through Metal.
 - **Your Halo 3 disc image**: a `.iso` file, or a folder with the disc's files in it
 - **About 12 GB** of free space
-- *Optional:* the **Halo 3: ODST Disc 2** `.iso`. It adds the 13 extra multiplayer maps, which many online playlists need.
+- *Optional:* the **Halo 3: ODST Disc 2** `.iso`. It adds the 13 extra multiplayer maps, which many online playlists need, and the Mythic main menu.
 
 ### Install on Windows
 
@@ -46,6 +46,7 @@ Choose **Menu → Profiles → Repair profile** and select your gamertag. Halo R
    If Windows shows a blue "Windows protected your PC" box, click **More info → Run anyway**. This appears because the game isn't signed by a paid certificate.
 4. **Click "Add Halo 3 iso"** and choose your Halo 3 `.iso`.
    For the extra maps, choose **Add DLC → Choose ODST Disc 2** and select the `.iso`.
+   To switch menus, open **Settings → Display → Main Menu Scene**, choose **Classic** (default) or **Mythic**, then restart Halo 3. If you installed Disc 2 before this option was added and it is greyed out, select Disc 2 again in the launcher.
    For individual Halo 3 Marketplace packs, choose **Add DLC → Open Marketplace DLC folder**
    and copy the original STFS files directly into that folder. Restart the game after copying.
    The Disc 2 indicator only tracks the ODST installation.
