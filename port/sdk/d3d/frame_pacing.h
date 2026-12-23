@@ -177,7 +177,7 @@ struct s_jit_pacer {
 struct s_frame_delivery {
     unsigned rate, last_blank, frames, blanks, limited_rate;
 
-    unsigned observe(unsigned fps, unsigned blank)
+    unsigned observe(unsigned fps, unsigned blank, bool steady_limit = false)
     {
         if (!fps || rate != fps) {
             rate = fps;
@@ -194,7 +194,59 @@ struct s_frame_delivery {
             }
         }
         last_blank = blank;
-        return limited_rate;
+        return steady_limit ? fps : limited_rate;
+    }
+};
+
+// A steady 58 FPS on a 60 Hz software clock misses just one blank in
+// 29 swaps. The eight-swap overload check above deliberately ignores it.
+// Measure intervals between game swaps, independent of blank quantisation.
+struct s_frame_cadence {
+    unsigned rate, samples, matches, misses;
+    long long last;
+    double sum, squares, longest;
+    bool limited;
+
+    // Each window covers one second's worth of requested frames. Return
+    // true when a new summary (in units of the target interval) is ready.
+    double mean, worst;
+    bool observe(unsigned fps, long long now, long long frequency)
+    {
+        if (fps <= 30 || frequency <= 0 || fps != rate || now <= last || now - last >= frequency) {
+            *this = {};
+            rate = frequency > 0 && fps > 30 ? fps : 0;
+            last = now;
+            return false;
+        }
+        const double interval = (double)(now - last) * fps / frequency;
+        last = now;
+        sum += interval;
+        squares += interval * interval;
+        if (interval > longest)
+            longest = interval;
+        if (++samples < rate)
+            return false;
+
+        mean = sum / samples;
+        worst = longest;
+        const double variance = squares / samples - mean * mean;
+        samples = 0;
+        sum = squares = longest = 0;
+
+        // Require two quiet windows 1-8% over budget. Normal refresh
+        // rounding (59.94 Hz), isolated stalls and bursty load don't count.
+        // Allow one noisy window during recovery, but leave immediately
+        // when back at the requested rate.
+        if (mean >= 1.01 && mean <= 1.08 && worst < 1.5 && variance <= 0.08 * 0.08) {
+            if (++matches >= 2)
+                limited = true;
+            misses = 0;
+        } else {
+            matches = 0;
+            if (mean <= 1.005 || ++misses >= 2)
+                limited = false;
+        }
+        return true;
     }
 };
 

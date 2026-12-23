@@ -10808,6 +10808,48 @@ uint32_t PORT_MS_ABI port_vk_uses_wall_clock(void)
 #endif
 }
 
+uint32_t PORT_MS_ABI port_vk_observe_cadence(uint32_t fps, uint32_t display_paced)
+{
+    static thread_local s_frame_cadence cadence;
+    static thread_local uint32_t last_refresh, last_display_paced, last_cap;
+    static thread_local bool reported, warned;
+    static thread_local long long frequency;
+    if (!fps || !g_window || !port_window_is_focused()) {
+        cadence = {};
+        return 0;
+    }
+    if (!frequency)
+        QueryPerformanceFrequency(&frequency);
+#ifdef _WIN32
+    const uint32_t refresh = port_window_refresh_rate();
+#else
+    const uint32_t refresh = 0;
+#endif
+    if (fps != last_cap || refresh != last_refresh || display_paced != last_display_paced) {
+        cadence = {};
+        last_cap = fps;
+        last_refresh = refresh;
+        last_display_paced = display_paced;
+        reported = warned = false;
+    }
+
+    // Report once per mode and again on a sustained shortfall. These
+    // timestamps measure game submissions, not physical display scans.
+    if (cadence.observe(fps, jit_now_counter(), frequency) && (!reported || (cadence.limited && !warned))) {
+        char text[320];
+        snprintf(text, sizeof(text),
+                 "frame pacing: cap %u FPS, display %u Hz (0 unknown), display pacing %u, "
+                 "game swaps %.2f FPS, mean %.2f ms, worst %.2f ms over %u intervals%s\n",
+                 fps, refresh, display_paced, fps / cadence.mean, cadence.mean * 1000.0 / fps,
+                 cadence.worst * 1000.0 / fps, fps,
+                 cadence.limited ? ". Steady below cap. Check for a driver or external frame limit." : "");
+        log_text(text);
+        reported = true;
+        warned = cadence.limited;
+    }
+    return cadence.limited;
+}
+
 uint32_t PORT_MS_ABI port_vk_vertical_blank_rate(void)
 {
     const uint32_t rate = port_vk_frame_rate();

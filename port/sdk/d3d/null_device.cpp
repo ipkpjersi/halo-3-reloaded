@@ -3622,8 +3622,10 @@ void WINAPI D3DDevice_Swap(D3DDevice *pDevice, D3DBaseTexture *pFrontBuffer, CON
     const unsigned fps = port_vk_frame_rate();
     if (gpu()) {
         const bool external = port_vk_uses_wall_clock() != 0;
-        const bool monitor = g_frame_paced && !external && fps > 30 && port_vk_frame_blanks() == 1;
-        const unsigned limited = g_delivery.observe(monitor ? fps : 0, submitted);
+        const bool sample = g_frame_paced && fps > 30 && port_vk_frame_blanks() == 1;
+        const bool steady_limit = port_vk_observe_cadence(sample ? fps : 0, external) != 0;
+        const bool monitor = sample && !external;
+        const unsigned limited = g_delivery.observe(monitor ? fps : 0, submitted, steady_limit);
         __atomic_store_n(&g_limited_rate, limited, __ATOMIC_RELEASE);
         port_vk_present(pFrontBuffer);
         // Pace uncapped, FIFO-matched, and overloaded-cap swaps through the
