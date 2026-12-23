@@ -21,6 +21,9 @@
 #include "networking/logic/life_cycle/life_cycle_runtime_globals.h"
 #include "memory/tls_globals.h"
 #include "memory/tls_data_arrays.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "memory/checkpoint_array_owners.h"
+#endif
 #include "camera/camera_globals.h"
 #include "memory/static_arrays.h"
 #include "main/levels.h"
@@ -280,6 +283,9 @@ void game_state_allocate_buffer(void)
     g_game_state_async_file_state.save_buffer_size = k_game_state_file_size;
     g_game_state_async_file_state.primary_buffer_address = aligned;
     game_state_globals.game_state_buffer = aligned;
+#if !defined(_XBOX) || defined(__clang__)
+    g_checkpoint_array_owners.reset(aligned);
+#endif
     memset(aligned, 0, size + 0xfe0000);
 }
 
@@ -1319,6 +1325,9 @@ void game_state_shell_dispose(void)
     restricted_region_destroy(1);
     restricted_region_destroy(2);
     restricted_region_destroy(3);
+#if !defined(_XBOX) || defined(__clang__)
+    g_checkpoint_array_owners.reset(0);
+#endif
     g_game_state_async_file_state.address = 0;
     g_game_state_async_file_state.size = 0;
     g_game_state_async_file_state.primary_buffer_address = 0;

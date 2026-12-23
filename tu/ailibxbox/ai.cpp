@@ -43,6 +43,9 @@
 #include "objects/object_placement.h"
 #include "objects/object_iterator.h"
 #include "ai/actors.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "ai/actor_allocators.h"
+#endif
 #include "cache/restricted_memory_regions.h"
 #include "objects/objects.h"
 #include "objects/object_header_access.h"
@@ -238,6 +241,11 @@ void ai_dispose() {
 
 // @address 0x5119f8 ?ai_initialize_for_saved_game@@YAXJ@Z
 void ai_initialize_for_saved_game(long saved_game_index) {
+#if !defined(_XBOX) || defined(__clang__)
+ // A checkpoint can contain the previous executable's allocator address.
+ // Rebind it alongside the callbacks before hash_table_dispose can use it.
+ g_actor_firing_position_hash->allocation = (c_allocation_base *)&g_actor_firing_position_hash_allocator;
+#endif
  hash_table_set_functions(g_actor_firing_position_hash, (unsigned long (*)(void *))firing_position_ref_hash_function,
      (unsigned char (*)(void *, void *))firing_position_ref_hash_compare);
 }

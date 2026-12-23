@@ -1,5 +1,8 @@
 #include <xtl.h>
 #include "memory/game_state_globals.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "memory/checkpoint_array_owners.h"
+#endif
 // blamlibxbox/game_state_procs.obj: from the records 0x19bb40 0x19c388 0x19c418 0x19c7f0 0x1d67a0 0x1d6890 0x1ebb68 0x1ebb90 0x1ebc40 0x1ebcb8 0x1ebd10 0x1ebda8 0x1f4628 0x222d88 0x222da0 0x7079e8 0x707cc0 0x70b758 0x70b8c8
 // @flags /TP /O2 /Oc
 #include "saved_games/game_state_procs_externs.h"
@@ -28,6 +31,11 @@
 // @address 0x1abab0 ?game_state_call_before_load_procs@@YAXXZ
 void game_state_call_before_load_procs()
 {
+#if !defined(_XBOX) || defined(__clang__)
+    // The save has replaced the primary buffer. Rebind owners before the
+    // per-region callbacks relocate array storage and publish TLS pointers.
+    g_checkpoint_array_owners.restore();
+#endif
     for (long region_index = 0; region_index < 5; region_index++) {
         c_restricted_memory *region = &g_restricted_regions[region_index];
         if (region->m_primary_section->m_owner_thread != -1) {

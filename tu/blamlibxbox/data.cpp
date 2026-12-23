@@ -21,6 +21,10 @@
 
 #include "memory/data_inline.h"
 #include "cseries/pointer_utilities.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "memory/checkpoint_array_owners.h"
+s_checkpoint_array_owners g_checkpoint_array_owners;
+#endif
 
 #define BIT_VECTOR_CLEAR(vector, index) ((vector)[(index) >> 5] &= ~(1 << ((index) & 31)))
 
@@ -216,6 +220,9 @@ void *data_initialize_disconnected(const char *name, long maximum_count, long si
 
 void data_dispose(s_data_array *data)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    g_checkpoint_array_owners.forget(data);
+#endif
     c_allocation_base *allocator = data->allocator;
     memset(data, 0, sizeof(*data));
     if (allocator)
@@ -381,5 +388,8 @@ void data_initialize_header(s_data_array *data, const char *name, long maximum_c
     data->in_use_bit_vector_offset = end - (char *)data;
     data->allocator = allocator;
     data->flags |= 3;
+#if !defined(_XBOX) || defined(__clang__)
+    g_checkpoint_array_owners.remember(data);
+#endif
 }
 

@@ -51,6 +51,10 @@ def run(build, tmp):
     (tmp / "cache_slots.inl").write_text("\n".join([views, release, *methods]), encoding="utf-8")
     font = definitions("font_cache.cpp", "font_cache_initialize_pixels font_cache_pixels_delete")
     (tmp / "font_pixels.inl").write_text("\n".join(font), encoding="utf-8")
+    ai = definitions("../ailibxbox/ai.cpp", "hash_table_set_functions ai_initialize_for_saved_game ai_dispose")
+    (tmp / "ai_ownership.inl").write_text("\n".join(ai), encoding="utf-8")
+    arrays = definitions("data.cpp", "data_initialize_header data_dispose")
+    (tmp / "array_ownership.inl").write_text("\n".join(arrays), encoding="utf-8")
     rsp = tmp / "game.rsp"
     rsp.write_text(game_flags(build), encoding="utf-8")
     obj = tmp / "ownership.obj"
