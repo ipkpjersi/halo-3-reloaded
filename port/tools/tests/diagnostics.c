@@ -283,6 +283,13 @@ int main(int argc, char **argv)
         PD_EVENT(PD_RESOLUTION, human, 11, 32, -1);
         PD_EVENT(PD_MOVEMENT, 1, 100, 1, 1);
         PD_EVENT(PD_MOVEMENT, 2, 100, 2, 0);
+        PD_EVENT(PD_TELEPORT, 0, 1, 119, 0);
+        PD_EVENT(PD_TELEPORT, 1, 1, 119, 0);
+        port_diag_tick(12, 2, 320);
+        PD_EVENT(PD_LOCAL_MOTION, 1, 5, 6, 7);
+        PD_EVENT(PD_SPEED, 1, 0, 0, 0);
+        PD_EVENT(PD_CONTROL, 1, 0, 0, 42 | 0x10000);
+        PD_EVENT(PD_TRAIT, 1, 1000, 1000, -1);
         for (int i = 0; i < 30; ++i) {
             PD_EVENT(PD_VOLUME, 1, 1, 0, 0);
             PD_EVENT(PD_VOLUME, 1, 1, 1, 0);

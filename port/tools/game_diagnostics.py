@@ -475,6 +475,63 @@ def replay(rows):
             "human_shots": fire, "unlinked_shot_events": dict(detached)}
 
 
+def teleport_windows(rows, movement):
+    """Link retained post-teleport samples by player and unit. Never infer ground contact."""
+    samples = {sample["seq"]: sample for sample in movement}
+    windows, active, recent, starts = [], {}, {}, {}
+    previous = 0
+    for seq, ms, tick, name, values in rows:
+        if seq != previous + 1 or name in ("MAP", "WORLD", "RESTORE", "RETURN", "MISSION"):
+            active.clear()
+            recent.clear()
+            starts.clear()
+        previous = seq
+        slot = values[0]
+        if name in ("SCRIPT", "VOLUME", "CHECKPOINT", "ENCOUNTER"):
+            recent[name] = (seq, ms)
+        if name in ("DEATH", "SPAWN", "TELEPORT"):
+            active.pop(slot, None)
+            starts.pop(slot, None)
+        if name == "TELEPORT" and values[1] == 1 and 0 <= slot < 16:
+            nearby = {event: number for event, (number, when) in recent.items() if 0 <= ms - when <= 1000}
+            window = dict(seq=seq, tick=tick, ms=ms, slot=slot, preceding_sequences=nearby,
+                          samples=0, initial_still_samples=0)
+            windows.append(window)
+            active[slot] = window
+        if name == "LOCAL_MOTION":
+            starts[slot] = tick
+        sample = samples.get(seq)
+        if not sample or slot not in active or starts.get(slot) != tick:
+            continue
+        window = active[slot]
+        elapsed = ms - window["ms"]
+        if (not window.get("last_sample_ms", 0) <= elapsed <= 20000 or
+                tick < window.get("last_sample_tick", window["tick"]) or
+                sample["unit"] == 65535 or sample["source"] == "unspecified" or
+                (window["samples"] and (window["unit"] != sample["unit"] or window["source"] != sample["source"]))):
+            del active[slot]
+            continue
+        pos, velocity, move = sample["position_x100"], sample["velocity_x100"], sample["move_x1000"]
+        if any(-2147483648 in vector for vector in (pos, velocity, move)):
+            del active[slot]
+            continue
+        if not window["samples"]:
+            window.update(unit=sample["unit"], source=sample["source"], map=sample["map"],
+                          first_sample_ms=elapsed, first_position_x100=pos)
+        if (window["samples"] == window["initial_still_samples"] and
+                pos == window["first_position_x100"] and not any(velocity)):
+            window["initial_still_samples"] += 1
+            window["last_initial_still_ms"] = elapsed
+        if any(move):
+            window.setdefault("first_move_input_ms", elapsed)
+        if pos[2] < window["first_position_x100"][2]:
+            window.setdefault("first_lower_z_ms", elapsed)
+        window["samples"] += 1
+        window["last_sample_ms"] = elapsed
+        window["last_sample_tick"] = tick
+    return windows
+
+
 def trace(report, full=False):
     retained = set(report["incident"]["retained"])
     return [[e["seq"], e["ms"], e["tick"], e["event"], e["raw"]]
@@ -859,7 +916,10 @@ def main():
             output = check_case(args.paths[0])
         else:
             output = decode(read_raw(args.paths[0]))
-            output["analysis"] = replay(trace(output, full=True))
+            rows = trace(output, full=True)
+            output["analysis"] = replay(rows)
+            if args.session:
+                output["analysis"]["teleports"] = teleport_windows(rows, output["analysis"]["movement"])
             if args.recording:
                 output["recording"] = join_recording(output, args.recording)
             if args.symbols:
