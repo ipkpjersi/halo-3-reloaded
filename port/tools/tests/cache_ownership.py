@@ -13,10 +13,10 @@ ROOT = Path(__file__).resolve().parents[3]
 ENGINE = ROOT / "tu/blamlibxbox"
 
 
-def game_flags(build):
+def game_flags(build, unit="cache_file_tag_resource_runtime.cpp"):
     with (build / "build.ninja").open(encoding="utf-8") as rules:
         target = next(line.split(": ")[0][6:] for line in rules if line.startswith("build ")
-                      and "/cache_file_tag_resource_runtime.cpp.obj: " in line)
+                      and f"/{unit}.obj: " in line)
     command = subprocess.check_output(["ninja", "-t", "commands", target], cwd=build, text=True).splitlines()[-1]
     flags = command.split(" --target=", 1)[1].split(" -MD ", 1)[0]
     if not flags.startswith("x86_64-pc-windows-msvc "):

@@ -12,6 +12,8 @@ python -B port/tools/tests/determinism/test.py
 
 The test builds the actual observer, formatter and driver against small stand-ins for the game. It compares unoptimized and optimized runs in opposite player iteration orders. A deliberate one-bit position change must be reported at tick 5, update 4, in player slot 1. Other cases cover an absent unit, a late frame, duplicated or missing updates, failed exit, wrong input, accidental comparison of a capture with itself, nonfinite coordinates, damaged traces and identical runs with an inconsistent seed.
 
+The suite also checks that the observer can still be inserted into the three game source files. It runs the game's timed-round logic for 2,101 synthetic updates and checks the round changes at ticks 1,801, 1,951 and 1,981. The digest covers eight timer and state fields per tick from the beta.30 Snowbound timing check. This test needs no game assets and does not simulate player movement.
+
 With the local M5 film and its original recording log, the second command extracts and runs the timed-round branch from a Git revision and the current source. The default reference is the original Windows beta.30 release tag.
 
 ```powershell

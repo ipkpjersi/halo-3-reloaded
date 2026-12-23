@@ -1,4 +1,4 @@
-"""Serial CPU checks. The only executable built or run here is fixture.cpp."""
+"""Serial CPU checks for the observer and timed-round logic. No game launch."""
 import io
 from pathlib import Path
 import struct
@@ -8,6 +8,8 @@ import tempfile
 import unittest
 
 import capture
+import prepare
+import rounds
 from compare import FIELDS, compare
 from film import inspect_film
 
@@ -61,6 +63,22 @@ class Offline(unittest.TestCase):
         path = cls.root / name
         capture.pack(io.BytesIO(raw), cls.film, name, "test", "a" * 64, status, path)
         return path
+
+    def test_overlay_anchors(self):
+        files = dict(prepare.sources(prepare.ROOT / "tu/blamlibxbox", self.film))
+        self.assertEqual(set(files), {"game.cpp", "main.cpp", "main_game.cpp"})
+        self.assertIn(self.film.digest, files["main_game.cpp"])
+
+    def test_timed_rounds(self):
+        # Synthetic uninterrupted updates. The expected times and eight-field
+        # digest come from the beta.30 timed-round check on the Snowbound recording.
+        source = (rounds.ROOT / rounds.UNIT).read_text(encoding="utf-8")
+        rows = rounds.replay(source, (1,) * 2101, 1, self.root)
+        changes = [(i + 1, *row[1:3]) for i, row in enumerate(rows)
+                   if not i or row[1:3] != rows[i - 1][1:3]]
+        self.assertEqual(changes, [(1, 0, 1), (1801, 0, 0), (1951, 1, 0), (1981, 1, 1)])
+        self.assertEqual(rounds.timing_digest(rows),
+                         "69f52e5a27389edb54116d527292fb9fac759bcbe668f903a40b1724ba15701b")
 
     def test_capture_with_cpu_fixture_only(self):
         profile = self.root / "profile"
