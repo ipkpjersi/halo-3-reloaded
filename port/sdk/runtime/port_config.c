@@ -216,6 +216,9 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
       "ask the router (UPnP IGD or NAT-PMP) to forward the online UDP port so peers connect directly: 1 on, 0 off" },
     { k_section_network, "lobby_friends", "HALO3_LOBBY_FRIENDS", k_kind_flag, 1, 0, 0, 0, "0",
       "the lobbies list your friends online under the players, with what they are doing and an Invite: 1 on, 0 off" },
+    { k_section_network, "lobby_playlists", "HALO3_LOBBY_PLAYLISTS", k_kind_flag, 1, 0, 0, 0, "0",
+      "in a Custom Games lobby you host, the keys of the playlists in playlists.ini (in the data folder) pick the game\n"
+      "type and map, as matchmaking did, and the next ones after each game: 1 on, 0 off" },
     { k_section_network, "campaign_prefer_leader", "HALO3_CAMPAIGN_PREFER_LEADER", k_kind_flag, 1, 0, 0, 0, "0",
       "prefer the party leader when campaign host candidates have equal network scores: 1 on, 0 off" },
     { k_section_network, "campaign_predicted", "HALO3_CAMPAIGN_PREDICTED", k_kind_flag, 1, 0, 0, 0, "0",
@@ -304,6 +307,7 @@ static int exported(int setting)
            setting != PORT_SETTING_BOT_VOICE_FEEDBACK &&
            setting != PORT_SETTING_BOT_VOICE &&
            (setting < PORT_SETTING_VOLUME_MASTER || setting > PORT_SETTING_VOLUME_VOICE_CHAT) &&
+           setting != PORT_SETTING_LOBBY_PLAYLISTS &&
            setting != PORT_SETTING_COOP_4P && setting != PORT_SETTING_BOT_BACKFILL &&
            setting != PORT_SETTING_CAMPAIGN_BOTS && setting != PORT_SETTING_CUSTOM_BOTS && setting != PORT_SETTING_BOT_TELEMETRY &&
            setting != PORT_SETTING_BOT_DIFFICULTY &&
@@ -1737,6 +1741,7 @@ PORT_MS_ABI int port_config_splitscreen_full_quality(void) { return flag_now(POR
 PORT_MS_ABI int port_config_splitscreen_symmetric_hud(void) { return flag_now(PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD, 1); }
 
 PORT_MS_ABI int port_config_extended_colors(void) { return flag_now(PORT_SETTING_EXTENDED_COLORS, 0); }
+PORT_MS_ABI int port_config_lobby_playlists(void) { return flag_now(PORT_SETTING_LOBBY_PLAYLISTS, 0) > 0; }
 
 PORT_MS_ABI float port_config_field_of_view(void)
 {
