@@ -75,8 +75,9 @@ static long bot_react_ticks(long abs, int /*tier*/, int kind, long old_ticks, lo
     // (A hit and a grenade come to it a reaction late as it is: mp_bots_moment.inl.)
     if (kind == _bot_react_hurt)
         return 1;
-    const long ticks = kind == _bot_react_sight
-        ? pace_ticks(g_char[abs & 15].pace, k_pace_open_quick_ms, k_pace_open_slow_ms) : bot_pace_ticks(abs);
+    // (Bot Difficulty: Easy bots answer more slowly, Legendary ones more quickly. Auto, Normal and Heroic: as is.)
+    const long ticks = bot_difficulty_react(abs, kind == _bot_react_sight
+        ? pace_ticks(g_char[abs & 15].pace, k_pace_open_quick_ms, k_pace_open_slow_ms) : bot_pace_ticks(abs));
     // (Simulation log: a reaction. a: what to, b: how long, in ticks.)
     tele_event(now_tick, abs, "react", kind, ticks);
     return ticks;

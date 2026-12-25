@@ -450,10 +450,13 @@ static float bot_hand_count(int skill_tier, long abs, int hand_class, const s_bo
             bot_char_temper((int)abs, &tp);
             own = 0.04f * tp.ability;
         }
-        float over = clampf(rate - (hand.cap[hand_class] + own - 0.03f), -0.3f, 0.3f);
+        // (Bot Difficulty moves the share up or down: bot_difficulty_cap_shift, 0 with Auto.)
+        float over = clampf(rate - (hand.cap[hand_class] + own - 0.03f + bot_difficulty_cap_shift(abs)), -0.3f, 0.3f);
         count.loose[hand_class] = clampf(count.loose[hand_class] * (1.0f + 0.15f * over),
             k_bot_hand_loose_min, k_bot_hand_loose_max);
-        usual[hand_class] += (count.loose[hand_class] - usual[hand_class]) * 0.01f;
+        // (Only Auto bots teach their tier where to start: a chosen difficulty's hand is not the tier's own.)
+        if (bot_difficulty_of(abs) == _bot_difficulty_auto)
+            usual[hand_class] += (count.loose[hand_class] - usual[hand_class]) * 0.01f;
     }
     return count.loose[hand_class];
 }

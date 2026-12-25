@@ -80,6 +80,7 @@ enum port_setting {
     PORT_SETTING_BOT_BACKFILL,  // [network] bot_backfill   HALO3_BOT_BACKFILL   normal | delay | off             (live)
     PORT_SETTING_CAMPAIGN_BOTS, // [network] campaign_bots 0..3 (live)
     PORT_SETTING_CUSTOM_BOTS,   // [network] custom_bots    HALO3_CUSTOM_BOTS    0..15                            (live)
+    PORT_SETTING_BOT_DIFFICULTY, // [network] bot_difficulty HALO3_BOT_DIFFICULTY auto | easy | normal | heroic | legendary | mixed (live)
     PORT_SETTING_DIAGNOSTICS, // [network] diagnostics HALO3_DIAGNOSTICS auto | off | local | share (restart to enable)
     PORT_SETTING_BOT_TELEMETRY, // [network] bot_telemetry  HALO3_BOT_TELEMETRY  auto | off | summary | full      (live)
     PORT_SETTING_SHARING_CHOSEN, // [network] sharing_chosen 0 | 1: the player has seen or changed the two above
@@ -213,6 +214,9 @@ PORT_MS_ABI int port_config_campaign_bots(void);
 PORT_MS_ABI int port_config_custom_bots(void); // 0..15 bots in Custom Games lobbies
 PORT_MS_ABI int port_config_custom_bots_locked(void);
 PORT_MS_ABI void port_config_set_custom_bots(int count);
+// Custom Games bots you host: 0 auto (each bot's own baked-in tier, as before), 1 easy, 2 normal, 3 heroic,
+// 4 legendary, 5 mixed (each bot draws one of easy..legendary for the match). Matchmaking always uses auto.
+PORT_MS_ABI int port_config_bot_difficulty(void);
 // auto (the default) shares everything on a beta build. Stable builds keep diagnostics off and send match summaries.
 PORT_MS_ABI int port_config_diagnostics(void);
 PORT_MS_ABI unsigned port_config_bot_telemetry_epoch(void);

@@ -79,6 +79,7 @@ static const char *const k_shadow_qualities[] = { "original", "soft", 0 };
 static const char *const k_ambient_occlusions[] = { "off", "medium", "high", 0 };
 static const char *const k_reflections[] = { "original", "512", "1024", 0 };
 static const char *const k_bot_backfill_modes[] = { "normal", "delay", "off", 0 };
+static const char *const k_bot_difficulties[] = { "auto", "easy", "normal", "heroic", "legendary", "mixed", 0 };
 static const char *const k_diagnostic_modes[] = { "auto", "off", "local", "share", 0 };
 static const char *const k_bot_telemetry_modes[] = { "auto", "off", "summary", "full", 0 };
 static const char *const k_kbm_presets[] = { "modern", "classic", 0 }; // port_kbm_preset's order
@@ -199,6 +200,9 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
       "campaign squadmates when hosting (0 to 3, up to 2 on System Link or Halo 3 Online)" },
     { k_section_network, "custom_bots", "HALO3_CUSTOM_BOTS", k_kind_number, 1, 0, 15, 0, "0",
       "number of built-in bots to add to your Custom Games lobby when hosting (0 to 15)" },
+    { k_section_network, "bot_difficulty", "HALO3_BOT_DIFFICULTY", k_kind_choice, 1, 0, 0, k_bot_difficulties, "auto",
+      "how well the bots in Custom Games you host play: auto (each bot's own level, as before), easy, normal, heroic,\n"
+      "legendary, or mixed (each bot draws one of easy to legendary for the match). Matchmaking bots always use auto" },
     { k_section_network, "diagnostics", "HALO3_DIAGNOSTICS", k_kind_choice, 1, 0, 0, k_diagnostic_modes, "auto",
       "diagnostics: auto (default: share on beta builds, off on stable builds), off, local, or share numeric stability,\n"
       "performance and gameplay data (restart to enable)" },
@@ -299,6 +303,7 @@ static int exported(int setting)
            (setting < PORT_SETTING_VOLUME_MASTER || setting > PORT_SETTING_VOLUME_VOICE_CHAT) &&
            setting != PORT_SETTING_COOP_4P && setting != PORT_SETTING_BOT_BACKFILL &&
            setting != PORT_SETTING_CAMPAIGN_BOTS && setting != PORT_SETTING_CUSTOM_BOTS && setting != PORT_SETTING_BOT_TELEMETRY &&
+           setting != PORT_SETTING_BOT_DIFFICULTY &&
            setting != PORT_SETTING_DIAGNOSTICS && setting != PORT_SETTING_SHARING_CHOSEN &&
            setting != PORT_SETTING_UPNP && setting != PORT_SETTING_LOBBY_FRIENDS &&
            setting != PORT_SETTING_CAMPAIGN_LEADER &&
@@ -1935,6 +1940,18 @@ PORT_MS_ABI void port_config_set_custom_bots(int count)
     number_text((unsigned long)count, value);
     if (port_config_set(PORT_SETTING_CUSTOM_BOTS, value) > 0)
         port_config_save();
+}
+
+PORT_MS_ABI int port_config_bot_difficulty(void)
+{
+    char value[PORT_CONFIG_VALUE];
+    config_lock();
+    current(PORT_SETTING_BOT_DIFFICULTY, value);
+    config_unlock();
+    for (int i = 1; k_bot_difficulties[i]; i++)
+        if (same(value, k_bot_difficulties[i]))
+            return i;
+    return 0;
 }
 
 PORT_MS_ABI int port_config_diagnostics(void)

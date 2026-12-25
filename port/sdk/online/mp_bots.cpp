@@ -19,9 +19,11 @@
 //      - Auto-builds a live 3D waypoint graph on any map from scenario starting locations, placed weapons/items,
 //        and live player trails. Links are one-way and tested with collision rays for walls at body width and for
 //        the floor height along the line (so a ledge can be dropped off but not walked up), then followed by BFS.
-//      - Baked-in per-bot skill profiles (no user difficulty setting): four tiers close together, all at
-//        experienced-player level (tightening further in Ranked playlists). Aim is human rather than perfect:
-//        a reaction time before responding to a new enemy, and tracking from a slightly old read of the target
+//      - Baked-in per-bot skill profiles: four tiers close together, all at experienced-player level (tightening
+//        further in Ranked playlists). In Custom Games you host, Start Menu > Settings > Gameplay / HUD >
+//        Bot Difficulty can instead set every bot to Easy, Normal, Heroic or Legendary, or Mixed (each bot draws
+//        one for the match); Auto, the default, keeps the baked-in tiers, and matchmaking always does. Aim is
+//        human rather than perfect: a reaction time before responding to a new enemy, and tracking from a slightly old read of the target
 //        so strafe reversals cause misses. Plus weapon-aware shot leading, shield-break headshot shift,
 //        burst discipline, combat strafing/crouch-strafing/jump-shots, melee finishers, sword/hammer lunges, smart
 //        grenades, equipment use, reloads, weapon swaps, weapon pickups, teammate support, and full objective play
@@ -173,6 +175,7 @@ PORT_MS_ABI unsigned port_config_bot_telemetry_epoch(void);
 PORT_MS_ABI int port_config_bot_telemetry(void);
 PORT_MS_ABI int port_config_bot_voice(void);
 PORT_MS_ABI int port_config_bot_voice_feedback(void);
+PORT_MS_ABI int port_config_bot_difficulty(void);
 PORT_MS_ABI unsigned int port_input_function_presses(int number);
 char *getenv(const char *name);
 void port_write_error(const char *text);
@@ -202,8 +205,8 @@ static const float k_two_pi = 6.28318530717958647692f;
 static const float k_half_pi = 1.57079632679489661923f;
 
 // The bots' profiles (mp_bots_personas.inl): a made-up gamertag, service tag, look and baked-in natural skill tier
-// (0=Casual, 1=Solid, 2=Competitive, 3=Ace) each, so matches feel naturally varied like a real Halo 3 lobby
-// without any user-selectable difficulty toggle.
+// (0=Casual, 1=Solid, 2=Competitive, 3=Ace) each, so matches feel naturally varied like a real Halo 3 lobby.
+// (Bot Difficulty, when not Auto, replaces the persona's tier in Custom Games you host: resolve_bot_difficulty.)
 struct s_bot_persona {
     const char *name;
     const char *tag;
@@ -1258,6 +1261,7 @@ struct s_bot_brain {
     long last_unit_index;
     long last_tick;
     int skill_tier; // 0..3
+    int difficulty; // Bot Difficulty in Custom Games you host: 0 auto (its own tier), 1 easy .. 4 legendary
 
     // Smooth steady look state (no rapid sinusoidal wobble)
     float yaw;
@@ -5164,6 +5168,101 @@ static int resolve_bot_skill_tier(long player_abs_index, const s_player_identifi
     return tier;
 }
 
+// ---- Bot Difficulty (Start Menu > Settings > Gameplay / HUD, port_config_bot_difficulty) ----
+// Auto keeps each bot's baked-in tier above. The others apply only to Custom Games this PC hosts (never to
+// matchmaking, where other players expect the usual bots) and set how well every bot plays:
+//   Easy       the Casual tier, slowed further: slower aim and reactions, a wider hand, fewer shots landed
+//   Normal     the Solid tier as it is
+//   Heroic     the Ace tier as it is (the best of the baked-in tiers)
+//   Legendary  the Ace tier, sharpened past it: quicker aim and reactions, a steadier hand, more shots landed
+//   Mixed      each bot draws one of the four for the match, so a lobby has some of each
+// Everything here only changes how the bot aims and how quickly it answers: it still plays through its inputs.
+// (0 is Auto, so a brain that has not been through a tick yet, all zeros, keeps its own tier.)
+enum { _bot_difficulty_auto = 0, _bot_difficulty_easy, _bot_difficulty_normal, _bot_difficulty_heroic,
+       _bot_difficulty_legendary, k_bot_difficulties };
+static const int k_bot_difficulty_tier[k_bot_difficulties] = { 0, 0, 1, 3, 3 }; // (Auto: resolve_bot_skill_tier)
+// Added to its tier's share of shots landed (k_bot_hand cap): the hand loosens or steadies to hold it.
+static const float k_bot_difficulty_cap_shift[k_bot_difficulties] = { 0.0f, -0.14f, -0.02f, 0.02f, 0.10f };
+// How loose its hand is against what its count says (bot_hand_count), and how long its reactions take.
+static const float k_bot_difficulty_hand_scale[k_bot_difficulties] = { 1.0f, 1.45f, 1.0f, 1.0f, 0.85f };
+static const float k_bot_difficulty_react_scale[k_bot_difficulties] = { 1.0f, 1.6f, 1.0f, 1.0f, 0.8f };
+// Drawn again for each match (bots_shared_tick), so Mixed bots do not keep the same level from game to game.
+static unsigned int g_bot_mixed_seed = 0x6D1E2B57u;
+
+static int resolve_bot_difficulty(long player_abs_index, const s_player_identifier &pid)
+{
+    if (network_life_cycle_in_matchmaking())
+        return _bot_difficulty_auto;
+    const int setting = port_config_bot_difficulty(); // 0 auto, 1 easy .. 4 legendary, 5 mixed
+    if (setting >= _bot_difficulty_easy && setting <= _bot_difficulty_legendary)
+        return setting;
+    if (setting != 5)
+        return _bot_difficulty_auto;
+    // Mixed: the same draw for this bot all match long (its identifier, its slot and the match's seed).
+    unsigned int h = 2166136261u ^ g_bot_mixed_seed;
+    for (int i = 0; i < 8; i++) {
+        h ^= pid.data[i];
+        h *= 16777619u;
+    }
+    h ^= (unsigned int)player_abs_index * 0x9E3779B9u;
+    h ^= h >> 15;
+    h *= 0x2C1B3C6Du;
+    h ^= h >> 12;
+    return _bot_difficulty_easy + (int)(h % 4u);
+}
+
+// Easy and Legendary move a tier's aim past where any baked-in tier goes; Normal and Heroic leave it alone.
+static void bot_difficulty_bend(s_bot_skill_profile &s, int difficulty)
+{
+    if (difficulty == _bot_difficulty_easy) {
+        s.aim_gain *= 0.65f;
+        s.aim_turn_rate *= 0.75f;
+        s.aim_jitter *= 2.0f;
+        s.lead_accuracy *= 0.7f;
+        s.reaction_ticks += 5;
+        s.track_delay_ticks += 3;
+        s.strafe_chance *= 0.6f;
+        s.crouch_strafe_chance *= 0.4f;
+        s.jump_combat_chance *= 0.4f;
+        s.grenade_chance *= 0.5f;
+        s.headshot_skill *= 0.6f;
+        s.pickup_desire *= 0.7f;
+    } else if (difficulty == _bot_difficulty_legendary) {
+        s.aim_gain *= 1.2f;
+        s.aim_turn_rate *= 1.15f;
+        s.aim_jitter *= 0.7f;
+        if (s.reaction_ticks > 4)
+            s.reaction_ticks--;
+        if (s.track_delay_ticks > 2)
+            s.track_delay_ticks--;
+    }
+}
+
+static int bot_difficulty_of(long abs)
+{
+    const int d = g_brains[abs & 15].difficulty;
+    return (d > _bot_difficulty_auto && d < k_bot_difficulties) ? d : _bot_difficulty_auto;
+}
+
+static float bot_difficulty_cap_shift(long abs)
+{
+    return k_bot_difficulty_cap_shift[bot_difficulty_of(abs)];
+}
+
+static float bot_difficulty_hand_scale(long abs)
+{
+    return k_bot_difficulty_hand_scale[bot_difficulty_of(abs)];
+}
+
+static long bot_difficulty_react(long abs, long ticks)
+{
+    const int d = bot_difficulty_of(abs);
+    if (d == _bot_difficulty_auto || ticks <= 0)
+        return ticks;
+    const long scaled = (long)((float)ticks * k_bot_difficulty_react_scale[d] + 0.5f);
+    return scaled < 1 ? 1 : scaled;
+}
+
 // ---- Motion tracker ----
 // A bot reads the same motion tracker a player has on screen, by the game's own rules for what shows on it
 // (c_chud_motion_sensor, tu/interfacelibxbox/chud_motion_sensor.cpp): an enemy within the tracker's range, measured
@@ -8208,6 +8307,8 @@ static void bots_shared_tick(long now_tick, s_data_array *players)
         return;
     bool restarted = (now_tick < g_shared_tick);
     g_shared_tick = now_tick;
+    if (restarted)
+        g_bot_mixed_seed = bot_rand(); // a new match: Mixed bots draw their levels again
     nav_ensure_built(now_tick);
     places_tick(now_tick);
     obj_update_roster(now_tick, players);
@@ -9217,7 +9318,9 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
         brain.still_tick = now_tick;
     }
     brain.last_tick = now_tick;
-    brain.skill_tier = resolve_bot_skill_tier(player_absolute_index, me->player_identifier);
+    brain.difficulty = resolve_bot_difficulty(player_absolute_index, me->player_identifier);
+    brain.skill_tier = brain.difficulty != _bot_difficulty_auto ? k_bot_difficulty_tier[brain.difficulty]
+                                             : resolve_bot_skill_tier(player_absolute_index, me->player_identifier);
     if (now_tick < brain.wake_tick) {
         action->unit_valid = 1;
         action->unit_flags = (unsigned long)(my_unit->unit.unit_input_flags & 0xFu);
@@ -9235,8 +9338,10 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
     bot_char_temper((int)player_absolute_index, &temper);
     g_bot_weapon_taste = temper.reach;
     // Its tier's habits, bent a little its own way: how much it jumps and ducks in a fight, how free it is with
-    // grenades. (What its hands can do, how fast it turns and reacts, is the tier's and nobody's to bend.)
+    // grenades. (What its hands can do, how fast it turns and reacts, is the tier's and nobody's to bend, except by
+    // Bot Difficulty, which moves Easy and Legendary bots past their tier: bot_difficulty_bend.)
     s_bot_skill_profile own_skill = k_skill_profiles[brain.skill_tier];
+    bot_difficulty_bend(own_skill, brain.difficulty);
     own_skill.jump_combat_chance = clampf(own_skill.jump_combat_chance * (1.0f + 0.40f * temper.flair), 0.0f, 1.0f);
     own_skill.crouch_strafe_chance = clampf(own_skill.crouch_strafe_chance * (1.0f + 0.40f * temper.flair), 0.0f, 1.0f);
     own_skill.grenade_chance = clampf(own_skill.grenade_chance * (1.0f + 0.25f * temper.bold), 0.0f, 1.0f);
@@ -12923,11 +13028,13 @@ extern "C" bool port_bot_ai_generate_action(long player_absolute_index, void *ou
 
     // The hand (k_bot_hand): how far off the point it means to aim at the crosshair is just now. The same slow,
     // smooth wander as above, never a shake, but as wide as the shot is hard, and wider or narrower by what the
-    // bot's own count of shots and hits says it must be to land no more than people do.
+    // bot's own count of shots and hits says it must be to land no more than people do (Bot Difficulty widens or
+    // narrows it further: bot_difficulty_hand_scale).
     const bool hand_on = !bot_ab_off(player_absolute_index, _bot_ab_hand);
     const s_bot_hand &hand = k_bot_hand[brain.skill_tier];
     const int hand_class = bot_hand_class(wep_use, holding_melee_only);
-    const float hand_loose = bot_hand_count(brain.skill_tier, player_absolute_index, hand_class, hand);
+    const float hand_loose = bot_hand_count(brain.skill_tier, player_absolute_index, hand_class, hand) *
+                             bot_difficulty_hand_scale(player_absolute_index);
     float hand_yaw = brain.aim_drift_yaw, hand_pitch = brain.aim_drift_pitch;
     if (hand_on) {
         float amp = hand.steady;
