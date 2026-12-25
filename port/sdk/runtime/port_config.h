@@ -87,6 +87,7 @@ enum port_setting {
     PORT_SETTING_LOBBY_FRIENDS, // [network] lobby_friends  HALO3_LOBBY_FRIENDS  0 | 1                            (live)
     PORT_SETTING_CAMPAIGN_LEADER, // [network] campaign_prefer_leader HALO3_CAMPAIGN_PREFER_LEADER 0 | 1      (live)
     PORT_SETTING_CAMPAIGN_PREDICTED, // [network] campaign_predicted HALO3_CAMPAIGN_PREDICTED 0 | 1               (live)
+    PORT_SETTING_SERVICE_RECORD, // [network] service_record HALO3_SERVICE_RECORD 0 | 1 (offline Service Record)   (live)
     PORT_SETTING_MODDED_MAPS,   // [network] modded_maps    HALO3_MODDED_MAPS   0 | 1 (offline, restart)
 #if defined(_WIN32)
     PORT_SETTING_HTTPS_PROVIDER, // [network] https_provider HALO3_HTTPS_PROVIDER schannel | openssl (restart)
@@ -225,6 +226,8 @@ PORT_MS_ABI int port_config_upnp(void);        // 1: forward the Live UDP port o
 PORT_MS_ABI int port_config_campaign_leader(void); // 1: a campaign host handoff picks the party leader among equally good hosts
 PORT_MS_ABI int port_config_campaign_predicted(void); // 1: campaign co-op games this machine hosts use the predicted netcode
 PORT_MS_ABI int port_config_lobby_friends(void); // 1: the lobbies show the friends online under the roster, 0 off
+// 1: each multiplayer game a signed-in player finishes is added to <data>/service-record (port/sdk/online/service_record.h)
+PORT_MS_ABI int port_config_service_record(void);
 // [audio] microphone: "off", "default", or a host capture device ID (live). Returns its length.
 PORT_MS_ABI unsigned int port_config_mic_device(char *out, unsigned int capacity);
 // [input]: the keyboard and mouse (port/sdk/input/port_input.h). Any thread.

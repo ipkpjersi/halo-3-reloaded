@@ -1,0 +1,651 @@
+<!DOCTYPE html>
+<!--
+  The offline Service Record's page (port/sdk/online/service_record_files.c builds it into the game). After each game the
+  game writes this page to <data>/service-record/index.html with every recorded game in place of the GAMES marker below,
+  so it opens from disk with nothing fetched. The layout follows Bungie.net's Halo 3 Career Stats page; the medals,
+  emblem and insignia are drawn here, the map pictures are the game's own thumbnails (maps/, beside this page).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Service Record</title>
+<style>
+:root {
+  --gold: #f2c200; --gold-dark: #b38600; --blue: #2d86e0; --blue-dark: #19549a;
+  --link: #8cc4f2; --text: #e6e6e6; --dim: #9a9a9a; --cell: #2b2b2b; --cell-line: #474747;
+}
+* { box-sizing: border-box; }
+html { background: #0d0d0d; }
+body { margin: 0 auto; max-width: 1180px; color: var(--text); font: 12px/1.35 Arial, Helvetica, sans-serif; background: #1a1a1a; }
+a { color: var(--link); text-decoration: none; cursor: pointer; }
+svg { display: block; }
+select { font: 11px Arial, sans-serif; background: #fff; color: #000; border: 1px solid #888; padding: 1px 2px; }
+
+/* the identity bar */
+.head { display: flex; align-items: center; gap: 12px; padding: 6px 10px; min-height: 84px; border-bottom: 1px solid #000;
+  background: repeating-linear-gradient(60deg, rgba(255,255,255,.025) 0 2px, transparent 2px 9px), linear-gradient(#444, #1b1b1b); }
+.emblem { flex: none; width: 72px; height: 72px; border: 1px solid #666; background: #222; }
+.who { flex: 1; min-width: 220px; }
+.who .name { font-size: 21px; color: #fff; letter-spacing: .3px; }
+.who .rank { font-weight: bold; font-size: 13px; margin-top: 6px; display: flex; align-items: center; gap: 6px; }
+.who .line { color: var(--dim); font-size: 11px; margin-top: 3px; }
+.who .line b { color: #ccc; font-weight: normal; }
+.who .line .next { color: var(--link); }
+.who select { margin-left: 8px; vertical-align: middle; }
+.legend { display: flex; flex-direction: column; gap: 9px; margin-top: 12px; }
+.showcase { display: flex; }
+.showcase div { width: 58px; text-align: center; border-left: 1px solid #555; padding: 0 4px; }
+.showcase div:first-child { border-left: 0; }
+.showcase svg { margin: 0 auto 2px; }
+.showcase b { display: block; font-size: 14px; color: #fff; }
+.showcase span { color: var(--dim); font-size: 11px; }
+.insignia-big { flex: none; width: 66px; height: 72px; margin-left: 6px; }
+
+/* the tabs */
+.tabs { display: flex; align-items: flex-end; gap: 6px; background: #000; padding: 10px 10px 0; flex-wrap: wrap; }
+.tabs .title { font-size: 18px; color: #fff; padding: 0 22px 6px 8px; }
+.tab { min-width: 140px; padding: 6px 16px; text-align: center; font-size: 13px; color: #fff; border: 1px solid #3e86c0; border-bottom: 0;
+  background: linear-gradient(#1f67a0, #0b3558); }
+.tab.on { background: #2e2e2e; border-color: #5a5a5a; font-weight: bold; }
+.sub { display: flex; gap: 26px; padding: 9px 18px; background: #050505; border-bottom: 1px solid #333; flex-wrap: wrap; }
+.sub a.on { color: #fff; }
+
+/* the filters */
+.filter { display: flex; gap: 14px; margin: 10px 10px 6px; padding: 7px 8px; background: #000; border: 1px solid #4b4b4b; }
+.filter table td { padding: 2px 6px 2px 0; font-size: 13px; }
+.filter select { width: 112px; }
+.strip { flex: 1; display: flex; gap: 2px; overflow: hidden; align-items: center; min-height: 44px; }
+.thumb { flex: none; width: 74px; height: 42px; border: 1px solid #333; background: #222 center/cover no-repeat; color: #bbb; font-size: 10px;
+  display: flex; align-items: flex-end; padding: 2px 3px; cursor: pointer; opacity: .72; text-shadow: 0 0 3px #000, 0 0 2px #000; }
+.thumb:hover { opacity: 1; }
+.thumb.on { opacity: 1; border-color: var(--gold); }
+.sortbar { display: flex; align-items: center; justify-content: space-between; margin: 0 10px 6px; color: #bbb; font-size: 12px; }
+.sortbar .opt { display: inline-flex; align-items: center; gap: 4px; margin: 0 6px; }
+.sortbar .opt.on { color: #fff; font-weight: bold; }
+.sortbar label { display: inline-flex; align-items: center; gap: 5px; color: #ccc; }
+
+/* the two columns */
+.cols { display: grid; grid-template-columns: minmax(330px, 440px) 1fr; gap: 10px; padding: 0 10px 16px; }
+.panel { background: #232323; border: 1px solid #505050; }
+.ph { display: flex; justify-content: space-between; align-items: center; height: 28px; padding: 0 8px; font-size: 13px;
+  background: linear-gradient(#444, #262626); border-bottom: 1px solid #111; }
+.ph .me { color: var(--link); font-weight: bold; }
+.ph .by { display: flex; align-items: center; gap: 4px; font-size: 12px; }
+.card { display: flex; gap: 12px; align-items: center; margin: 6px; padding: 6px; background: #3b3b3b; border: 1px solid #565656; }
+.card .emblem { width: 86px; height: 86px; }
+.card table { flex: 1; font-weight: bold; font-size: 13px; }
+.card td { padding: 4px 0; }
+.card td + td { text-align: right; padding-right: 8px; }
+.card .insignia-big { width: 54px; height: 60px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; margin: 0 6px 3px; }
+.pair div { display: flex; justify-content: space-between; padding: 6px 7px; background: var(--cell); border: 1px solid var(--cell-line);
+  font-weight: bold; font-size: 13px; }
+.pair div.top { background: transparent; border-color: transparent; }
+.tod { display: flex; justify-content: space-between; align-items: center; margin: 14px 6px 4px; padding: 4px 6px; font-weight: bold;
+  background: repeating-linear-gradient(135deg, #2c2c2c 0 6px, #363636 6px 12px); border: 1px solid #4a4a4a; }
+.tod select { width: 70px; }
+.wh { display: flex; justify-content: space-between; margin: 10px 8px 3px; color: var(--dim); font-size: 10px; }
+.weapon { display: flex; align-items: center; gap: 8px; margin: 0 6px 3px; padding: 3px 6px; background: var(--cell); border: 1px solid var(--cell-line); }
+.weapon .wname { flex: none; width: 92px; color: #4aa8ff; font-weight: bold; font-size: 10px; text-transform: uppercase; line-height: 1.15; }
+.weapon .bars { flex: 1; min-width: 0; }
+.bar { display: flex; align-items: center; gap: 4px; height: 14px; font-size: 11px; }
+.bar i { display: block; height: 11px; min-width: 2px; }
+.bar.r i { background: linear-gradient(#ffe24a, var(--gold) 55%, var(--gold-dark)); }
+.bar.s i { height: 8px; background: linear-gradient(#5aa8f5, var(--blue) 55%, var(--blue-dark)); }
+.bar.r b { color: #fff; }
+.bar.s span { color: var(--dim); }
+.weapon .counts { flex: none; text-align: right; font-size: 11px; min-width: 92px; }
+.weapon .counts b { display: block; color: #fff; font-weight: normal; }
+.weapon .counts span { color: var(--dim); }
+.medal-note { color: var(--dim); font-size: 10px; padding: 7px 8px 2px; }
+.group { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; margin: 9px 6px 0; }
+.medal { display: flex; align-items: center; gap: 7px; min-height: 46px; padding: 3px 5px; background: #121212;
+  border: 1px solid #262626; border-right-color: #3d3d3d; border-bottom-color: #3d3d3d; }
+.medal svg { flex: none; }
+.medal .mt { min-width: 0; font-size: 11px; }
+.medal .mt b { display: block; color: #fff; font-weight: normal; }
+.medal .mt span { color: var(--dim); }
+.medal .mt em { display: block; font-style: normal; font-size: 9px; color: #7f8c99; text-transform: uppercase; letter-spacing: .2px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.medal.none .mt em { color: #555; }
+.medal.none { background: #0c0c0c; }
+
+/* the histories */
+.history { margin: 0 10px 16px; }
+.history table { width: 100%; border-collapse: collapse; }
+.history th { text-align: left; font-size: 11px; color: var(--dim); padding: 6px 7px; background: linear-gradient(#3a3a3a, #262626); }
+.history td { padding: 6px 7px; border-bottom: 1px solid #333; background: var(--cell); white-space: nowrap; }
+.history tr.game { cursor: pointer; }
+.history tr.game:hover td { background: #363636; }
+.history td.n, .history th.n { text-align: right; }
+.history .won { color: #7fd38b; } .history .lost { color: #e48484; }
+.history tr.detail td { background: #151515; padding: 8px 10px 12px; }
+.carnage td, .carnage th { background: transparent !important; border-bottom: 1px solid #2c2c2c; padding: 4px 8px; }
+.carnage tr.mine td { color: #fff; font-weight: bold; }
+.carnage .swatch { display: inline-block; width: 9px; height: 9px; margin-right: 6px; vertical-align: -1px; }
+.dimtext { color: var(--dim); }
+.empty { padding: 50px 20px; text-align: center; color: var(--dim); font-size: 13px; }
+.foot { padding: 4px 12px 16px; color: #707070; font-size: 10px; }
+@media (max-width: 820px) { .cols { grid-template-columns: 1fr; } .group { grid-template-columns: repeat(2, 1fr); } }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const GAMES = [
+/*@GAMES@*/
+];
+</script>
+<script>
+"use strict";
+
+// ---- the game's numbers ----
+const STAT = { won: 2, tied: 3, kills: 8, assists: 9, deaths: 10, betrayals: 11, suicides: 12 };
+const ENGINES = ['', 'Capture the Flag', 'Slayer', 'Oddball', 'King of the Hill', 'Forge', 'VIP', 'Juggernaut', 'Territories',
+  'Assault', 'Infection'];
+const TEAM_COLORS = ['#c33a32', '#3a6fc8', '#4f9a3c', '#d4822a', '#7c4cb8', '#c9a227', '#7a5230', '#d064a0'];
+const TEAM_NAMES = ['Red', 'Blue', 'Green', 'Orange', 'Purple', 'Gold', 'Brown', 'Pink'];
+
+// Halo 3's medals in the game's order: [name, group, color, mark]. The groups are the Medal Chest's.
+const MEDALS = [
+  ['Extermination', 'special', '#9fd6ff', 'X'], ['Perfection', 'special', '#d8443c', 'P'],
+  ['Double Kill', 'multi', '#6cc4ff', '2'], ['Triple Kill', 'multi', '#47b7b0', '3'], ['Overkill', 'multi', '#a065d8', '4'],
+  ['Killtacular', 'multi', '#e5b82e', '5'], ['Killtrocity', 'multi', '#e7832c', '6'], ['Killimanjaro', 'multi', '#d9483b', '7'],
+  ['Killtastrophe', 'multi', '#b8304f', '8'], ['Killpocalypse', 'multi', '#c03ea8', '9'], ['Killionaire', 'multi', '#f0d25a', '10'],
+  ['Killing Spree', 'spree', '#e8c23a', '5'], ['Killing Frenzy', 'spree', '#e58b2f', '10'], ['Running Riot', 'spree', '#d6463b', '15'],
+  ['Rampage', 'spree', '#b2357e', '20'], ['Untouchable', 'spree', '#8a4fd0', '25'], ['Invincible', 'spree', '#4fb7e8', '30'],
+  ['Sniper Spree', 'weapon', '#4cb5a8', 1], ['Sharpshooter', 'weapon', '#4cb5a8', 2],
+  ['Shotgun Spree', 'weapon', '#df8a3a', 1], ['Open Season', 'weapon', '#df8a3a', 2],
+  ['Splatter Spree', 'weapon', '#7bbf44', 1], ['Vehicular Manslaughter', 'weapon', '#7bbf44', 2],
+  ['Sword Spree', 'weapon', '#55a6f0', 1], ["Slice 'n Dice", 'weapon', '#55a6f0', 2],
+  ['Juggernaut Spree', 'weapon', '#e0a630', 1], ['Unstoppable', 'weapon', '#e0a630', 2],
+  ['Infection Spree', 'weapon', '#83c447', 1], ['Mmmm Brains', 'weapon', '#83c447', 2],
+  ['Zombie Killing Spree', 'weapon', '#a774d8', 1], ["Hell's Janitor", 'weapon', '#a774d8', 2], ["Hell's Jerome", 'weapon', '#a774d8', 3],
+  ['Hail to the King', 'objective', '#e7c43c', 'K'],
+  ['Bulltrue', 'style', '#e06a3a', 'BT'], ['Splatter', 'style', '#7bbf44', 'SP'], ['Hijack', 'style', '#58a7e0', 'HJ'],
+  ['Skyjack', 'style', '#7fc6f0', 'SJ'], ['Death from the Grave', 'style', '#9a9aa8', 'DG'], ['Killjoy', 'style', '#d24c6a', 'KJ'],
+  ['Laser Kill', 'style', '#d9473c', 'LZ'], ['Grenade Stick', 'style', '#4e8ee0', 'GS'], ['Sniper Kill', 'style', '#d8b23a', 'SN'],
+  ['Assassin', 'style', '#c7653a', 'AS'], ['Beat Down', 'style', '#6fb24a', 'BD'], ['Incineration', 'style', '#e2702a', 'IN'],
+  ['Wheelman', 'style', '#58b0b8', 'WM'],
+  ['Bomb Planted', 'objective', '#d2483c', 'BP'], ['Killed Bomb Carrier', 'objective', '#d2483c', 'KB'],
+  ['Killed VIP', 'objective', '#e0c040', 'KV'], ['Killed Juggernaut', 'objective', '#e08f30', 'KJ'],
+  ['Oddball Kill', 'objective', '#d672b4', 'OB'], ['Flag Score', 'objective', '#4f8fe0', 'FS'],
+  ['Killed Flag Carrier', 'objective', '#4f8fe0', 'KF'], ['Flag Kill', 'objective', '#4f8fe0', 'FK'],
+  ['Last Man Standing', 'objective', '#83c447', 'LM'],
+];
+const CHEST = [
+  ['special', 3], ['multi', 3], ['spree', 3], ['weapon', 3], ['style', 3], ['objective', 3],
+];
+
+// Halo 3's global ranks: [name, grade, EXP, highest skill], in order. Grade 4 has its own title.
+const RANKS = [
+  ['Recruit', 1, 0, 0], ['Apprentice', 1, 2, 0], ['Apprentice', 2, 3, 0], ['Private', 1, 5, 0], ['Private', 2, 7, 0],
+  ['Corporal', 1, 10, 0], ['Corporal', 2, 15, 0], ['Sergeant', 1, 20, 0], ['Sergeant', 2, 30, 0], ['Sergeant', 3, 40, 0],
+  ['Gunnery Sergeant', 1, 50, 0], ['Gunnery Sergeant', 2, 60, 0], ['Gunnery Sergeant', 3, 150, 0], ['Master Sergeant', 4, 300, 0],
+  ['Lieutenant', 1, 70, 10], ['Lieutenant', 2, 85, 10], ['Lieutenant', 3, 200, 10], ['First Lieutenant', 4, 400, 10],
+  ['Captain', 1, 100, 20], ['Captain', 2, 150, 20], ['Captain', 3, 300, 20], ['Staff Captain', 4, 600, 20],
+  ['Major', 1, 200, 30], ['Major', 2, 300, 30], ['Major', 3, 600, 30], ['Field Major', 4, 1200, 30],
+  ['Commander', 1, 300, 35], ['Commander', 2, 450, 35], ['Commander', 3, 900, 35], ['Strike Commander', 4, 1800, 35],
+  ['Colonel', 1, 400, 40], ['Colonel', 2, 600, 40], ['Colonel', 3, 1200, 40], ['Force Colonel', 4, 2400, 40],
+  ['Brigadier', 1, 500, 45], ['Brigadier', 2, 1000, 45], ['Brigadier', 3, 2000, 45], ['Brigadier General', 4, 4000, 45],
+  ['General', 1, 600, 50], ['General', 2, 1200, 50], ['General', 3, 2500, 50], ['5 Star General', 4, 5000, 50],
+];
+// Each rank's insignia: [kind, count] (chevrons for enlisted, diamonds and stars for officers).
+const INSIGNIA = {
+  'Recruit': ['dot', 1], 'Apprentice': ['chevron', 1], 'Private': ['chevron', 2], 'Corporal': ['chevron', 3],
+  'Sergeant': ['chevron', 3, 1], 'Gunnery Sergeant': ['chevron', 3, 2], 'Master Sergeant': ['chevron', 3, 3],
+  'Lieutenant': ['diamond', 1], 'First Lieutenant': ['diamond', 1], 'Captain': ['diamond', 2], 'Staff Captain': ['diamond', 2],
+  'Major': ['diamond', 3], 'Field Major': ['diamond', 3], 'Commander': ['star', 2], 'Strike Commander': ['star', 2],
+  'Colonel': ['star', 3], 'Force Colonel': ['star', 3], 'Brigadier': ['star', 4], 'Brigadier General': ['star', 4],
+  'General': ['star', 5], '5 Star General': ['star', 5],
+};
+
+// ---- small helpers ----
+const $ = id => document.getElementById(id);
+const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = n => Number(n).toLocaleString('en-US');
+const rate = (n, games) => (games ? n / games : 0).toFixed(3);
+const kd = (k, d) => (d ? k / d : k).toFixed(2);
+const hex = (c, fallback) => (c == null || c < 0) ? fallback : '#' + (c >>> 0).toString(16).padStart(6, '0').slice(-6);
+const place = p => { const n = p + 1, t = n % 100; return n + ((t > 10 && t < 14) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'); };
+const store = {
+  get(key, fallback) { try { const v = localStorage.getItem('h3sr.' + key); return v == null ? fallback : JSON.parse(v); } catch (e) { return fallback; } },
+  set(key, value) { try { localStorage.setItem('h3sr.' + key, JSON.stringify(value)); } catch (e) { /* file pages may have no storage */ } },
+};
+
+// ---- drawings ----
+function rankedIcon(size) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9" fill="#e9b800" stroke="#7a5a00"/>` +
+    `<path d="M10 3.6l1.9 4 4.3.5-3.2 2.9.9 4.3L10 13.1l-3.9 2.2.9-4.3-3.2-2.9 4.3-.5z" fill="#3a2a00"/></svg>`;
+}
+function socialIcon(size) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 20 20"><g stroke="#7cc0f5" stroke-width="2.2" stroke-linecap="round">` +
+    `<path d="M10 2v16M3.1 6l13.8 8M3.1 14l13.8-8"/></g><circle cx="10" cy="10" r="2.6" fill="#1c4f86" stroke="#7cc0f5"/></svg>`;
+}
+function polygon(n, r, cx, cy, rotation) {
+  const points = [];
+  for (let i = 0; i < n; i++) {
+    const a = rotation + i * 2 * Math.PI / n;
+    points.push((cx + r * Math.cos(a)).toFixed(2) + ',' + (cy + r * Math.sin(a)).toFixed(2));
+  }
+  return points.join(' ');
+}
+function star(cx, cy, outer, inner) {
+  const points = [];
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 ? inner : outer, a = -Math.PI / 2 + i * Math.PI / 5;
+    points.push((cx + r * Math.cos(a)).toFixed(2) + ',' + (cy + r * Math.sin(a)).toFixed(2));
+  }
+  return points.join(' ');
+}
+function medalIcon(index, size, earned) {
+  const s = size || 30;
+  if (!earned)
+    return `<svg width="${s}" height="${s}" viewBox="0 0 30 30"><circle cx="15" cy="15" r="12" fill="#1d1d1d" stroke="#333" stroke-width="1.5"/>` +
+      `<text x="15" y="20.5" text-anchor="middle" font-family="Arial" font-weight="bold" font-size="15" fill="#4a4a4a">?</text></svg>`;
+  const [, group, color, mark] = MEDALS[index];
+  const id = 'm' + index + '_' + s;
+  const grad = `<defs><radialGradient id="${id}" cx="35%" cy="30%" r="75%"><stop offset="0" stop-color="#fff" stop-opacity=".55"/>` +
+    `<stop offset=".45" stop-color="${color}"/><stop offset="1" stop-color="#000" stop-opacity=".55"/></radialGradient></defs>`;
+  const fill = `fill="url(#${id})"`, back = `<rect width="30" height="30" fill="${color}" opacity="0"/>`;
+  const label = (t, y, size) => `<text x="15" y="${y}" text-anchor="middle" font-family="Arial" font-weight="bold" font-size="${size}" ` +
+    `fill="#fff" stroke="#000" stroke-width=".6" paint-order="stroke">${t}</text>`;
+  let body = '';
+  switch (group) {
+  case 'special':
+    body = index === 0
+      ? `<polygon points="${polygon(6, 12.5, 15, 15, 0)}" fill="#0f2233" stroke="${color}" stroke-width="2.2"/>` +
+        `<polygon points="${polygon(6, 6.5, 15, 15, 0)}" ${fill}/>`
+      : `<circle cx="15" cy="15" r="12.5" ${fill} stroke="#5a1410"/><circle cx="11" cy="13" r="2.4" fill="#fff"/>` +
+        `<circle cx="19" cy="13" r="2.4" fill="#fff"/><rect x="11" y="18.5" width="8" height="2.4" rx="1" fill="#fff"/>`;
+    break;
+  case 'multi':
+    body = `<polygon points="15,1.5 28.5,15 15,28.5 1.5,15" ${fill} stroke="#0b1d2c" stroke-width="1.2"/>` +
+      `<polygon points="15,5.5 24.5,15 15,24.5 5.5,15" fill="none" stroke="#fff" stroke-opacity=".55"/>` + label(mark, 19, mark.length > 1 ? 9 : 11);
+    break;
+  case 'spree':
+    body = `<circle cx="15" cy="15" r="13.5" fill="#151515" stroke="${color}" stroke-width="1.6"/>` +
+      `<polygon points="${star(15, 15.5, 12, 5.2)}" ${fill}/>` + label(mark, 19, mark.length > 1 ? 8.5 : 10);
+    break;
+  case 'weapon': {
+    body = `<path d="M15 2l11.5 4v8.5c0 6.6-5 11.4-11.5 13.5C8.5 25.9 3.5 21.1 3.5 14.5V6z" ${fill} stroke="#111" stroke-width="1.1"/>`;
+    for (let i = 0; i < mark; i++)
+      body += `<rect x="${15 - (mark * 5 - 1) / 2 + i * 5}" y="18" width="4" height="4" rx=".6" fill="#fff" stroke="#000" stroke-width=".5"/>`;
+    body += `<path d="M9 10h12M15 6.5v8" stroke="#fff" stroke-width="1.8" stroke-linecap="round" opacity=".85"/>`;
+    break;
+  }
+  case 'style':
+    body = `<circle cx="15" cy="15" r="13" ${fill} stroke="#111" stroke-width="1.1"/>` +
+      `<circle cx="15" cy="15" r="10" fill="none" stroke="#fff" stroke-opacity=".45"/>` + label(mark, 18.6, 9.5);
+    break;
+  default:
+    body = `<rect x="2.5" y="2.5" width="25" height="25" rx="5" ${fill} stroke="#111" stroke-width="1.1"/>` +
+      `<rect x="5.5" y="5.5" width="19" height="19" rx="3" fill="none" stroke="#fff" stroke-opacity=".45"/>` + label(mark, 18.6, 9.5);
+  }
+  return `<svg width="${s}" height="${s}" viewBox="0 0 30 30">${grad}${back}${body}</svg>`;
+}
+// The player's emblem in their own colors: the background shape in the background color, a mark in the primary color
+// edged in the secondary. (The game's emblem pictures are not available outside it; the shapes follow its numbers.)
+function emblemSvg(me, size) {
+  const e = me && me.emblem || {}, c = e.colors || [];
+  const primary = hex(c[0], '#e0b43a'), secondary = hex(c[1], '#1d3d6e'), background = hex(c[2], '#2e6fd0');
+  const shapes = [
+    `<circle cx="50" cy="50" r="40" fill="${background}"/>`,
+    `<path d="M50 8l36 13v26c0 22-16 37-36 45C30 84 14 69 14 47V21z" fill="${background}"/>`,
+    `<polygon points="${polygon(6, 42, 50, 50, Math.PI / 6)}" fill="${background}"/>`,
+    `<polygon points="50,6 94,50 50,94 6,50" fill="${background}"/>`,
+    `<rect x="12" y="12" width="76" height="76" rx="10" fill="${background}"/>`,
+    `<polygon points="${polygon(8, 42, 50, 50, Math.PI / 8)}" fill="${background}"/>`,
+  ];
+  const marks = [
+    `<path d="M50 20c14 10 24 12 30 12-2 24-12 38-30 48-18-10-28-24-30-48 6 0 16-2 30-12z"/>`,
+    `<polygon points="${star(50, 52, 30, 12)}"/>`,
+    `<path d="M22 34l28 18 28-18v14L50 66 22 48zM22 54l28 18 28-18v12L50 84 22 66z"/>`,
+    `<path d="M50 18l10 22 24 3-18 16 5 24-21-12-21 12 5-24-18-16 24-3z" transform="rotate(180 50 52)"/>`,
+    `<path d="M30 26h40l-6 22 14 8-28 26-28-26 14-8z"/>`,
+    `<circle cx="50" cy="50" r="22"/><path d="M50 14v14M50 72v14M14 50h14M72 50h14" stroke-width="7"/>`,
+    `<path d="M50 16l30 52H20zM50 38l-12 22h24z" fill-rule="evenodd"/>`,
+    `<path d="M24 70c4-24 14-40 26-48 12 8 22 24 26 48-8-6-16-9-26-9s-18 3-26 9z"/>`,
+  ];
+  const shape = shapes[(e.background || 0) % shapes.length], mark = marks[(e.foreground || 0) % marks.length];
+  return `<svg width="${size}" height="${size}" viewBox="0 0 100 100"><rect width="100" height="100" fill="#151515"/>${shape}` +
+    `<g fill="${primary}" stroke="${secondary}" stroke-width="3.5" stroke-linejoin="round">${mark}</g></svg>`;
+}
+function insigniaSvg(rank, width, height) {
+  const [name, grade] = rank;
+  const [kind, count, rockers] = INSIGNIA[name] || ['dot', 1];
+  let body = '';
+  const metal = '#e8edf3', edge = '#6d7d90';
+  if (kind === 'dot') {
+    body = `<circle cx="50" cy="42" r="12" fill="${metal}" stroke="${edge}" stroke-width="2"/>`;
+  } else if (kind === 'chevron') {
+    for (let i = 0; i < count; i++) {
+      const y = 18 + i * 14;
+      body += `<path d="M18 ${y + 12}L50 ${y}l32 ${12}v9L50 ${y + 9}l-32 ${12}z" fill="${metal}" stroke="${edge}" stroke-width="1.5"/>`;
+    }
+    for (let i = 0; i < (rockers || 0); i++) {
+      const y = 22 + count * 14 + i * 11;
+      body += `<path d="M18 ${y}q32 14 64 0v8q-32 14-64 0z" fill="${metal}" stroke="${edge}" stroke-width="1.5"/>`;
+    }
+  } else {
+    const r = kind === 'star' ? 11 : 10, gap = count > 3 ? 19 : 24;
+    const rows = count > 3 ? [Math.ceil(count / 2), Math.floor(count / 2)] : [count];
+    rows.forEach((n, row) => {
+      for (let i = 0; i < n; i++) {
+        const cx = 50 + (i - (n - 1) / 2) * gap, cy = 28 + row * 24 + (rows.length === 1 ? 6 : 0);
+        body += kind === 'star'
+          ? `<polygon points="${star(cx, cy, r + 2, (r + 2) * .45)}" fill="${metal}" stroke="${edge}" stroke-width="1.5"/>`
+          : `<polygon points="${cx},${cy - r - 2} ${cx + r},${cy} ${cx},${cy + r + 2} ${cx - r},${cy}" fill="${metal}" stroke="${edge}" stroke-width="1.5"/>`;
+      }
+    });
+  }
+  for (let i = 1; i < grade; i++)
+    body += `<rect x="24" y="${84 + (i - 1) * 7 - (grade - 2) * 7}" width="52" height="5" fill="${metal}" stroke="${edge}"/>`;
+  return `<svg width="${width}" height="${height}" viewBox="0 0 100 100">${body}</svg>`;
+}
+
+// ---- the record ----
+function wonGame(g, m) {
+  // The game's own count, else its standings: the only first-placed team (or player).
+  if (m.stats[STAT.won] > 0) return true;
+  if (m.stats[STAT.tied] > 0) return false;
+  if (g.teams) return g.team_standings[m.team] === 0 && g.team_standings.filter(s => s === 0).length === 1;
+  return m.place === 0 && g.players.filter(p => p.place === 0).length === 1;
+}
+// Halo 3's EXP: 1 for a win; in a free-for-all, for finishing in the top half.
+function expFor(g, m) {
+  if (g.teams) return wonGame(g, m) ? 1 : 0;
+  return m.place < g.players.length / 2 ? 1 : 0;
+}
+function tiedGame(g, m) {
+  if (m.stats[STAT.tied] > 0) return true;
+  if (g.teams) return g.team_standings[m.team] === 0 && g.team_standings.filter(s => s === 0).length > 1;
+  return false;
+}
+function rankFor(exp, skill) {
+  let index = 0;
+  RANKS.forEach((r, i) => { if (exp >= r[2] && skill >= r[3]) index = i; });
+  let nextExp = null, nextSkill = null;
+  for (let i = index + 1; i < RANKS.length; i++) {
+    const r = RANKS[i];
+    if (r[3] <= skill && r[2] > exp && (nextExp === null || r[2] < nextExp)) nextExp = r[2];
+    if (r[3] > skill && r[2] <= exp && (nextSkill === null || r[3] < nextSkill)) nextSkill = r[3];
+  }
+  return { rank: RANKS[index], nextExp, nextSkill };
+}
+function rankTitle(rank) {
+  const [name, grade] = rank;
+  if (grade === 4 || name === 'Recruit') return name;
+  const grades = RANKS.filter(r => r[0] === name).length;
+  return grades > 1 ? `${name}, Grade ${grade}` : name;
+}
+
+const isCustom = g => !g.playlist;
+const mapKey = g => g.map || 'Unknown map';
+const engineName = g => ENGINES[g.engine] || 'Other';
+
+const TABS = ['career', 'matchmaking', 'custom'];
+const state = {
+  xuid: store.get('xuid', ''), tab: TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'career',
+  map: '', engine: '', metric: 'kills',
+  sort: store.get('sort', 'r'), custom: store.get('custom', true),
+};
+
+function myGames(xuid) {
+  return GAMES.filter(g => g.me.some(m => m.xuid === xuid)).sort((a, b) => a.time - b.time);
+}
+function mine(g) { return g.me.find(m => m.xuid === state.xuid); }
+
+// Everything the header shows: EXP and rank over every game that counts, and the offline skill.
+function career(games) {
+  let exp = 0, highest = 0;
+  const skill = {};
+  for (const g of games) {
+    const m = mine(g);
+    if (isCustom(g) && !state.custom) continue;
+    const e = expFor(g, m);
+    exp += e;
+    if (g.ranked) {
+      const key = g.playlist || 'Ranked';
+      let level = skill[key] || 1;
+      if (e) level = Math.min(50, level + 1);
+      else if (!tiedGame(g, m)) level = Math.max(1, level - 1);
+      skill[key] = level;
+      highest = Math.max(highest, level);
+    }
+  }
+  return { exp, highest, ...rankFor(exp, highest) };
+}
+
+function totals(games) {
+  const t = { r: blank(), s: blank() };
+  for (const g of games) {
+    const m = mine(g), c = t[g.ranked ? 'r' : 's'];
+    c.games++;
+    c.kills += m.stats[STAT.kills]; c.deaths += m.stats[STAT.deaths]; c.assists += m.stats[STAT.assists];
+    m.medals.forEach((v, i) => { c.medals[i] += v; });
+    for (const w of m.weapons) {
+      const e = c.weapons[w[0]] || (c.weapons[w[0]] = { kills: 0, deaths: 0, headshots: 0 });
+      e.kills += w[1]; e.deaths += w[2]; e.headshots += w[5];
+    }
+  }
+  return t;
+}
+function blank() { return { games: 0, kills: 0, deaths: 0, assists: 0, medals: new Array(58).fill(0), weapons: {} }; }
+
+// ---- the page ----
+function render() {
+  const players = {};
+  for (const g of GAMES) for (const m of g.me) {
+    const p = players[m.xuid] || (players[m.xuid] = { xuid: m.xuid, games: 0, last: 0 });
+    p.games++;
+    if (g.time >= p.last) { p.last = g.time; p.me = m; }
+  }
+  const list = Object.values(players).sort((a, b) => b.games - a.games);
+  if (!list.length) {
+    $('app').innerHTML = header(null, null) + tabs() + `<div class="empty">No games recorded yet. Finish a multiplayer game and ` +
+      `your Service Record fills in here.</div>`;
+    return;
+  }
+  if (!players[state.xuid]) state.xuid = list[0].xuid;
+  const player = players[state.xuid];
+  const all = myGames(state.xuid);
+  const head = career(all);
+  let html = header(player, head, list) + tabs();
+  if (state.tab === 'career') html += careerTab(all, player);
+  else html += historyTab(all, state.tab === 'custom');
+  html += `<div class="foot">Offline Service Record. EXP: 1 for each win (in a free-for-all, for finishing in the top half), as ` +
+    `Halo 3 gave it. Skill: each ranked playlist starts at 1 and goes up 1 for a win and down 1 for a loss (never below 1), up ` +
+    `to 50; Highest Skill is the best reached. Ranked: games from a ranked playlist. Social: every other game` +
+    `${state.custom ? ', Custom Games included' : ''}.</div>`;
+  $('app').innerHTML = html;
+  wire(list);
+}
+
+function header(player, head, list) {
+  if (!player)
+    return `<div class="head"><div class="emblem">${emblemSvg(null, 70)}</div><div class="who"><div class="name">Service Record</div></div></div>`;
+  const me = player.me, tag = me.tag ? ' - ' + esc(me.tag) : '';
+  const next = [head.nextSkill !== null ? 'Skill ' + head.nextSkill : '', head.nextExp !== null ? num(head.nextExp) + ' EXP' : '']
+    .filter(Boolean).join(' or ');
+  const chooser = list.length > 1 ? `<select id="player">${list.map(p => `<option value="${esc(p.xuid)}"` +
+    `${p.xuid === player.xuid ? ' selected' : ''}>${esc(p.me.name)}</option>`).join('')}</select>` : '';
+  // The showcase: the five rarest medals earned, ranked count above, social below.
+  const t = totals(myGames(player.xuid).filter(g => state.custom || !isCustom(g)));
+  const earned = MEDALS.map((m, i) => ({ i, r: t.r.medals[i], s: t.s.medals[i] })).filter(m => m.r + m.s > 0);
+  earned.sort((a, b) => (a.r + a.s) - (b.r + b.s) || b.i - a.i);
+  const showcase = earned.slice(0, 5).sort((a, b) => a.i - b.i).map(m =>
+    `<div title="${esc(MEDALS[m.i][0])}">${medalIcon(m.i, 28, true)}<b>${num(m.r)}</b><span>${num(m.s)}</span></div>`).join('');
+  return `<div class="head"><div class="emblem">${emblemSvg(me, 70)}</div>` +
+    `<div class="who"><div class="name">${esc(me.name)}${tag}${chooser}</div>` +
+    `<div class="rank">Global Rank: ${esc(rankTitle(head.rank))}</div>` +
+    `<div class="line">High Skill: <b>${head.highest}</b> | EXP: <b>${num(head.exp)}</b>` +
+    `${next ? ` | Next: <span class="next">${next}</span>` : ''}</div></div>` +
+    (showcase ? `<div class="legend">${rankedIcon(13)}${socialIcon(13)}</div><div class="showcase">${showcase}</div>` : '') +
+    `<div class="insignia-big" title="${esc(rankTitle(head.rank))}">${insigniaSvg(head.rank, 66, 72)}</div></div>`;
+}
+
+function tabs() {
+  const sub = [['career', 'Career Stats'], ['matchmaking', 'Matchmaking History'], ['custom', 'Custom Game History']];
+  return `<div class="tabs"><div class="title">Service Record</div><div class="tab on">Halo 3</div></div>` +
+    `<div class="sub">${sub.map(([id, label]) => `<a data-tab="${id}" class="${state.tab === id ? 'on' : ''}">` +
+    `${state.tab === id ? '&#9662; ' : ''}${label}</a>`).join('')}</div>`;
+}
+
+function filters(games) {
+  const maps = {}, engines = new Set();
+  for (const g of games) {
+    const k = mapKey(g);
+    if (!maps[k] || (!maps[k].image && g.image)) maps[k] = { image: g.image || '', count: (maps[k] ? maps[k].count : 0) };
+    maps[k].count++;
+    engines.add(g.engine);
+  }
+  const mapNames = Object.keys(maps).sort();
+  if (state.map && !maps[state.map]) state.map = '';
+  if (state.engine !== '' && !engines.has(Number(state.engine))) state.engine = '';
+  const strip = mapNames.map(k => `<div class="thumb${state.map === k ? ' on' : ''}" data-map="${esc(k)}" title="${esc(k)}: ` +
+    `${maps[k].count} game${maps[k].count === 1 ? '' : 's'}" style="${maps[k].image ? `background-image:url('${esc(maps[k].image)}')` : ''}">` +
+    `${maps[k].image ? '' : esc(k)}</div>`).join('');
+  return `<div class="filter"><table><tr><td>Map</td><td><select id="f-map"><option value="">All Maps</option>` +
+    mapNames.map(k => `<option${state.map === k ? ' selected' : ''}>${esc(k)}</option>`).join('') + `</select></td></tr>` +
+    `<tr><td>Gametype</td><td><select id="f-engine"><option value="">All</option>` +
+    [...engines].sort((a, b) => a - b).map(e => `<option value="${e}"${String(state.engine) === String(e) ? ' selected' : ''}>` +
+    `${esc(ENGINES[e] || 'Other')}</option>`).join('') + `</select></td></tr></table><div class="strip">${strip}</div></div>`;
+}
+
+function filtered(games) {
+  return games.filter(g => (!state.map || mapKey(g) === state.map) && (state.engine === '' || String(g.engine) === String(state.engine)));
+}
+
+function careerTab(all, player) {
+  const counted = all.filter(g => state.custom || !isCustom(g));
+  const games = filtered(counted);
+  const t = totals(games), first = state.sort, second = first === 'r' ? 's' : 'r';
+  const icon = k => k === 'r' ? rankedIcon(13) : socialIcon(13);
+  let html = filters(counted);
+  html += `<div class="sortbar"><div>Sort by: <a class="opt${first === 'r' ? ' on' : ''}" data-sort="r">${rankedIcon(13)} Ranked</a> | ` +
+    `<a class="opt${first === 's' ? ' on' : ''}" data-sort="s">${socialIcon(13)} Social</a></div>` +
+    `<label><input type="checkbox" id="f-custom"${state.custom ? ' checked' : ''}> Count Custom Games as Social</label></div>`;
+  const head = career(all);
+  html += `<div class="cols"><div class="panel"><div class="ph"><span class="me">${esc(player.me.name)}</span>` +
+    `<span class="by">sorted first by ${icon(first)} then by ${icon(second)}</span></div>` +
+    `<div class="card"><div class="emblem">${emblemSvg(player.me, 84)}</div><table>` +
+    `<tr><td>Total Games:</td><td>${num(t.r.games + t.s.games)}</td></tr><tr><td>Total EXP:</td><td>${num(head.exp)}</td></tr>` +
+    `<tr><td>Highest Skill:</td><td>${head.highest}</td></tr></table>` +
+    `<div class="insignia-big">${insigniaSvg(head.rank, 54, 60)}</div></div>` +
+    `<div class="pair"><div class="top">Ranked K/D Ratio: <span>${kd(t.r.kills, t.r.deaths)}</span></div>` +
+    `<div class="top">Social K/D Ratio: <span>${kd(t.s.kills, t.s.deaths)}</span></div></div>` +
+    ['Kills', 'Deaths', 'Assists', 'Games'].map(label => {
+      const key = label.toLowerCase();
+      return `<div class="pair"><div>${label}: <span>${num(t.r[key])}</span></div><div>${label}: <span>${num(t.s[key])}</span></div></div>`;
+    }).join('') + destruction(t, first, second) + `</div>`;
+  html += `<div class="panel"><div class="ph"><span>Medal Chest</span></div><div class="medal-note">Medal Count (count per game)</div>` +
+    chest(t, first, second) + `<div style="height:8px"></div></div></div>`;
+  if (!games.length) html += `<div class="empty">No games match these filters.</div>`;
+  return html;
+}
+
+function destruction(t, first, second) {
+  const metric = state.metric;
+  const names = new Set([...Object.keys(t.r.weapons), ...Object.keys(t.s.weapons)]);
+  const value = (k, n) => (t[k].weapons[n] || {})[metric] || 0;
+  const sum = k => [...names].reduce((a, n) => a + value(k, n), 0);
+  const total = { r: sum('r'), s: sum('s') };
+  const rows = [...names].map(n => ({ n, r: value('r', n), s: value('s', n) })).filter(w => w.r + w.s > 0)
+    .sort((a, b) => b[first] - a[first] || b[second] - a[second]);
+  const pct = (k, v) => total[k] ? 100 * v / total[k] : 0;
+  const top = Math.max(...rows.map(w => Math.max(pct('r', w.r), pct('s', w.s))), 1);
+  const width = p => Math.max(70 * p / top, .8).toFixed(2);
+  let html = `<div class="tod"><span>Tool of Destruction</span><select id="f-metric">` +
+    ['kills', 'deaths', 'headshots'].map(m => `<option${m === metric ? ' selected' : ''}>${m}</option>`).join('') + `</select></div>`;
+  if (!rows.length) return html + `<div class="wh"><span>Nothing counted yet</span></div>`;
+  html += `<div class="wh"><span>Weapon</span><span>Count (count per game).</span></div>`;
+  for (const w of rows) {
+    const pr = pct('r', w.r), ps = pct('s', w.s);
+    html += `<div class="weapon"><div class="wname">${esc(w.n)}</div><div class="bars">` +
+      `<div class="bar r"><i style="width:${width(pr)}%"></i><b>${pr.toFixed(2)}%</b></div>` +
+      `<div class="bar s"><i style="width:${width(ps)}%"></i><span>${ps.toFixed(2)}%</span></div></div>` +
+      `<div class="counts"><b>${num(w.r)} (${rate(w.r, t.r.games)})</b><span>${num(w.s)} (${rate(w.s, t.s.games)})</span></div></div>`;
+  }
+  return html;
+}
+
+function chest(t, first, second) {
+  let html = '';
+  for (const [group] of CHEST) {
+    const cells = MEDALS.map((m, i) => ({ m, i })).filter(x => x.m[1] === group).map(({ m, i }) => {
+      const a = t[first].medals[i], b = t[second].medals[i], earned = a + b > 0;
+      if (!earned) return `<div class="medal none">${medalIcon(i, 30, false)}</div>`;
+      return `<div class="medal" title="${esc(m[0])}">${medalIcon(i, 30, true)}<div class="mt">` +
+        `<em>${esc(m[0])}</em><b>${num(a)} (${rate(a, t[first].games)})</b>` +
+        `<span>${num(b)} (${rate(b, t[second].games)})</span></div></div>`;
+    }).join('');
+    html += `<div class="group">${cells}</div>`;
+  }
+  return html;
+}
+
+function historyTab(all, custom) {
+  const games = filtered(all.filter(g => isCustom(g) === custom)).reverse();
+  let html = filters(all.filter(g => isCustom(g) === custom));
+  if (!games.length)
+    return html + `<div class="empty">${custom ? 'No Custom Games recorded yet.' : 'No playlist games recorded yet.'}</div>`;
+  html += `<div class="history"><table><tr><th>Game</th>${custom ? '' : '<th>Playlist</th>'}<th>Date</th><th>Result</th>` +
+    `<th class="n">Score</th><th class="n">Kills</th><th class="n">Deaths</th><th class="n">Assists</th><th class="n">K/D</th>` +
+    `<th class="n">Medals</th></tr>`;
+  const cols = custom ? 9 : 10;
+  games.slice(0, 1000).forEach((g, i) => {
+    const m = mine(g), s = m.stats;
+    const result = wonGame(g, m) ? '<span class="won">Won</span>' : tiedGame(g, m) ? 'Tied' : '<span class="lost">Lost</span>';
+    const medals = m.medals.reduce((a, b) => a + b, 0);
+    html += `<tr class="game" data-i="${i}"><td>${esc(g.gametype || engineName(g))} on ${esc(g.map_variant || g.map)}</td>` +
+      `${custom ? '' : `<td>${esc(g.playlist)}${g.ranked ? ' ' + '<span class="dimtext">(Ranked)</span>' : ''}</td>`}` +
+      `<td>${esc(new Date(g.time * 1000).toLocaleString())}</td><td>${result}${g.teams ? '' : ` <span class="dimtext">(${place(m.place)})</span>`}</td>` +
+      `<td class="n">${num(m.score)}</td><td class="n">${s[STAT.kills]}</td><td class="n">${s[STAT.deaths]}</td>` +
+      `<td class="n">${s[STAT.assists]}</td><td class="n">${kd(s[STAT.kills], s[STAT.deaths])}</td><td class="n">${medals}</td></tr>` +
+      `<tr class="detail" id="d${i}" hidden><td colspan="${cols}">${carnage(g)}</td></tr>`;
+  });
+  return html + `</table></div>`;
+}
+
+function carnage(g) {
+  // Teams in the order they finished, then each team's players by score; a free-for-all by place.
+  const standing = p => g.team_standings[p.team] < 0 ? 99 : g.team_standings[p.team];
+  const rows = [...g.players].sort((a, b) => g.teams ? (standing(a) - standing(b)) || (a.team - b.team) || (b.score - a.score)
+    : (a.place - b.place) || (b.score - a.score));
+  const length = g.seconds ? ` | ${Math.floor(g.seconds / 60)}:${String(g.seconds % 60).padStart(2, '0')}` : '';
+  let html = `<div class="dimtext" style="margin-bottom:6px">${esc(engineName(g))}${length}</div><table class="carnage"><tr><th>Player</th>` +
+    `${g.teams ? '<th>Team</th>' : ''}<th>Place</th><th class="n">Score</th><th class="n">Kills</th><th class="n">Deaths</th>` +
+    `<th class="n">Assists</th></tr>`;
+  for (const p of rows) {
+    const team = g.teams ? `<td><span class="swatch" style="background:${TEAM_COLORS[p.team] || '#888'}"></span>` +
+      `${TEAM_NAMES[p.team] || 'Team ' + (p.team + 1)}</td>` : '';
+    html += `<tr class="${p.me ? 'mine' : ''}"><td>${esc(p.name)}${p.bot ? ' <span class="dimtext">(bot)</span>' : ''}</td>${team}` +
+      `<td>${place(p.place)}</td><td class="n">${num(p.score)}</td><td class="n">${p.kills}</td><td class="n">${p.deaths}</td>` +
+      `<td class="n">${p.assists}</td></tr>`;
+  }
+  return html + `</table>`;
+}
+
+function wire() {
+  const on = (id, event, f) => { const el = $(id); if (el) el.addEventListener(event, f); };
+  on('player', 'change', e => { state.xuid = e.target.value; store.set('xuid', state.xuid); render(); });
+  on('f-map', 'change', e => { state.map = e.target.value; render(); });
+  on('f-engine', 'change', e => { state.engine = e.target.value; render(); });
+  on('f-metric', 'change', e => { state.metric = e.target.value; render(); });
+  on('f-custom', 'change', e => { state.custom = e.target.checked; store.set('custom', state.custom); render(); });
+  document.querySelectorAll('[data-tab]').forEach(a => a.onclick = () => {
+    state.tab = a.dataset.tab;
+    history.replaceState(null, '', state.tab === 'career' ? location.pathname : '#' + state.tab);
+    render();
+  });
+  document.querySelectorAll('[data-sort]').forEach(a => a.onclick = () => { state.sort = a.dataset.sort; store.set('sort', state.sort); render(); });
+  document.querySelectorAll('[data-map]').forEach(t => t.onclick = () => { state.map = state.map === t.dataset.map ? '' : t.dataset.map; render(); });
+  document.querySelectorAll('tr.game').forEach(r => r.onclick = () => { const d = $('d' + r.dataset.i); d.hidden = !d.hidden; });
+}
+
+render();
+</script>
+</body>
+</html>

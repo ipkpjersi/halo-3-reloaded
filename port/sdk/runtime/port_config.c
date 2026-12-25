@@ -217,6 +217,9 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
     { k_section_network, "campaign_predicted", "HALO3_CAMPAIGN_PREDICTED", k_kind_flag, 1, 0, 0, 0, "0",
       "beta, for testing: campaign co-op games this PC hosts run each player's own moves at once (the multiplayer netcode)\n"
       "instead of in lockstep, when every player has a build that supports it: 1 on, 0 off" },
+    { k_section_network, "service_record", "HALO3_SERVICE_RECORD", k_kind_flag, 1, 0, 0, 0, "0",
+      "keep a Service Record on this PC: each multiplayer game you finish is added to service-record/index.html in the\n"
+      "data folder (career stats, medals, weapons and every game's carnage report): 1 on, 0 off" },
     { k_section_network, "modded_maps", "HALO3_MODDED_MAPS", k_kind_flag, 0, 0, 0, 0, "0",
       "allow unsigned maps offline and disable Halo 3 Online and System Link for this launch" },
 #if defined(_WIN32)
@@ -303,6 +306,7 @@ static int exported(int setting)
            setting != PORT_SETTING_UPNP && setting != PORT_SETTING_LOBBY_FRIENDS &&
            setting != PORT_SETTING_CAMPAIGN_LEADER &&
            setting != PORT_SETTING_CAMPAIGN_PREDICTED &&
+           setting != PORT_SETTING_SERVICE_RECORD &&
 #if defined(_WIN32)
            setting != PORT_SETTING_HTTPS_PROVIDER &&
 #endif
@@ -1774,6 +1778,7 @@ PORT_MS_ABI int port_config_upnp(void) { return flag_now(PORT_SETTING_UPNP, 1); 
 PORT_MS_ABI int port_config_campaign_leader(void) { return flag_now(PORT_SETTING_CAMPAIGN_LEADER, 0) > 0; }
 PORT_MS_ABI int port_config_campaign_predicted(void) { return flag_now(PORT_SETTING_CAMPAIGN_PREDICTED, 0) > 0; }
 PORT_MS_ABI int port_config_lobby_friends(void) { return flag_now(PORT_SETTING_LOBBY_FRIENDS, 0); }
+PORT_MS_ABI int port_config_service_record(void) { return flag_now(PORT_SETTING_SERVICE_RECORD, 0) > 0; }
 PORT_MS_ABI int port_config_guide_shortcut(void) { return flag_now(PORT_SETTING_GUIDE_SHORTCUT, 0); }
 PORT_MS_ABI int port_config_bot_voice_feedback(void) { return flag_now(PORT_SETTING_BOT_VOICE_FEEDBACK, 0); }
 PORT_MS_ABI int port_config_bot_voice(void) { return flag_now(PORT_SETTING_BOT_VOICE, 0); }

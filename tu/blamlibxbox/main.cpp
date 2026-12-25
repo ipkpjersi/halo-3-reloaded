@@ -712,6 +712,8 @@ void render_interpolation_apply();
 void port_ui_mouse_tick();
 // PC (port/sdk/online/mp_bots.cpp): in a bot simulation run (HALO3_BOT_SIM), opens Custom Games and starts matches.
 extern "C" void port_bot_sim_director_tick(void);
+// PC (port/sdk/online/service_record.cpp): adds each finished multiplayer game to the offline Service Record.
+extern "C" void port_service_record_tick(void);
 #endif
 
 // @address 0x1b8430 ?process_published_game_state@@YAX_N@Z
@@ -2979,6 +2981,7 @@ void main_loop_body()
 #if !defined(_XBOX) || defined(__clang__)
         port_ui_mouse_tick();
         port_bot_sim_director_tick();
+        port_service_record_tick();
 #endif
         closed_caption_update();
         bink_playback_update();
