@@ -85,6 +85,7 @@ enum port_setting {
     PORT_SETTING_SHARING_CHOSEN, // [network] sharing_chosen 0 | 1: the player has seen or changed the two above
     PORT_SETTING_UPNP,          // [network] upnp           HALO3_UPNP           1 | 0                            (live)
     PORT_SETTING_LOBBY_FRIENDS, // [network] lobby_friends  HALO3_LOBBY_FRIENDS  0 | 1                            (live)
+    PORT_SETTING_LOBBY_PLAYLISTS, // [network] lobby_playlists HALO3_LOBBY_PLAYLISTS 0 | 1 (playlists.ini)          (live)
     PORT_SETTING_CAMPAIGN_LEADER, // [network] campaign_prefer_leader HALO3_CAMPAIGN_PREFER_LEADER 0 | 1      (live)
     PORT_SETTING_CAMPAIGN_PREDICTED, // [network] campaign_predicted HALO3_CAMPAIGN_PREDICTED 0 | 1               (live)
     PORT_SETTING_MODDED_MAPS,   // [network] modded_maps    HALO3_MODDED_MAPS   0 | 1 (offline, restart)
@@ -182,6 +183,8 @@ PORT_MS_ABI unsigned int port_config_reflections(void); // texels a side: 0 orig
 PORT_MS_ABI int port_config_splitscreen_full_quality(void); // 0 original console reductions, 1 full quality
 PORT_MS_ABI int port_config_splitscreen_symmetric_hud(void); // 0 retail TV overscan, 1 symmetric per viewport
 PORT_MS_ABI int port_config_extended_colors(void);
+// 1: in a Custom Games lobby you host, playlists.ini's keys pick the game type and map (port/sdk/online/playlists.h)
+PORT_MS_ABI int port_config_lobby_playlists(void);
 PORT_MS_ABI float port_config_field_of_view(void); // the player's view in degrees: 70 (Halo 3's own) .. 90
 PORT_MS_ABI int port_config_centered_crosshair(void); // 0 lowered (Halo 3's own), 1 centered
 PORT_MS_ABI int port_config_mythic_menu(void);

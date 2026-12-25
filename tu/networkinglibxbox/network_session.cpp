@@ -86,6 +86,7 @@ int port_bot_learn(const unsigned short *gamertag);
 bool port_is_virtual_bot_address(const void *secure_address);
 bool port_is_virtual_bot_xuid(unsigned __int64 xuid);
 void port_bots_session_idle(void *network_session);
+void port_playlist_session_idle(void *network_session);
 void port_bots_make_room_for_join(void *network_session, long incoming_players);
 bool port_session_has_virtual_bots(const void *network_session);
 bool port_bots_follow_host_change(const void *network_session);
@@ -2691,6 +2692,7 @@ __forceinline void c_network_session::idle()
 
 #if !defined(_XBOX) || defined(__clang__)
         port_bots_session_idle(this);
+        port_playlist_session_idle(this); // lobby playlists (port/sdk/online/playlists.cpp)
         // Learn bot gamertags from bot servers in any online session (twice a second at most).
         // One timer per session type: the squad session idles first each frame and must not starve the group's.
         if (m_session_class == _network_session_class_xbox_live && established() && m_session_type >= 0 &&
