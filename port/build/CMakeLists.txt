@@ -204,6 +204,9 @@ foreach(face IN ITEMS halo3 halo3_tvnord)
 endforeach()
 set_source_files_properties("${HALO3_PORT}/sdk/runtime/hd_font.c"
   PROPERTIES COMPILE_OPTIONS -std=c23 COMPILE_DEFINITIONS "${hd_font_digests}")
+# The Service Record's page is built in with #embed (C23); a change to it rebuilds the file.
+set_source_files_properties("${HALO3_PORT}/sdk/online/service_record_files.c"
+  PROPERTIES COMPILE_OPTIONS -std=c23 OBJECT_DEPENDS "${HALO3_PORT}/data/service_record/index.html")
 if(HALO3_THINLTO AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug" AND HALO3_PORT_TARGET STREQUAL "windows")
   # crt_windows.c / crt_divide.c define symbols emitted by LLVM lowering after LTO (_fltused, _tls_index,
   # __atomic_*, __chkstk) and the PE .tls directory (_tls_used); entry_windows.c uses .CRT$XI*/XC* sentinels.

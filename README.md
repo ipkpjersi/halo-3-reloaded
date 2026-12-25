@@ -115,6 +115,17 @@ After eligible signed-in matches, summaries include match details, combat statis
 
 With Extended Colors enabled, Black and Zombie are shared with updated players in lobbies and games. Older players and compact session previews use Jet Black and White as fallbacks. A player can see the new colours without turning on the extended picker.
 
+### Service Record
+
+Turn on **Settings > Gameplay / HUD > Service Record** (`service_record = 1` under `[network]` in `halo3.ini`) to keep a Service Record on this PC, with or without a connection. Each multiplayer game a signed-in player finishes is saved to `service-record/games` in your data folder, and `service-record/index.html` is rebuilt after every game. Open it in any browser. It needs no internet connection.
+
+- **Career Stats** is laid out like the Bungie.net page. It shows Ranked and Social kills, deaths, assists and K/D, Tool of Destruction (kills, deaths or headshots by weapon) and the Medal Chest with each medal's count per game. You can filter by map and gametype.
+- **Matchmaking History** and **Custom Game History** list every game. Select a game to see its carnage report.
+- **Ranked** counts games from a ranked playlist. Every other game counts as **Social**, including Custom Games unless you clear **Count Custom Games as Social**.
+- **EXP and rank** follow Halo 3's rules and rank table. A win earns 1 EXP; in free-for-all, finishing in the top half earns it. Officer ranks need skill. Offline, each ranked playlist's skill starts at 1 and moves up 1 for a win and down 1 for a loss, up to 50.
+
+Map pictures are copied once from each map's own thumbnail into `service-record/maps`. Bots are listed in carnage reports but have no record of their own.
+
 ### Graphics and crash logs
 
 On Windows and Linux, if a graphical launch fails, check `halo3.log` in your data folder. The launcher also saves up to the last 256 KiB as `last-failed-halo3.log` when it can, so a successful restart won't erase the previous failure. Exit 88 means graphics could not start. Exit 89 means the graphics device was lost during play.
