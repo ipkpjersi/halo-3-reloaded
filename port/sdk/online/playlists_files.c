@@ -100,7 +100,7 @@ typedef struct pl_line {
 typedef struct pl_playlist {
     int name;        // pool offsets, -1 for none
     int folder;
-    int key, ranked;
+    int key;
     int lines_first, lines_count;
     int gametypes_first, gametypes_count; // gametypes = (else the folder's)
     int maps_first, maps_count;           // maps = (else the folder's)
@@ -234,10 +234,9 @@ static const char k_default_playlists[] =
     "; picks the next one when the lobby comes back. The bots and every other lobby setting stay as you set them.\n"
     "; This file is read again at each key press.\n"
     ";\n"
-    "; [Name]                     a playlist, named in the notice and in the Service Record\n"
+    "; [Name]                     a playlist, named in the notice\n"
     "; key = F5                   its key, F2 to F12 (by default F1 opens the Start Menu, F8 records bots, F11\n"
     ";                            switches the window mode and F12 may be taken by Steam)\n"
-    "; ranked = 1                 its games count as Ranked in the Service Record (0, the default: Social)\n"
     "; game type * 2 = map, map   a game type and the maps it is played on. Every game type and map pair is as\n"
     ";                            likely as any other, unless * N gives a line its own share (2 comes up twice as\n"
     ";                            often as 1). A line whose maps are * uses the playlist's maps.\n"
@@ -259,7 +258,6 @@ static const char k_default_playlists[] =
     "; MLG v8, Major League Gaming's settings: needs the MLG v8 game types and map variants imported.\n"
     "[MLG]\n"
     "key = F5\n"
-    "ranked = 1\n"
     "MLG TS 8 = MLG Amplified 8, MLG Narrows 8, MLG Heretic 8, MLG Pit 8\n"
     "MLG CStruct TS8 = MLG Cons TS 8\n"
     "MLG King 8 = MLG Cons King 8\n"
@@ -382,7 +380,7 @@ static void pl_parse(void)
         if (pl_is(start, equals, "key")) {
             current->key = pl_key(value, value_end);
         } else if (pl_is(start, equals, "ranked")) {
-            current->ranked = value < value_end && (*value == '1' || pl_lower(*value) == 'y' || pl_lower(*value) == 't');
+            // An earlier version's: a playlist's games are Custom Games, never ranked.
         } else if (pl_is(start, equals, "folder")) {
             current->folder = value < value_end ? pl_intern(value, (unsigned int)(value_end - value)) : -1;
         } else if (pl_is(start, equals, "gametypes")) {
@@ -471,7 +469,6 @@ PORT_MS_ABI int port_playlists_info(int index, port_playlist_info *info)
         info->name[n] = name[n];
     info->name[n] = 0;
     info->key = playlist->key;
-    info->ranked = playlist->ranked;
     return 1;
 }
 

@@ -4,8 +4,8 @@
 // halo3.ini, HALO3_LOBBY_PLAYLISTS), a playlist's key (F5, F6, ...) in the lobby picks a game of it: a game type and a
 // map, set as the lobby's game variant and map variant, and named in a notice. After each game the next one is picked
 // when the lobby comes back; the stop key (F7) ends the playlist. The bots and every other lobby setting are left as
-// they are. Each game a playlist picked names the playlist in its results, as matchmaking did (and whether it is
-// ranked), for the Service Record.
+// they are. A playlist's games are Custom Games like any other: their results name no playlist, and the Service
+// Record counts them as Custom Games.
 //
 // The playlists are <data>/playlists.ini (written with the default ones when there is none; its comments describe it),
 // read again at each key press. Names come from a playlist folder of the Halo 3 matchmaking archives
@@ -25,8 +25,7 @@
 
 typedef struct port_playlist_info {
     char name[PORT_PLAYLIST_NAME];
-    int key;    // its F key (1..12), 0 for a playlist only mixed into others
-    int ranked; // 1: its games count as Ranked
+    int key; // its F key (1..12), 0 for a playlist only mixed into others
 } port_playlist_info;
 
 // A game of a playlist: its two variants as their files hold them, ready for s_blffile_*::copy_to_and_validate (the

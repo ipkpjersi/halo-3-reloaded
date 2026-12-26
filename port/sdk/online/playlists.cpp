@@ -1,13 +1,11 @@
 // port/sdk/online/playlists.cpp: lobby playlists' game side (playlists.h). From the squad session's idle, every frame:
 // in the Custom Games lobby this PC hosts, a playlist's key picks a game of it and sets it as the lobby's game variant
 // and map variant (as choosing them in the lobby does); the stop key ends the playlist. Once a game the playlist picked
-// is under way its results name the playlist (as a matchmaking game's do: hopper_name and hopper_ranked, its hopper
-// left NONE so nothing takes it for a matchmade game), and when the lobby comes back the next game is picked. Leaving
-// Custom Games ends the playlist. Keys pressed anywhere else are not kept for later.
+// is under way, the next game is picked when the lobby comes back. The games are Custom Games like any other (their
+// results are left as the game makes them). Leaving Custom Games ends the playlist. Keys pressed anywhere else are not
+// kept for later.
 #include "cseries/cseries.h"
 #include "cseries/crt_xdk.h"
-#include "game/game_results.h"
-#include "game/game_results_storage_types.h"
 #include "game/game_variant.h"
 #include "game/map_variant.h"
 #include "saved_games/saved_game_variant_file_types.h"
@@ -36,7 +34,6 @@ namespace {
 const unsigned long k_settle_ms = 1500; // the lobby back for this long before the next game is picked
 
 char g_active[PORT_PLAYLIST_NAME];      // the playlist being played, "" for none
-int g_active_ranked = 0;
 bool g_game_picked = false;             // the game under way is the playlist's
 bool g_pick_pending = false;            // pick the next game when the lobby is back
 unsigned long g_idle_since = 0;         // when the lobby came back
@@ -230,25 +227,9 @@ void start(int index, const port_playlist_info &info)
 {
     strncpy(g_active, info.name, sizeof(g_active) - 1);
     g_active[sizeof(g_active) - 1] = 0;
-    g_active_ranked = info.ranked;
     g_pick_pending = false;
     if (!apply(index, info))
         stop(false);
-}
-
-// While the playlist's game is under way: its results name the playlist (once they are set up for the new map).
-void name_results()
-{
-    c_game_results *results = &g_current_game_results;
-    if (!results->initialized || results->finalized || results->hopper_name[0])
-        return;
-    wchar_t name[32];
-    unsigned int n = 0;
-    for (const unsigned char *s = (const unsigned char *)g_active; *s && n < 31; s++)
-        name[n++] = *s < 0x80 ? (wchar_t)*s : L'?';
-    name[n] = 0;
-    memcpy(results->hopper_name, name, (n + 1) * sizeof(name[0]));
-    results->hopper_ranked = g_active_ranked != 0;
 }
 
 } // namespace
@@ -284,8 +265,6 @@ extern "C" void port_playlist_session_idle(void *network_session)
         g_game_picked = true; // the playlist's game is under way
         g_pick_pending = true;
     }
-    if (g_game_picked && mode >= _network_session_mode_setup && mode <= _network_session_mode_post_game)
-        name_results();
     if (mode != _network_session_mode_idle)
         return;
 
@@ -317,7 +296,6 @@ extern "C" void port_playlist_session_idle(void *network_session)
             stop(true);
             return;
         }
-        g_active_ranked = info.ranked;
         if (!apply(index, info))
             stop(false);
     }
