@@ -473,8 +473,11 @@ function header(player, head, list) {
   const me = player, tag = me.tag ? ' - ' + esc(me.tag) : '';
   const next = [head.nextSkill !== null ? 'Skill ' + head.nextSkill : '', head.nextExp !== null ? num(head.nextExp) + ' EXP' : '']
     .filter(Boolean).join(' or ');
+  // Each Live server gives a gamertag its own record, so each one is named with its server ("Ken (Halo 3 Online)",
+  // "Ken (127.0.0.1:8080)", "Ken (Offline)"); a record from before servers were saved has none.
   const chooser = list.length > 1 ? `<select id="player">${list.map(p => `<option value="${esc(p.xuid)}"` +
-    `${p.xuid === player.xuid ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : '';
+    `${p.xuid === player.xuid ? ' selected' : ''}>${esc(p.name)}${p.server ? ' (' + esc(p.server) + ')' : ''}` +
+    `</option>`).join('')}</select>` : '';
   // The showcase: the five rarest medals earned, the first column's count above, the other's below.
   const t = totals(myBuckets(player).filter(counted)), first = sortFor(player), second = first === 'r' ? 's' : 'r';
   const icon = k => k === 'r' ? rankedIcon(13) : socialIcon(13);
