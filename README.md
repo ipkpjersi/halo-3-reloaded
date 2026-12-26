@@ -117,14 +117,16 @@ With Extended Colors enabled, Black and Zombie are shared with updated players i
 
 ### Service Record
 
-Turn on **Settings > Gameplay / HUD > Service Record** (`service_record = 1` under `[network]` in `halo3.ini`) to keep a Service Record on this PC, with or without a connection. Each multiplayer game a signed-in player finishes is saved to `service-record/games` in your data folder, and `service-record/index.html` is rebuilt after every game. Open it in any browser. It needs no internet connection.
+Turn on **Settings > Gameplay / HUD > Service Record** (`service_record = 1` under `[network]` in `halo3.ini`) to keep a Service Record on this PC, with or without a connection. Each multiplayer game a signed-in player finishes is saved to `service-record/games` in your data folder. Open `service-record/index.html` in any browser, straight from disk: it needs no web server and no internet connection. Refresh it after a game to see that game.
 
 - **Career Stats** is laid out like the Bungie.net page. It shows Ranked and Social kills, deaths, assists and K/D, Tool of Destruction (kills, deaths or headshots by weapon) and the Medal Chest with each medal's count per game. You can filter by map and gametype.
-- **Matchmaking History** and **Custom Game History** list every game. Select a game to see its carnage report.
-- **Ranked** counts games from a ranked playlist. Every other game counts as **Social**, including Custom Games unless you clear **Count Custom Games as Social**.
+- **Matchmaking History** and **Custom Game History** list every game, newest first, 25 to a page. Select a game to see its carnage report.
+- **Ranked** and **Social** count games from Halo 3's matchmaking playlists, ranked or not. Every other game is a **Custom Game**, counted as Social unless you clear **Count Custom Games as Social**.
 - **EXP and rank** follow Halo 3's rules and rank table. A win earns 1 EXP; in free-for-all, finishing in the top half earns it. Officer ranks need skill. Offline, each ranked playlist's skill starts at 1 and moves up 1 for a win and down 1 for a loss, up to 50.
 
 Map pictures are copied once from each map's own thumbnail into `service-record/maps`. Bots are listed in carnage reports but have no record of their own.
+
+The game keeps running totals and the game list in `service-record/data`, so recording a game, and opening the page, take as long after 100,000 games as after one. The files in `service-record/games` are the record itself: everything in `service-record/data` is made again from them when it is missing or out of date (after an update, for example), which takes about two seconds for 100,000 games.
 
 ### Graphics and crash logs
 

@@ -38,6 +38,7 @@ namespace {
 port_service_record_game g_record;                // the game being recorded (large: kept off the stack)
 unsigned long long g_last_recorded = 0;           // the id of the last game recorded
 bool g_last_recorded_valid = false;
+bool g_refreshed = false;                         // port_service_record_refresh has run
 
 // UTF-16 to UTF-8, at most `count` units, into `out` (always terminated).
 void copy_utf8(char *out, unsigned int size, const wchar_t *text, unsigned int count)
@@ -170,8 +171,13 @@ void record(const c_game_results *results)
     game->engine = (int)results->game_variant.engine_type;
     game->teams = results->teams_enabled ? 1 : 0;
     copy_utf8(game->gametype, sizeof(game->gametype), results->game_variant.get_active_variant()->get_name(), 16);
-    copy_utf8(game->playlist, sizeof(game->playlist), (const wchar_t *)results->hopper_name, 32);
-    game->ranked = results->hopper_ranked ? 1 : 0;
+    // A matchmade game has its hopper (game_results.cpp sets the identifier NONE for every other game): only its
+    // playlist and ranked flag are kept, so a Custom Game counts as one whatever else its results say.
+    game->matchmaking = results->hopper_identifier != (unsigned short)NONE ? 1 : 0;
+    if (game->matchmaking) {
+        copy_utf8(game->playlist, sizeof(game->playlist), (const wchar_t *)results->hopper_name, 32);
+        game->ranked = results->hopper_ranked ? 1 : 0;
+    }
     c_static_string<256> image;
     image.m_string[0] = 0;
     if (gui_custom_bitmap_widget_get_map_image_path(_custom_map_image_type_small, (int)results->map_id, &image)) {
@@ -245,6 +251,10 @@ extern "C" void port_service_record_tick(void)
 {
     if (!port_config_service_record())
         return; // off (the default): Halo 3 as it was
+    if (!g_refreshed) { // the totals ready (made again after an update that changed them) and the page current
+        g_refreshed = true;
+        port_service_record_refresh();
+    }
     const c_game_results *results = game_results_get_final_results();
     if (!results || results->aborted)
         return;
