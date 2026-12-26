@@ -1,9 +1,12 @@
 <!DOCTYPE html>
 <!--
-  The offline Service Record's page (port/sdk/online/service_record_files.c builds it into the game). After each game the
-  game writes this page to <data>/service-record/index.html with every recorded game in place of the GAMES marker below,
-  so it opens from disk with nothing fetched. The layout follows Bungie.net's Halo 3 Career Stats page; the medals,
-  emblem and insignia are drawn here, the map pictures are the game's own thumbnails (maps/, beside this page).
+  The offline Service Record's page (port/sdk/online/service_record_files.c builds it into the game and writes it to
+  <data>/service-record/index.html). It holds no games: it loads them from data/ beside it, which the game keeps after
+  each game (summary.js, the totals; rows-<n>.js, the game list; games-<n>.js, the carnage reports), with script
+  elements, which work for a page opened from disk. Career Stats come from the totals, so the page opens as quickly
+  after 100,000 games as after one; a history loads only the files of the page it shows, and a carnage report when its
+  game is opened. The layout follows Bungie.net's Halo 3 Career Stats page; the medals, emblem and insignia are drawn
+  here, the map pictures are the game's own thumbnails (maps/, beside this page).
 -->
 <html lang="en">
 <head>
@@ -126,6 +129,9 @@ select { font: 11px Arial, sans-serif; background: #fff; color: #000; border: 1p
 .carnage .swatch { display: inline-block; width: 9px; height: 9px; margin-right: 6px; vertical-align: -1px; }
 .dimtext { color: var(--dim); }
 .empty { padding: 50px 20px; text-align: center; color: var(--dim); font-size: 13px; }
+.pager { display: flex; justify-content: space-between; align-items: center; padding: 7px 2px; color: #bbb; }
+.pager a, .pager span.dimtext { margin: 0 5px; }
+.pager b { margin: 0 8px; color: #fff; font-weight: normal; }
 .foot { padding: 4px 12px 16px; color: #707070; font-size: 10px; }
 @media (max-width: 820px) { .cols { grid-template-columns: 1fr; } .group { grid-template-columns: repeat(2, 1fr); } }
 </style>
@@ -133,15 +139,19 @@ select { font: 11px Arial, sans-serif; background: #fff; color: #000; border: 1p
 <body>
 <div id="app"></div>
 <script>
-const GAMES = [
-/*@GAMES@*/
-];
+"use strict";
+// The record's data, from data/ beside this page: each of its files calls one of these.
+window.SR = {
+  data: null, rowFiles: {}, gameFiles: {},
+  summary(data) { SR.data = data; },
+  rows(n, rows) { SR.rowFiles[n] = rows; },
+  games(n, games) { SR.gameFiles[n] = games; },
+};
 </script>
 <script>
 "use strict";
 
 // ---- the game's numbers ----
-const STAT = { won: 2, tied: 3, kills: 8, assists: 9, deaths: 10, betrayals: 11, suicides: 12 };
 const ENGINES = ['', 'Capture the Flag', 'Slayer', 'Oddball', 'King of the Hill', 'Forge', 'VIP', 'Juggernaut', 'Territories',
   'Assault', 'Infection'];
 const TEAM_COLORS = ['#c33a32', '#3a6fc8', '#4f9a3c', '#d4822a', '#7c4cb8', '#c9a227', '#7a5230', '#d064a0'];
@@ -346,23 +356,6 @@ function insigniaSvg(rank, width, height) {
 }
 
 // ---- the record ----
-function wonGame(g, m) {
-  // The game's own count, else its standings: the only first-placed team (or player).
-  if (m.stats[STAT.won] > 0) return true;
-  if (m.stats[STAT.tied] > 0) return false;
-  if (g.teams) return g.team_standings[m.team] === 0 && g.team_standings.filter(s => s === 0).length === 1;
-  return m.place === 0 && g.players.filter(p => p.place === 0).length === 1;
-}
-// Halo 3's EXP: 1 for a win; in a free-for-all, for finishing in the top half.
-function expFor(g, m) {
-  if (g.teams) return wonGame(g, m) ? 1 : 0;
-  return m.place < g.players.length / 2 ? 1 : 0;
-}
-function tiedGame(g, m) {
-  if (m.stats[STAT.tied] > 0) return true;
-  if (g.teams) return g.team_standings[m.team] === 0 && g.team_standings.filter(s => s === 0).length > 1;
-  return false;
-}
 function rankFor(exp, skill) {
   let index = 0;
   RANKS.forEach((r, i) => { if (exp >= r[2] && skill >= r[3]) index = i; });
@@ -381,53 +374,67 @@ function rankTitle(rank) {
   return grades > 1 ? `${name}, Grade ${grade}` : name;
 }
 
-const isCustom = g => !g.playlist;
-const mapKey = g => g.map || 'Unknown map';
-const engineName = g => ENGINES[g.engine] || 'Other';
+// A bucket of the totals: [player, kind, map, engine, games, exp, kills, deaths, assists, [medals], [[weapon, kills,
+// deaths, headshots], ...]]. Kinds: 0 a Custom Game, 1 Social, 2 Ranked (only matchmade games are Social or Ranked).
+const B = { player: 0, kind: 1, map: 2, engine: 3, games: 4, exp: 5, kills: 6, deaths: 7, assists: 8, medals: 9, weapons: 10 };
+// A line of the game list, oldest first: [time, kind, playlist, game type, map variant (else map), map, engine, teams,
+// carnage report's file, its place there, [[player, place, score, kills, deaths, assists, medals, result], ...]], the
+// result 0 lost, 1 won, 2 tied.
+const R = { time: 0, kind: 1, playlist: 2, gametype: 3, label: 4, map: 5, engine: 6, teams: 7, file: 8, index: 9, players: 10 };
+const PAGE = 25; // games on a page of a history
+const mapName = i => (SR.data.maps[i] || ['Unknown map'])[0];
+const mapImage = i => (SR.data.maps[i] || ['', ''])[1];
+const engineName = e => ENGINES[e] || 'Other';
 
 const TABS = ['career', 'matchmaking', 'custom'];
 const state = {
   xuid: store.get('xuid', ''), tab: TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'career',
-  map: '', engine: '', metric: 'kills',
-  sort: store.get('sort', 'r'), custom: store.get('custom', true),
+  map: '', engine: '', metric: 'kills', page: 0,
+  sort: store.get('sort', ''), custom: store.get('custom', true),
 };
 
-function myGames(xuid) {
-  return GAMES.filter(g => g.me.some(m => m.xuid === xuid)).sort((a, b) => a.time - b.time);
+// A file of data/, by a script element (removed once it has run).
+function load(src) {
+  return new Promise(resolve => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = s.onerror = () => { s.remove(); resolve(); };
+    document.head.appendChild(s);
+  });
 }
-function mine(g) { return g.me.find(m => m.xuid === state.xuid); }
-
-// Everything the header shows: EXP and rank over every game that counts, and the offline skill.
-function career(games) {
-  let exp = 0, highest = 0;
-  const skill = {};
-  for (const g of games) {
-    const m = mine(g);
-    if (isCustom(g) && !state.custom) continue;
-    const e = expFor(g, m);
-    exp += e;
-    if (g.ranked) {
-      const key = g.playlist || 'Ranked';
-      let level = skill[key] || 1;
-      if (e) level = Math.min(50, level + 1);
-      else if (!tiedGame(g, m)) level = Math.max(1, level - 1);
-      skill[key] = level;
-      highest = Math.max(highest, level);
-    }
-  }
-  return { exp, highest, ...rankFor(exp, highest) };
+// The game list's and the carnage reports' files, each loaded once (?v: a file that grew since is loaded afresh).
+async function rowFile(n) {
+  if (!SR.rowFiles[n]) await load(`data/rows-${n}.js?v=${SR.data.games}`);
+  return SR.rowFiles[n] || (SR.rowFiles[n] = []);
+}
+async function gameFile(n) {
+  if (!SR.gameFiles[n]) await load(`data/games-${n}.js?v=${SR.data.games}`);
+  return SR.gameFiles[n] || (SR.gameFiles[n] = []);
 }
 
-function totals(games) {
+function myBuckets(player) { return SR.data.buckets.filter(b => b[B.player] === player.index); }
+const counted = b => b[B.kind] > 0 || state.custom; // in Career Stats and the rank
+// Which column comes first: as chosen, else Ranked for a player with ranked games and Social for the rest.
+const sortFor = player => state.sort || (myBuckets(player).some(b => b[B.kind] === 2) ? 'r' : 's');
+const matches = (map, engine) => (!state.map || mapName(map) === state.map) &&
+  (state.engine === '' || String(engine) === String(state.engine));
+
+// Everything the header shows: EXP over every game that counts, and the highest skill a ranked playlist reached.
+function career(player) {
+  const exp = myBuckets(player).filter(counted).reduce((sum, b) => sum + b[B.exp], 0);
+  return { exp, highest: player.highest, ...rankFor(exp, player.highest) };
+}
+
+function totals(buckets) {
   const t = { r: blank(), s: blank() };
-  for (const g of games) {
-    const m = mine(g), c = t[g.ranked ? 'r' : 's'];
-    c.games++;
-    c.kills += m.stats[STAT.kills]; c.deaths += m.stats[STAT.deaths]; c.assists += m.stats[STAT.assists];
-    m.medals.forEach((v, i) => { c.medals[i] += v; });
-    for (const w of m.weapons) {
-      const e = c.weapons[w[0]] || (c.weapons[w[0]] = { kills: 0, deaths: 0, headshots: 0 });
-      e.kills += w[1]; e.deaths += w[2]; e.headshots += w[5];
+  for (const b of buckets) {
+    const c = t[b[B.kind] === 2 ? 'r' : 's'];
+    c.games += b[B.games]; c.kills += b[B.kills]; c.deaths += b[B.deaths]; c.assists += b[B.assists];
+    b[B.medals].forEach((v, i) => { c.medals[i] += v; });
+    for (const [w, kills, deaths, headshots] of b[B.weapons]) {
+      const name = SR.data.weapons[w] || 'Weapon ' + w;
+      const e = c.weapons[name] || (c.weapons[name] = { kills: 0, deaths: 0, headshots: 0 });
+      e.kills += kills; e.deaths += deaths; e.headshots += headshots;
     }
   }
   return t;
@@ -435,54 +442,52 @@ function totals(games) {
 function blank() { return { games: 0, kills: 0, deaths: 0, assists: 0, medals: new Array(58).fill(0), weapons: {} }; }
 
 // ---- the page ----
+let drawn = 0; // the latest render's number: a history still loading for an older one is dropped
 function render() {
-  const players = {};
-  for (const g of GAMES) for (const m of g.me) {
-    const p = players[m.xuid] || (players[m.xuid] = { xuid: m.xuid, games: 0, last: 0 });
-    p.games++;
-    if (g.time >= p.last) { p.last = g.time; p.me = m; }
-  }
-  const list = Object.values(players).sort((a, b) => b.games - a.games);
-  if (!list.length) {
+  const token = ++drawn;
+  const data = SR.data;
+  if (!data || !data.players.length) {
     $('app').innerHTML = header(null, null) + tabs() + `<div class="empty">No games recorded yet. Finish a multiplayer game and ` +
       `your Service Record fills in here.</div>`;
     return;
   }
-  if (!players[state.xuid]) state.xuid = list[0].xuid;
-  const player = players[state.xuid];
-  const all = myGames(state.xuid);
-  const head = career(all);
+  const list = data.players.map((p, index) => ({ ...p, index })).sort((a, b) => b.games - a.games);
+  const player = list.find(p => p.xuid === state.xuid) || list[0];
+  state.xuid = player.xuid;
+  const head = career(player);
   let html = header(player, head, list) + tabs();
-  if (state.tab === 'career') html += careerTab(all, player);
-  else html += historyTab(all, state.tab === 'custom');
+  if (state.tab === 'career') html += careerTab(player, head);
+  else html += historyTab(player, state.tab === 'custom');
   html += `<div class="foot">Offline Service Record. EXP: 1 for each win (in a free-for-all, for finishing in the top half), as ` +
     `Halo 3 gave it. Skill: each ranked playlist starts at 1 and goes up 1 for a win and down 1 for a loss (never below 1), up ` +
-    `to 50; Highest Skill is the best reached. Ranked: games from a ranked playlist. Social: every other game` +
-    `${state.custom ? ', Custom Games included' : ''}.</div>`;
+    `to 50; Highest Skill is the best reached. Ranked and Social: games from Halo 3's matchmaking playlists. Custom Games: ` +
+    `every other game${state.custom ? ', counted as Social' : ', left out of Career Stats and EXP'}.</div>`;
   $('app').innerHTML = html;
-  wire(list);
+  wire();
+  if (state.tab !== 'career') fillHistory(player, state.tab === 'custom', token);
 }
 
 function header(player, head, list) {
   if (!player)
     return `<div class="head"><div class="emblem">${emblemSvg(null, 70)}</div><div class="who"><div class="name">Service Record</div></div></div>`;
-  const me = player.me, tag = me.tag ? ' - ' + esc(me.tag) : '';
+  const me = player, tag = me.tag ? ' - ' + esc(me.tag) : '';
   const next = [head.nextSkill !== null ? 'Skill ' + head.nextSkill : '', head.nextExp !== null ? num(head.nextExp) + ' EXP' : '']
     .filter(Boolean).join(' or ');
   const chooser = list.length > 1 ? `<select id="player">${list.map(p => `<option value="${esc(p.xuid)}"` +
-    `${p.xuid === player.xuid ? ' selected' : ''}>${esc(p.me.name)}</option>`).join('')}</select>` : '';
-  // The showcase: the five rarest medals earned, ranked count above, social below.
-  const t = totals(myGames(player.xuid).filter(g => state.custom || !isCustom(g)));
+    `${p.xuid === player.xuid ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : '';
+  // The showcase: the five rarest medals earned, the first column's count above, the other's below.
+  const t = totals(myBuckets(player).filter(counted)), first = sortFor(player), second = first === 'r' ? 's' : 'r';
+  const icon = k => k === 'r' ? rankedIcon(13) : socialIcon(13);
   const earned = MEDALS.map((m, i) => ({ i, r: t.r.medals[i], s: t.s.medals[i] })).filter(m => m.r + m.s > 0);
   earned.sort((a, b) => (a.r + a.s) - (b.r + b.s) || b.i - a.i);
   const showcase = earned.slice(0, 5).sort((a, b) => a.i - b.i).map(m =>
-    `<div title="${esc(MEDALS[m.i][0])}">${medalIcon(m.i, 28, true)}<b>${num(m.r)}</b><span>${num(m.s)}</span></div>`).join('');
+    `<div title="${esc(MEDALS[m.i][0])}">${medalIcon(m.i, 28, true)}<b>${num(m[first])}</b><span>${num(m[second])}</span></div>`).join('');
   return `<div class="head"><div class="emblem">${emblemSvg(me, 70)}</div>` +
     `<div class="who"><div class="name">${esc(me.name)}${tag}${chooser}</div>` +
     `<div class="rank">Global Rank: ${esc(rankTitle(head.rank))}</div>` +
     `<div class="line">High Skill: <b>${head.highest}</b> | EXP: <b>${num(head.exp)}</b>` +
     `${next ? ` | Next: <span class="next">${next}</span>` : ''}</div></div>` +
-    (showcase ? `<div class="legend">${rankedIcon(13)}${socialIcon(13)}</div><div class="showcase">${showcase}</div>` : '') +
+    (showcase ? `<div class="legend">${icon(first)}${icon(second)}</div><div class="showcase">${showcase}</div>` : '') +
     `<div class="insignia-big" title="${esc(rankTitle(head.rank))}">${insigniaSvg(head.rank, 66, 72)}</div></div>`;
 }
 
@@ -493,13 +498,14 @@ function tabs() {
     `${state.tab === id ? '&#9662; ' : ''}${label}</a>`).join('')}</div>`;
 }
 
-function filters(games) {
+// The map and game type filters, from the buckets they choose among.
+function filters(buckets) {
   const maps = {}, engines = new Set();
-  for (const g of games) {
-    const k = mapKey(g);
-    if (!maps[k] || (!maps[k].image && g.image)) maps[k] = { image: g.image || '', count: (maps[k] ? maps[k].count : 0) };
-    maps[k].count++;
-    engines.add(g.engine);
+  for (const b of buckets) {
+    const k = mapName(b[B.map]), m = maps[k] || (maps[k] = { image: '', count: 0 });
+    if (!m.image) m.image = mapImage(b[B.map]);
+    m.count += b[B.games];
+    engines.add(b[B.engine]);
   }
   const mapNames = Object.keys(maps).sort();
   if (state.map && !maps[state.map]) state.map = '';
@@ -514,23 +520,17 @@ function filters(games) {
     `${esc(ENGINES[e] || 'Other')}</option>`).join('') + `</select></td></tr></table><div class="strip">${strip}</div></div>`;
 }
 
-function filtered(games) {
-  return games.filter(g => (!state.map || mapKey(g) === state.map) && (state.engine === '' || String(g.engine) === String(state.engine)));
-}
-
-function careerTab(all, player) {
-  const counted = all.filter(g => state.custom || !isCustom(g));
-  const games = filtered(counted);
-  const t = totals(games), first = state.sort, second = first === 'r' ? 's' : 'r';
+function careerTab(player, head) {
+  const mine = myBuckets(player).filter(counted);
+  let html = filters(mine);
+  const t = totals(mine.filter(b => matches(b[B.map], b[B.engine]))), first = sortFor(player), second = first === 'r' ? 's' : 'r';
   const icon = k => k === 'r' ? rankedIcon(13) : socialIcon(13);
-  let html = filters(counted);
   html += `<div class="sortbar"><div>Sort by: <a class="opt${first === 'r' ? ' on' : ''}" data-sort="r">${rankedIcon(13)} Ranked</a> | ` +
     `<a class="opt${first === 's' ? ' on' : ''}" data-sort="s">${socialIcon(13)} Social</a></div>` +
     `<label><input type="checkbox" id="f-custom"${state.custom ? ' checked' : ''}> Count Custom Games as Social</label></div>`;
-  const head = career(all);
-  html += `<div class="cols"><div class="panel"><div class="ph"><span class="me">${esc(player.me.name)}</span>` +
+  html += `<div class="cols"><div class="panel"><div class="ph"><span class="me">${esc(player.name)}</span>` +
     `<span class="by">sorted first by ${icon(first)} then by ${icon(second)}</span></div>` +
-    `<div class="card"><div class="emblem">${emblemSvg(player.me, 84)}</div><table>` +
+    `<div class="card"><div class="emblem">${emblemSvg(player, 84)}</div><table>` +
     `<tr><td>Total Games:</td><td>${num(t.r.games + t.s.games)}</td></tr><tr><td>Total EXP:</td><td>${num(head.exp)}</td></tr>` +
     `<tr><td>Highest Skill:</td><td>${head.highest}</td></tr></table>` +
     `<div class="insignia-big">${insigniaSvg(head.rank, 54, 60)}</div></div>` +
@@ -542,7 +542,7 @@ function careerTab(all, player) {
     }).join('') + destruction(t, first, second) + `</div>`;
   html += `<div class="panel"><div class="ph"><span>Medal Chest</span></div><div class="medal-note">Medal Count (count per game)</div>` +
     chest(t, first, second) + `<div style="height:8px"></div></div></div>`;
-  if (!games.length) html += `<div class="empty">No games match these filters.</div>`;
+  if (!t.r.games && !t.s.games) html += `<div class="empty">No games match these filters.</div>`;
   return html;
 }
 
@@ -586,27 +586,74 @@ function chest(t, first, second) {
   return html;
 }
 
-function historyTab(all, custom) {
-  const games = filtered(all.filter(g => isCustom(g) === custom)).reverse();
-  let html = filters(all.filter(g => isCustom(g) === custom));
-  if (!games.length)
-    return html + `<div class="empty">${custom ? 'No Custom Games recorded yet.' : 'No playlist games recorded yet.'}</div>`;
-  html += `<div class="history"><table><tr><th>Game</th>${custom ? '' : '<th>Playlist</th>'}<th>Date</th><th>Result</th>` +
+// A history: its filters now, its page of games once the game list's files it needs are loaded (fillHistory).
+function historyTab(player, custom) {
+  return filters(myBuckets(player).filter(b => (b[B.kind] === 0) === custom)) +
+    `<div class="history" id="history"><div class="empty">Loading games...</div></div>`;
+}
+
+async function fillHistory(player, custom, token) {
+  const total = myBuckets(player).filter(b => (b[B.kind] === 0) === custom && matches(b[B.map], b[B.engine]))
+    .reduce((sum, b) => sum + b[B.games], 0);
+  const pages = Math.max(1, Math.ceil(total / PAGE));
+  state.page = Math.min(Math.max(0, state.page), pages - 1);
+  // Newest first: the game list's files from the last back, until this page's games are found.
+  const start = state.page * PAGE, found = [];
+  let seen = 0;
+  for (let n = Math.ceil(SR.data.games / SR.data.rows_per_chunk) - 1; n >= 0 && found.length < PAGE && seen < total; n--) {
+    const rows = await rowFile(n);
+    if (token !== drawn) return;
+    for (let i = rows.length - 1; i >= 0 && found.length < PAGE; i--) {
+      const r = rows[i];
+      if ((r[R.kind] === 0) !== custom || !matches(r[R.map], r[R.engine])) continue;
+      const m = r[R.players].find(p => p[0] === player.index);
+      if (m && seen++ >= start) found.push([r, m]);
+    }
+  }
+  const el = $('history');
+  if (token !== drawn || !el) return;
+  if (!found.length) {
+    el.innerHTML = `<div class="empty">${state.map || state.engine !== '' ? 'No games match these filters.' :
+      custom ? 'No Custom Games recorded yet.' : 'No matchmaking games recorded yet.'}</div>`;
+    return;
+  }
+  const cols = custom ? 9 : 10;
+  let html = `<table><tr><th>Game</th>${custom ? '' : '<th>Playlist</th>'}<th>Date</th><th>Result</th>` +
     `<th class="n">Score</th><th class="n">Kills</th><th class="n">Deaths</th><th class="n">Assists</th><th class="n">K/D</th>` +
     `<th class="n">Medals</th></tr>`;
-  const cols = custom ? 9 : 10;
-  games.slice(0, 1000).forEach((g, i) => {
-    const m = mine(g), s = m.stats;
-    const result = wonGame(g, m) ? '<span class="won">Won</span>' : tiedGame(g, m) ? 'Tied' : '<span class="lost">Lost</span>';
-    const medals = m.medals.reduce((a, b) => a + b, 0);
-    html += `<tr class="game" data-i="${i}"><td>${esc(g.gametype || engineName(g))} on ${esc(g.map_variant || g.map)}</td>` +
-      `${custom ? '' : `<td>${esc(g.playlist)}${g.ranked ? ' ' + '<span class="dimtext">(Ranked)</span>' : ''}</td>`}` +
-      `<td>${esc(new Date(g.time * 1000).toLocaleString())}</td><td>${result}${g.teams ? '' : ` <span class="dimtext">(${place(m.place)})</span>`}</td>` +
-      `<td class="n">${num(m.score)}</td><td class="n">${s[STAT.kills]}</td><td class="n">${s[STAT.deaths]}</td>` +
-      `<td class="n">${s[STAT.assists]}</td><td class="n">${kd(s[STAT.kills], s[STAT.deaths])}</td><td class="n">${medals}</td></tr>` +
-      `<tr class="detail" id="d${i}" hidden><td colspan="${cols}">${carnage(g)}</td></tr>`;
+  found.forEach(([r, m], i) => {
+    const [, standing, score, kills, deaths, assists, medals, result] = m;
+    const outcome = result === 1 ? '<span class="won">Won</span>' : result === 2 ? 'Tied' : '<span class="lost">Lost</span>';
+    html += `<tr class="game" data-i="${i}" data-file="${r[R.file]}" data-index="${r[R.index]}">` +
+      `<td>${esc(r[R.gametype] || engineName(r[R.engine]))} on ${esc(r[R.label] || mapName(r[R.map]))}</td>` +
+      `${custom ? '' : `<td>${esc(r[R.playlist])}${r[R.kind] === 2 ? ' <span class="dimtext">(Ranked)</span>' : ''}</td>`}` +
+      `<td>${esc(new Date(r[R.time] * 1000).toLocaleString())}</td>` +
+      `<td>${outcome}${r[R.teams] ? '' : ` <span class="dimtext">(${place(standing)})</span>`}</td>` +
+      `<td class="n">${num(score)}</td><td class="n">${kills}</td><td class="n">${deaths}</td>` +
+      `<td class="n">${assists}</td><td class="n">${kd(kills, deaths)}</td><td class="n">${medals}</td></tr>` +
+      `<tr class="detail" id="d${i}" hidden><td colspan="${cols}"></td></tr>`;
   });
-  return html + `</table></div>`;
+  el.innerHTML = pager(total, pages) + html + `</table>` + pager(total, pages);
+  el.querySelectorAll('[data-page]').forEach(a => a.onclick = () => { state.page = Number(a.dataset.page); render(); });
+  // A game's carnage report: its file loaded the first time one of its games is opened.
+  el.querySelectorAll('tr.game').forEach(row => row.onclick = async () => {
+    const detail = $('d' + row.dataset.i), cell = detail.firstElementChild;
+    detail.hidden = !detail.hidden;
+    if (detail.hidden || detail.dataset.filled) return;
+    detail.dataset.filled = '1';
+    cell.innerHTML = '<span class="dimtext">Loading...</span>';
+    const file = Number(row.dataset.file), games = file >= 0 ? await gameFile(file) : [];
+    const g = games[Number(row.dataset.index)];
+    cell.innerHTML = g ? carnage(g) : '<span class="dimtext">This game&#39;s carnage report is not available.</span>';
+  });
+}
+
+function pager(total, pages) {
+  const p = state.page;
+  const link = (to, label, on) => on ? `<a data-page="${to}">${label}</a>` : `<span class="dimtext">${label}</span>`;
+  return `<div class="pager"><span>${num(total)} game${total === 1 ? '' : 's'}</span><span>` +
+    `${link(0, '&laquo; Newest', p > 0)}${link(p - 1, '&lsaquo; Newer', p > 0)}<b>Page ${num(p + 1)} of ${num(pages)}</b>` +
+    `${link(p + 1, 'Older &rsaquo;', p < pages - 1)}${link(pages - 1, 'Oldest &raquo;', p < pages - 1)}</span></div>`;
 }
 
 function carnage(g) {
@@ -615,7 +662,7 @@ function carnage(g) {
   const rows = [...g.players].sort((a, b) => g.teams ? (standing(a) - standing(b)) || (a.team - b.team) || (b.score - a.score)
     : (a.place - b.place) || (b.score - a.score));
   const length = g.seconds ? ` | ${Math.floor(g.seconds / 60)}:${String(g.seconds % 60).padStart(2, '0')}` : '';
-  let html = `<div class="dimtext" style="margin-bottom:6px">${esc(engineName(g))}${length}</div><table class="carnage"><tr><th>Player</th>` +
+  let html = `<div class="dimtext" style="margin-bottom:6px">${esc(engineName(g.engine))}${length}</div><table class="carnage"><tr><th>Player</th>` +
     `${g.teams ? '<th>Team</th>' : ''}<th>Place</th><th class="n">Score</th><th class="n">Kills</th><th class="n">Deaths</th>` +
     `<th class="n">Assists</th></tr>`;
   for (const p of rows) {
@@ -630,22 +677,27 @@ function carnage(g) {
 
 function wire() {
   const on = (id, event, f) => { const el = $(id); if (el) el.addEventListener(event, f); };
-  on('player', 'change', e => { state.xuid = e.target.value; store.set('xuid', state.xuid); render(); });
-  on('f-map', 'change', e => { state.map = e.target.value; render(); });
-  on('f-engine', 'change', e => { state.engine = e.target.value; render(); });
+  on('player', 'change', e => { state.xuid = e.target.value; state.page = 0; store.set('xuid', state.xuid); render(); });
+  on('f-map', 'change', e => { state.map = e.target.value; state.page = 0; render(); });
+  on('f-engine', 'change', e => { state.engine = e.target.value; state.page = 0; render(); });
   on('f-metric', 'change', e => { state.metric = e.target.value; render(); });
   on('f-custom', 'change', e => { state.custom = e.target.checked; store.set('custom', state.custom); render(); });
   document.querySelectorAll('[data-tab]').forEach(a => a.onclick = () => {
     state.tab = a.dataset.tab;
+    state.page = 0;
     history.replaceState(null, '', state.tab === 'career' ? location.pathname : '#' + state.tab);
     render();
   });
   document.querySelectorAll('[data-sort]').forEach(a => a.onclick = () => { state.sort = a.dataset.sort; store.set('sort', state.sort); render(); });
-  document.querySelectorAll('[data-map]').forEach(t => t.onclick = () => { state.map = state.map === t.dataset.map ? '' : t.dataset.map; render(); });
-  document.querySelectorAll('tr.game').forEach(r => r.onclick = () => { const d = $('d' + r.dataset.i); d.hidden = !d.hidden; });
+  document.querySelectorAll('[data-map]').forEach(t => t.onclick = () => {
+    state.map = state.map === t.dataset.map ? '' : t.dataset.map;
+    state.page = 0;
+    render();
+  });
 }
 
-render();
+// The totals (always loaded afresh: the game rewrites them after every game), then the page.
+load('data/summary.js?t=' + Date.now()).then(render);
 </script>
 </body>
 </html>

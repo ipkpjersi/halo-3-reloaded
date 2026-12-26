@@ -4,14 +4,16 @@
 // multiplayer game (the game's own final results, the numbers the carnage report shows) and copies the signed-in
 // players' lines of it into a port_service_record_game, which service_record_files.c adds to the record in
 // <data>/service-record: a file per game under games/, each map's picture under maps/ (taken once from the map's own
-// thumbnail) and index.html, the record to open in a browser, laid out like Bungie.net's Career Stats and made again
-// after every game with all of it inside.
+// thumbnail), the running totals and the game list under data/, and index.html, the record to open in a browser, laid
+// out like Bungie.net's Career Stats. Recording a game takes as long however many came before it, and the page loads
+// the totals and only the part of the game list it shows.
 //
 // Off unless Settings > Gameplay / HUD > Service Record is on ([network] service_record in halo3.ini,
 // HALO3_SERVICE_RECORD).
 //
-// Ranked and Social: a game whose results say its playlist was ranked (hopper_ranked, as matchmaking set it) counts as
-// Ranked; every other game, Custom Games included, as Social.
+// Ranked and Social: only a matchmade game (its results have a hopper) is Ranked (its playlist was ranked) or Social.
+// Every other game is a Custom Game, whatever else its results say; the page counts Custom Games as Social unless told
+// not to.
 //
 // Only ints, 64-bit ints and chars cross: alike in both ABIs.
 #ifndef PORT_ONLINE_SERVICE_RECORD_H
@@ -64,7 +66,8 @@ typedef struct port_service_record_game {
     char gametype[PORT_SERVICE_RECORD_TEXT];    // the game variant's ("MLG TS 8")
     char playlist[PORT_SERVICE_RECORD_TEXT];    // the matchmaking playlist's, "" for Custom Games
     char map_image[256];   // the map's thumbnail as the game names it ("d:\maps\images\m_guardian_sm.blf"), "" none
-    int ranked;            // 1: the playlist was ranked
+    int matchmaking;       // 1: matchmade (its results have a hopper); 0: a Custom Game
+    int ranked;            // 1: the playlist was ranked (matchmade games only)
     int map_id;
     int engine;            // e_game_engine_type
     int teams;             // 1: a team game
@@ -81,9 +84,11 @@ typedef struct port_service_record_game {
 #ifdef __cplusplus
 extern "C" {
 #endif
-// Adds the game to the record and makes index.html again (host C, service_record_files.c). Off the hot path: called
-// once when a game ends.
+// Adds the game to the record (host C, service_record_files.c). Off the hot path: called once when a game ends.
 PORT_MS_ABI void port_service_record_save(const port_service_record_game *game);
+// Once, the first frame the record is on: loads the totals, or makes them again from the games when they are missing
+// or of an older layout, and writes index.html when it changed (host C).
+PORT_MS_ABI void port_service_record_refresh(void);
 // Once a frame from the main loop (service_record.cpp): records each multiplayer game once when it ends.
 void port_service_record_tick(void);
 #ifdef __cplusplus
