@@ -22,14 +22,82 @@
 //
 // Host C with no C library (the Windows build has none): static buffers and the port's storage functions.
 #include "service_record.h"
+#include "live.h"
 #include "../kernel/storage.h"
 #include "../kernel/storage_host.h"
+#include "../runtime/config_host.h"
+#include "../runtime/port_config.h"
+#include "../xam/xam_profile.h"
 
 PORT_MS_ABI void port_write_error(const char *text);
 
 #define SR_GAME_CAPACITY (128u * 1024u) // one game's JSON: about 3 KB with 16 players
 #define SR_PATH PORT_STORAGE_PATH
 #define SR_NAME PORT_SERVICE_RECORD_TEXT
+
+// ---- the Live server a game was played on ----
+
+// Each Live server gives a gamertag an xuid of its own, so one gamertag played on two servers is two players here, and
+// the page names each one's server to tell them apart. The server is the one this run plays on: HALO3_LIVE_SERVER,
+// which holds the launch's --live (run-halo3.sh's --ip gives it too) or, when the launch gave none, halo3.ini's
+// live_server (port_config_init puts it there).
+static char g_servers[PORT_SERVICE_RECORD_LOCAL][SR_NAME]; // the server of each signed-in player of the game being saved
+
+static char sr_lower(char c)
+{
+    return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
+}
+
+// `url` without its scheme or a trailing '/' ("https://Host:8080/" -> "Host:8080"): where that starts, *length its size.
+static const char *sr_server_address(const char *url, unsigned int *length)
+{
+    static const char *const schemes[2] = { "https://", "http://" };
+    const char *p = url ? url : "";
+    for (int s = 0; s < 2; s++) {
+        unsigned int n = 0;
+        while (schemes[s][n] && sr_lower(p[n]) == schemes[s][n])
+            n++;
+        if (!schemes[s][n]) {
+            p += n;
+            break;
+        }
+    }
+    unsigned int n = 0;
+    while (p[n])
+        n++;
+    while (n > 0 && p[n - 1] == '/')
+        n--;
+    *length = n;
+    return p;
+}
+
+// The server the signed-in player with this xuid played on: "Halo 3 Online" for the default one, otherwise its address
+// ("127.0.0.1:8080"); "Offline" when they were not signed in to one (Live off, or the sign-in failed).
+static void sr_server_name(unsigned long long xuid, char *out, unsigned int size)
+{
+    int signed_in = 0;
+    for (unsigned int user = 0; user < 4 && !signed_in; user++)
+        signed_in = port_profile_signed_in(user) && port_profile_user_owns_xuid(user, xuid) &&
+            port_live_user_signed_in(user);
+    unsigned int length = 0, default_length = 0;
+    const char *address = sr_server_address(port_config_host_getenv("HALO3_LIVE_SERVER"), &length);
+    const char *standard = sr_server_address(port_config_default(PORT_SETTING_LIVE_SERVER), &default_length);
+    int same = length == default_length;
+    for (unsigned int i = 0; same && i < length; i++)
+        same = sr_lower(address[i]) == sr_lower(standard[i]);
+    if (!signed_in || length == 0) {
+        address = "Offline";
+        length = 7;
+    } else if (same) {
+        address = "Halo 3 Online";
+        length = 13;
+    }
+    unsigned int n = 0;
+    for (; n < length && n + 1 < size; n++)
+        out[n] = address[n];
+    if (size)
+        out[n] = 0;
+}
 
 // ---- text into a fixed buffer ----
 
@@ -241,6 +309,9 @@ static void sr_game_json(sr_text *t, const port_service_record_game *g, const ch
         sr_key(t, "tag");
         sr_json_string(t, p->service_tag);
         sr_str(t, ",");
+        sr_key(t, "server");
+        sr_json_string(t, g_servers[i]);
+        sr_str(t, ",");
         sr_key(t, "emblem");
         sr_str(t, "{");
         sr_key(t, "foreground");
@@ -409,6 +480,7 @@ typedef struct sr_local {
     unsigned long long xuid;
     char name[SR_NAME];
     char tag[16];
+    char server[SR_NAME]; // "" in a game recorded before servers were
     int emblem_foreground, emblem_background, emblem_flags;
     int emblem_colors[3];
     int armor_colors[2];
@@ -484,6 +556,7 @@ static void sr_entry_from_game(const port_service_record_game *g, const char *im
         m->xuid = p->xuid;
         sr_copy(m->name, sizeof(m->name), p->name);
         sr_copy(m->tag, sizeof(m->tag), p->service_tag);
+        sr_copy(m->server, sizeof(m->server), g_servers[i]);
         m->emblem_foreground = p->emblem_foreground;
         m->emblem_background = p->emblem_background;
         m->emblem_flags = p->emblem_flags;
@@ -807,6 +880,8 @@ static void js_local(sr_json *j, sr_local *m)
             js_string(j, m->name, sizeof(m->name));
         } else if (sr_same(key, "tag")) {
             js_string(j, m->tag, sizeof(m->tag));
+        } else if (sr_same(key, "server")) {
+            js_string(j, m->server, sizeof(m->server));
         } else if (sr_same(key, "emblem")) {
             char inner_key[32];
             int inner = 1;
@@ -987,7 +1062,7 @@ static int sr_exp(const sr_entry *e, const sr_local *m)
 // ---- the totals (data/state.bin) ----
 
 #define SR_STATE_MAGIC 0x52534833u // "3HSR"
-#define SR_STATE_VERSION 1u        // made again from the games when this changes
+#define SR_STATE_VERSION 2u        // made again from the games when this changes (2: each player's server)
 #define SR_PLAYERS 16              // signed-in players of this PC, ever
 #define SR_MAPS 128
 #define SR_WEAPONS 128
@@ -1003,6 +1078,7 @@ typedef struct sr_player {
     int highest;             // the highest skill reached
     char name[SR_NAME];
     char tag[16];
+    char server[SR_NAME];    // the Live server their xuid is from (sr_server_name), "" when no game of theirs says
     int emblem_foreground, emblem_background, emblem_flags;
     int emblem_colors[3];
     int armor_colors[2];
@@ -1087,6 +1163,7 @@ static int sr_state_load(void)
     for (int i = 0; i < SR_PLAYERS; i++) {
         g_state.players[i].name[SR_NAME - 1] = 0;
         g_state.players[i].tag[15] = 0;
+        g_state.players[i].server[SR_NAME - 1] = 0;
     }
     for (int i = 0; i < SR_MAPS; i++) {
         g_state.maps[i][SR_NAME - 1] = 0;
@@ -1121,7 +1198,12 @@ static int sr_player_add(const sr_local *m, unsigned long long time)
     }
     sr_player *p = &g_state.players[i];
     p->games++;
-    if (time >= p->last) {
+    // An xuid is one server's, so any game of theirs names it. The latest game's name wins, but "Offline" (a sign-in
+    // that failed with the xuid kept) never replaces a server's name, and a game from before servers were names none.
+    const int latest = time >= p->last;
+    if (m->server[0] && (!p->server[0] || sr_same(p->server, "Offline") || (latest && !sr_same(m->server, "Offline"))))
+        sr_copy(p->server, sizeof(p->server), m->server);
+    if (latest) {
         p->last = time;
         sr_copy(p->name, sizeof(p->name), m->name);
         sr_copy(p->tag, sizeof(p->tag), m->tag);
@@ -1443,6 +1525,8 @@ static int sr_summary_write(void)
         sr_json_string(&t, p->name);
         sr_str(&t, ",\"tag\":");
         sr_json_string(&t, p->tag);
+        sr_str(&t, ",\"server\":");
+        sr_json_string(&t, p->server);
         sr_str(&t, ",\"emblem\":{\"foreground\":");
         sr_int(&t, p->emblem_foreground);
         sr_str(&t, ",\"background\":");
@@ -1738,6 +1822,11 @@ PORT_MS_ABI void port_service_record_save(const port_service_record_game *game)
         return;
     char image[160];
     sr_map_image(game->map_image, image, sizeof(image));
+    for (int i = 0; i < PORT_SERVICE_RECORD_LOCAL; i++) {
+        g_servers[i][0] = 0;
+        if (i < game->local_count)
+            sr_server_name(game->local[i].xuid, g_servers[i], SR_NAME);
+    }
     sr_text json = { g_game_buffer, 0, SR_GAME_CAPACITY, 0 };
     g_game_buffer[0] = 0;
     sr_game_json(&json, game, image);
