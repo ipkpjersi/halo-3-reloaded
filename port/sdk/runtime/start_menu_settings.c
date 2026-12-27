@@ -78,7 +78,7 @@ static const port_setting_descriptor k_gameplay_rows[] = {
       "Use native map and sound reads. Turn off to use the compatibility reader.",
       { "0", "1" }, { "Off", "On" } },
     { PORT_SETTING_LOBBY_PLAYLISTS, "Lobby Playlists",
-      "In a Custom Games lobby you host, a playlist's key (F5: MLG) picks the game type and map, and the next after each game. F7 stops. See playlists.ini.",
+      "In a Custom Games lobby you host, a playlist's key (F2 to F7: Social and MLG playlists) picks the game type and map, and the next after each game. F9 stops. See playlists.ini.",
       { "0", "1" }, { "Off", "On" } },
     { PORT_SETTING_CROSSHAIR_POSITION, "Crosshair Position",
       "Lowered: Halo 3's own reticle below center. Centered: moves the first-person reticle and aim to the middle of the screen.",

@@ -1,11 +1,11 @@
 // port/sdk/online/playlists.h: lobby playlists. Halo 3's matchmaking playlists picked the game type and map of each
 // game for the players; this brings that to the Custom Games lobby a player hosts, so a playlist can be played against
 // the lobby's bots, offline. With Settings > Gameplay / HUD > Lobby Playlists on ([network] lobby_playlists in
-// halo3.ini, HALO3_LOBBY_PLAYLISTS), a playlist's key (F5, F6, ...) in the lobby picks a game of it: a game type and a
-// map, set as the lobby's game variant and map variant, and named in a notice. After each game the next one is picked
-// when the lobby comes back; the stop key (F7) ends the playlist. The bots and every other lobby setting are left as
-// they are. A playlist's games are Custom Games like any other: their results name no playlist, and the Service
-// Record counts them as Custom Games.
+// halo3.ini, HALO3_LOBBY_PLAYLISTS), a playlist's key (F2 to F7 by default) in the lobby picks a game of it: a game type
+// and a map, set as the lobby's game variant and map variant, and named in a notice. After each game the next one is
+// picked when the lobby comes back; the stop key (F9) ends the playlist. The bots and every other lobby setting are
+// left as they are. A playlist's games are Custom Games like any other: their results name no playlist, and the
+// Service Record counts them as Custom Games.
 //
 // The playlists are <data>/playlists.ini (written with the default ones when there is none; its comments describe it),
 // read again at each key press. Names come from a playlist folder of the Halo 3 matchmaking archives
