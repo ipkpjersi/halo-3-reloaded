@@ -121,18 +121,42 @@ final class DiscImport {
         }
     }
 
-    static boolean validPack(File file) {
-        // Reloaded Vulkan packs use H3SP v2 or v3. DirectX containers are incompatible.
-        try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
+    // Match the little-endian headers in port/shaders/shader_pack.h. The renderer checks each
+    // module as it is inflated. Check the table CRC before replacing an installed pack.
+    static boolean validPack(File file) { return validPack(file, false); }
+
+    static boolean validPack(File file, boolean verifyTables) {
+        try (RandomAccessFile in = new RandomAccessFile(file, "r")) {
             if (in.readInt() != 0x48335350) return false;
             int version = Integer.reverseBytes(in.readInt());
             int header = Integer.reverseBytes(in.readInt());
             long size = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
-            if (size != file.length() || header >= size) return false;
-            if (version == 2) return header == 96;
-            if (version != 3) return false;
-            int abi = Integer.reverseBytes(in.readInt());
-            return (abi == 5 && header == 104) || (abi == 6 && header == 128);
+            if (size != in.length() || header >= size) return false;
+            if (version == 2) {
+                if (header != 96) return false;
+            } else if (version == 3) {
+                int abi = Integer.reverseBytes(in.readInt());
+                if (!(((abi == 5 || abi == 7) && header == 104) || (abi == 6 && header == 128)))
+                    return false;
+            } else return false;
+            if (in.readInt() == 0) return false;
+            in.seek(version == 2 ? 48 : 76);
+            long blobSize = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
+            long blobOffset = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
+            if (blobSize == 0 || blobOffset < header || blobOffset + blobSize > size) return false;
+            if (!verifyTables) return true;
+            if (version == 2) in.skipBytes(4);
+            long expected = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
+            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+            in.seek(header);
+            byte[] block = new byte[65536];
+            for (long remaining = blobOffset - header; remaining > 0; ) {
+                int n = (int)Math.min(remaining, block.length);
+                in.readFully(block, 0, n);
+                crc.update(block, 0, n);
+                remaining -= n;
+            }
+            return crc.getValue() == expected;
         } catch (IOException e) { return false; }
     }
 

@@ -32,6 +32,8 @@ final class LauncherModel {
     int fraction = -1;
     String message = "Checking files?";
     private long lastTick;
+    private int pendingKind;
+    private Uri pendingDocument;
 
     private LauncherModel(Context context) { app = context; }
     File pack() { return new File(root, "shaders/halo3_shaders.pack"); }
@@ -52,7 +54,14 @@ final class LauncherModel {
     }
 
     void run(int kind, Uri uri) {
-        if (busy) return;
+        if (busy) {
+            // Returning from the system picker may first restart the activity and its storage check.
+            if (!importing && uri != null) {
+                pendingKind = kind;
+                pendingDocument = uri;
+            }
+            return;
+        }
         root = app.getExternalFilesDir(null);
         busy = true;
         importing = kind != 0;
@@ -92,6 +101,12 @@ final class LauncherModel {
     private void finish(boolean disc, boolean shaders, String error) {
         main.post(() -> {
             busy = importing = false;
+            if (pendingDocument != null) {
+                Uri uri = pendingDocument;
+                pendingDocument = null;
+                run(pendingKind, uri);
+                return;
+            }
             discReady = disc;
             packReady = shaders;
             message = error != null ? error : ready() ? "Ready to play" :
@@ -111,7 +126,7 @@ final class LauncherModel {
                 DiscImport.copy(in, out, -1, new byte[262144],
                         (file, n, length) -> progress("Shaders  ?  " + n / 1048576 + " MiB", n, length));
             }
-            if (!DiscImport.validPack(tmp)) throw new IOException("Choose a complete Reloaded Vulkan shader pack.");
+            if (!DiscImport.validPack(tmp, true)) throw new IOException("Choose a complete Reloaded Vulkan shader pack.");
             Files.move(tmp.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(tmp.toPath());

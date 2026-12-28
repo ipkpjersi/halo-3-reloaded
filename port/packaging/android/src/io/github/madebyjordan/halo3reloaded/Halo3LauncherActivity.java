@@ -9,7 +9,6 @@ import android.graphics.Paint;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.*;
-import android.net.Uri;
 import android.os.Bundle;
 import android.view.*;
 import android.widget.*;

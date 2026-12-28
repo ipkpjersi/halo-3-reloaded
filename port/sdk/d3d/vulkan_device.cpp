@@ -7742,7 +7742,7 @@ void PORT_MS_ABI port_vk_record_release(void)
 {
     if (record_remote() && record_owner())
         __atomic_store_n(&g_record.owner, 0u, __ATOMIC_RELEASE);
-#if defined(_WIN32) || defined(__linux__) // (the systems with an OpenGL backend)
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__)) // desktop OpenGL
     // OpenGL's context belongs to one thread: the next owner waits for it otherwise
     if (g_gpu != 0 && g_gpu->caps.kind == k_gpu_backend_gl)
         gl_gpu_release_thread(g_gpu);
