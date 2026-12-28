@@ -1326,7 +1326,9 @@ struct ID3D12HeapVtbl {
                                                      D3D12_CPU_DESCRIPTOR_HANDLE destination);                         \
     void(D3D12_MINI_STDCALL *CreateSampler)(self * This, const D3D12_SAMPLER_DESC *desc,                               \
                                             D3D12_CPU_DESCRIPTOR_HANDLE destination);                                  \
-    d3d12_unused_method CopyDescriptors;                                                                               \
+    void(D3D12_MINI_STDCALL *CopyDescriptors)(self * This, UINT destination_count,                                    \
+        const D3D12_CPU_DESCRIPTOR_HANDLE *destinations, const UINT *destination_sizes, UINT source_count,             \
+        const D3D12_CPU_DESCRIPTOR_HANDLE *sources, const UINT *source_sizes, D3D12_DESCRIPTOR_HEAP_TYPE type);       \
     void(D3D12_MINI_STDCALL *CopyDescriptorsSimple)(self * This, UINT count, D3D12_CPU_DESCRIPTOR_HANDLE destination,  \
                                                     D3D12_CPU_DESCRIPTOR_HANDLE source,                                \
                                                     D3D12_DESCRIPTOR_HEAP_TYPE type);                                  \
@@ -1730,7 +1732,8 @@ static_assert(sizeof(DXGI_SWAP_CHAIN_DESC1) == 48, "DXGI_SWAP_CHAIN_DESC1");
 static_assert(sizeof(DXGI_ADAPTER_DESC1) == (sizeof(void *) == 8 ? 312 : 296), "DXGI_ADAPTER_DESC1");
 static_assert(sizeof(D3D12_HEAP_DESC) == 48 && offsetof(D3D12_HEAP_DESC, Alignment) == 32 &&
                   sizeof(D3D12_RESOURCE_ALLOCATION_INFO) == 16, "D3D12 heap layout");
-static_assert(offsetof(ID3D12DeviceVtbl, GetResourceAllocationInfo) == 25 * sizeof(void *) &&
+static_assert(offsetof(ID3D12DeviceVtbl, CopyDescriptors) == 23 * sizeof(void *) &&
+                  offsetof(ID3D12DeviceVtbl, GetResourceAllocationInfo) == 25 * sizeof(void *) &&
                   offsetof(ID3D12DeviceVtbl, CreateCommittedResource) == 27 * sizeof(void *) &&
                   offsetof(ID3D12DeviceVtbl, CreateHeap) == 28 * sizeof(void *) &&
                   offsetof(ID3D12DeviceVtbl, CreatePlacedResource) == 29 * sizeof(void *) &&

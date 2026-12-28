@@ -481,6 +481,7 @@ struct s_d3d12 {
     s_d3d12_memory_budget memory;
     s_resource_page *pages[2]; // heap tier 1: buffers and ordinary textures stay separate
     uint32_t page_slack, heaps_created, placed_buffers, placed_images;
+    bool placement_disabled;
     uint32_t budget_frame, budget_allocations, budget_failures;
     uint32_t pooled_bytes;
     bool gpu_upload;
@@ -1345,13 +1346,26 @@ D3D12_HEAP_PROPERTIES heap_properties(D3D12_HEAP_TYPE type)
     return heap;
 }
 
+// A heap can fail where the smaller committed allocation still fits.
+// Stop allocating pages, report memory pressure, and propagate device loss.
+HRESULT placement_failure(s_d3d12 *d, HRESULT result)
+{
+    if (result_of(result) == k_gpu_device_lost)
+        return result;
+    note_memory_failure(d, result);
+    d->placement_disabled = true;
+    log_text(d, "d3d12: shared heaps unavailable (%s 0x%08x), using committed resources",
+             hresult_text(result), (uint32_t)result);
+    return S_FALSE;
+}
+
 // First use of streamed geometry and textures used to allocate an entire
 // committed heap per object. Query the device footprint, never infer it from
 // source data. Return S_FALSE for the original committed allocation path.
 HRESULT place_resource(s_d3d12 *d, const D3D12_RESOURCE_DESC &desc, s_placement &placement, ID3D12Resource **resource)
 {
     using namespace d3d12_pages;
-    if (!d->memory.budget || d->memory.pressure) return S_FALSE;
+    if (d->placement_disabled || !d->memory.budget || d->memory.pressure) return S_FALSE;
     const bool texture = desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER;
     D3D12_RESOURCE_ALLOCATION_INFO info = {};
     d->device->lpVtbl->GetResourceAllocationInfo(d->device, &info, 0, 1, &desc);
@@ -1374,7 +1388,7 @@ HRESULT place_resource(s_d3d12 *d, const D3D12_RESOURCE_DESC &desc, s_placement 
         const HRESULT result = d->device->lpVtbl->CreateHeap(d->device, &heap, IID_ID3D12Heap, (void **)&page->heap);
         if (FAILED(result)) {
             free(page);
-            return result;
+            return placement_failure(d, result);
         }
         page->next = d->pages[texture];
         d->pages[texture] = page;
@@ -1388,9 +1402,11 @@ HRESULT place_resource(s_d3d12 *d, const D3D12_RESOURCE_DESC &desc, s_placement 
     const UINT64 offset = (UINT64)__builtin_ctzll(mask) * unit;
     const HRESULT result = d->device->lpVtbl->CreatePlacedResource(d->device, page->heap, offset, &desc,
         D3D12_RESOURCE_STATE_COMMON, nullptr, IID_ID3D12Resource, (void **)resource);
-    if (FAILED(result))
+    if (FAILED(result)) {
         release_slots(d, placement, texture);
-    else if (texture)
+        return placement_failure(d, result);
+    }
+    if (texture)
         ++d->placed_images;
     else
         ++d->placed_buffers;
@@ -3665,6 +3681,14 @@ void xenos_bind_memory(s_d3d12 *d, const s_pipeline *pipeline, s_buffer *const *
         return;
     s_bind_state &b = d->bind[pipeline->bind_point == k_gpu_bind_compute ? 1 : 0];
     uintptr_t key[k_memory_views];
+    // Adjacent graphics draws often share their vertex streams. Only skip
+    // descriptor lookup for read-only bindings. prepare() still checks
+    // resource states and binds the tables after a command-list reset.
+    static s_buffer *const empty[XE_D3D12_MEMEXPORT_BUFFERS] = {};
+    if (pipeline->bind_point == k_gpu_bind_graphics && b.memory_frame == d->frame_serial &&
+        b.memory_base != k_none && streams && (!exports || !memcmp(exports, empty, sizeof(empty))) &&
+        !memcmp(b.exports, empty, sizeof(empty)) && !memcmp(b.streams, streams, sizeof(b.streams)))
+        return;
     b.memory_frame = d->frame_serial;
     b.memory_base = k_none;
     b.particle_row = {};
@@ -3698,7 +3722,12 @@ void xenos_bind_memory(s_d3d12 *d, const s_pipeline *pipeline, s_buffer *const *
         }
     }
     s_frame &frame = d->frames[d->frame_index];
-    const uint32_t slot = gpu_hash_bytes(2166136261u, key, sizeof(key)) & 255u;
+    // Hash whole pointers. The full key determines
+    // equality even on a collision. This index lives only for one frame.
+    uint64_t hash = 0;
+    for (uintptr_t address : key)
+        hash = (hash ^ address) * 0x9e3779b97f4a7c15ull;
+    const uint32_t slot = (uint32_t)(hash >> 56);
     if (frame.memory_bases[slot] != k_none && memcmp(frame.memory_keys[slot], key, sizeof(key)) == 0) {
         b.memory_base = frame.memory_bases[slot];
         return;
@@ -3707,19 +3736,24 @@ void xenos_bind_memory(s_d3d12 *d, const s_pipeline *pipeline, s_buffer *const *
     b.memory_base = base;
     if (base == k_none)
         return;
+    D3D12_CPU_DESCRIPTOR_HANDLE sources[k_memory_views];
     for (uint32_t s = 0; s < XE_D3D12_VERTEX_STREAMS; s++) {
         const s_buffer *buffer = b.streams[s];
         if (buffer != 0 && buffer->srv == k_none && report_once(d, k_report_storage_view))
             log_text(d, "d3d12: a vertex stream in a buffer without storage use (read as zeros)");
-        copy_view(d, base + s, buffer != 0 && buffer->srv != k_none ? buffer->srv : d->null_srv_buffer);
+        sources[s] = pool_cpu(&d->views, buffer && buffer->srv != k_none ? buffer->srv : d->null_srv_buffer);
     }
     for (uint32_t e = 0; e < XE_D3D12_MEMEXPORT_BUFFERS; e++) {
         const s_buffer *buffer = b.exports[e];
         if (buffer != 0 && buffer->uav == k_none && report_once(d, k_report_storage_view))
             log_text(d, "d3d12: a memexport into a buffer without storage use in device memory (dropped)");
-        copy_view(d, base + XE_D3D12_VERTEX_STREAMS + e,
-                  buffer != 0 && buffer->uav != k_none ? buffer->uav : d->null_uav_buffer);
+        sources[XE_D3D12_VERTEX_STREAMS + e] =
+            pool_cpu(&d->views, buffer && buffer->uav != k_none ? buffer->uav : d->null_uav_buffer);
     }
+    // One contiguous destination, one descriptor per CPU-only source.
+    const auto destination = view_heap_cpu(d, base);
+    d->device->lpVtbl->CopyDescriptors(d->device, 1, &destination, &k_memory_views, k_memory_views, sources,
+                                       nullptr, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     memcpy(frame.memory_keys[slot], key, sizeof(key));
     frame.memory_bases[slot] = base;
 }

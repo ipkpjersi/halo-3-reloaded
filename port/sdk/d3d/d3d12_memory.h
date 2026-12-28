@@ -1,20 +1,21 @@
 #ifndef PORT_D3D_D3D12_MEMORY_H
 #define PORT_D3D_D3D12_MEMORY_H
 
-// One bit per 64 KiB placement unit in a 4 MiB heap. Keep larger resources
-// committed so an isolated large texture cannot pin an entire page.
+// One bit per 64 KiB placement unit in a 4 MiB heap. Allow two full 1K
+// BC3/BC5 mip chains to share a page. Larger textures stay committed.
 namespace d3d12_pages {
 constexpr uint32_t unit = 65536u, bytes = 64u * unit;
+constexpr uint32_t max_slots = 32;
 
 inline uint32_t slots(uint64_t size, uint64_t alignment)
 {
-    if (!size || size > bytes / 4 || alignment != unit) return 0;
+    if (!size || size > max_slots * unit || alignment != unit) return 0;
     return (uint32_t)((size + unit - 1) / unit);
 }
 
 inline uint64_t find(uint64_t occupied, uint32_t count)
 {
-    if (!count || count > 16) return 0;
+    if (!count || count > max_slots) return 0;
     uint64_t possible = ~occupied;
     for (uint32_t i = 1; i < count && possible; ++i)
         possible &= ~occupied >> i;

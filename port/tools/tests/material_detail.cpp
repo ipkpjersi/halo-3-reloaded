@@ -19,6 +19,9 @@ int main()
                 assert(mip < 4 || (u == a && v == b));
                 unsigned char pair[4] = {static_cast<unsigned char>(a), static_cast<unsigned char>(b), 77, 88};
                 material_detail_ctx1(pair, 1, 1, 4, mip);
+                const auto expected = material_detail_normal(static_cast<unsigned char>(a),
+                                                             static_cast<unsigned char>(b), mip);
+                assert(pair[0] == expected.x && pair[1] == expected.y);
                 const int x = static_cast<signed char>(pair[0]);
                 const int y = static_cast<signed char>(pair[1]);
                 assert(pair[2] == 77 && pair[3] == 88);

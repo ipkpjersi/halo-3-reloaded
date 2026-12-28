@@ -15749,9 +15749,9 @@ void xe_system_fill(const s_port_vk_draw *draw, xe_system *sys)
             memcpy(sys->clip_planes[i], draw->clip_planes[i], 16);
 }
 
-// Fast cached path for xe_system when clip_plane_enable == 0 and no per-draw overrides (point sprites / base vertex):
-// returns pointer to g_xe_sys_cache.sys and its generation counter so xe_block(k_xe_block_system) hits in O(1).
-const xe_system *xe_system_fill_cached(const s_port_vk_draw *draw, uint32_t *out_gen)
+// Cache draws without clip planes or point-sprite overrides. Include the vertex origin
+// in the key so xe_block(k_xe_block_system) can reuse the last upload by generation.
+const xe_system *xe_system_fill_cached(const s_port_vk_draw *draw, uint32_t *out_gen, uint32_t vertex_bias = 0)
 {
     const uint32_t res_scale = bound_res_scale();
     const s_port_vk_render_state &rs = draw->state;
@@ -15769,8 +15769,9 @@ const xe_system *xe_system_fill_cached(const s_port_vk_draw *draw, uint32_t *out
     s_xe_sys_cache &c = g_xe_sys_cache;
     if (!c.valid || c.rt_epoch != g_rt_bias_epoch || c.res_scale != res_scale || c.alpha_packed != alpha_packed ||
         c.point_min != draw->point_size_min || c.point_max != draw->point_size_max ||
-        c.viewport_w != viewport_width || c.viewport_h != viewport_height) {
+        c.viewport_w != viewport_width || c.viewport_h != viewport_height || c.sys.vertex[0] != vertex_bias) {
         xe_system_fill(draw, &c.sys);
+        c.sys.vertex[0] = vertex_bias;
         c.valid = 1;
         c.rt_epoch = g_rt_bias_epoch;
         c.res_scale = res_scale;
@@ -18786,20 +18787,20 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
     [[clang::uninitialized]] xe_system sys_local;
     const xe_system *sys_ptr = 0;
     uint32_t sys_gen = 0;
-    if (draw->clip_plane_enable == 0 && primitive_type != PORT_VK_PT_POINTLIST &&
-        !g_gpu->caps.vertex_id_excludes_base_vertex) {
-        sys_ptr = xe_system_fill_cached(draw.packet, &sys_gen);
+    // Direct3D supplies zero-based IDs. Relative indices and unindexed
+    // draws need their origin, while the generated fan and quad indices
+    // already include it. A change in origin invalidates the cached block.
+    const uint32_t vertex_bias = !g_gpu->caps.vertex_id_excludes_base_vertex ? 0u :
+                                 indexed ? (uint32_t)base_vertex : quads || fan ? 0u : start;
+    if (draw->clip_plane_enable == 0 && primitive_type != PORT_VK_PT_POINTLIST) {
+        sys_ptr = xe_system_fill_cached(draw.packet, &sys_gen, vertex_bias);
     } else {
         xe_system_fill(draw.packet, &sys_local);
         // the Xenos rasterizes a point list as sprites: the pixel shader's param gen register carries their coordinates
         // (PsParamGen zw, read as SPRITETEXCOORD: the loading screen's sparkles) and a negative y (io.cpp)
         if (primitive_type == PORT_VK_PT_POINTLIST)
             sys_local.alpha_test[2] |= XE_SYS_FLAG_POINT_PRIMITIVE;
-        // gl_VertexIndex counts from the draw's vertex offset (indexed) or first vertex; Direct3D 12's SV_VertexID from 0
-        // (caps.vertex_id_excludes_base_vertex): the shaders add xe_system.vertex.x, so it carries them there (quads
-        // and fans drawn from the ring's index lists hold absolute vertex numbers already)
-        if (g_gpu->caps.vertex_id_excludes_base_vertex)
-            sys_local.vertex[0] += indexed ? (uint32_t)base_vertex : quads || fan ? 0u : start;
+        sys_local.vertex[0] = vertex_bias;
         sys_ptr = &sys_local;
     }
     if ((live.rows[k_xe_block_system].bits[0] >> XE_SYSTEM_REFLECTION_ROW & 1u) != 0) {
