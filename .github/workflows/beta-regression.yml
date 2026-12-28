@@ -103,6 +103,10 @@ jobs:
           clang++ -std=c++17 -Wall -Wextra -Werror port/tools/tests/variable_refresh.cpp -o variable_refresh.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\variable_refresh.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          clang++ -std=c++17 -Wall -Wextra -Werror port/tools/tests/pipeline_prewarm.cpp -o pipeline_prewarm.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\pipeline_prewarm.exe
       - name: Check shared Zoom and Vehicle Boost inputs
         run: |
           clang -Wall -Wextra -Werror port/tools/tests/kbm_shared.c port/sdk/input/kbm_bindings.c port/sdk/input/kbm_context.c -o kbm_shared.exe

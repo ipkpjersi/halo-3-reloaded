@@ -10,6 +10,7 @@
 #include "dxbc_rows.h"
 #include "frame_pacing.h"
 #include "geometry_cache.h"
+#include "pipeline_prewarm.h"
 #include "renderer_exit.h"
 #include "ui_atlas_upload.h"
 
@@ -96,8 +97,11 @@ uint32_t g_port_vk_resource_touch_epoch = 1; // atomic: the pager and render thr
 namespace {
 
 // Vulkan pipeline wrappers read the layout table. Let workers compile in parallel and exclude operations that can
-// add a layout (including lazy image passes). Library compilation and optimization use only raw handles.
+// add a layout (including lazy image passes). Library compilation and optimization use only raw handles. The other
+// backends have no such table (prewarm_layouts_shared): with the lock, every image pass of a frame there waited for
+// the whole pipelines the workers were compiling, whether or not the frame needed them.
 s_port_gpu_monitor *g_xe_link_layout_monitor;
+bool g_xe_layouts_shared; // fixed while the monitor exists
 uint32_t g_xe_layout_readers;
 uint32_t g_xe_layout_writers;
 bool g_vk_display_gamma_initialized, g_vk_reinterpret_7e3_initialized;
@@ -106,7 +110,7 @@ struct s_xe_layout_lock {
     bool read_only;
     explicit s_xe_layout_lock(bool read = false) : read_only(read)
     {
-        if (g_xe_link_layout_monitor == 0)
+        if (!g_xe_layouts_shared)
             return;
         port_gpu_monitor_lock(g_xe_link_layout_monitor);
         if (read_only) {
@@ -122,7 +126,7 @@ struct s_xe_layout_lock {
     }
     ~s_xe_layout_lock()
     {
-        if (g_xe_link_layout_monitor == 0)
+        if (!g_xe_layouts_shared)
             return;
         if (read_only) {
             port_gpu_monitor_lock(g_xe_link_layout_monitor);
@@ -16519,6 +16523,7 @@ void prewarm_start()
         g_gpu->caps.kind == k_gpu_backend_d3d11 || g_gpu->caps.kind == k_gpu_backend_d3d10 ||
         g_gpu->caps.kind == k_gpu_backend_gl) {
         g_xe_link_layout_monitor = port_gpu_monitor_create();
+        g_xe_layouts_shared = g_xe_link_layout_monitor != 0 && prewarm_layouts_shared(g_gpu->caps.kind);
         if (g_xe_link_layout_monitor != 0)
             xe_key_cache_load();
     }
@@ -16571,6 +16576,7 @@ void prewarm_stop()
     g_xe_shader_registered = 0;
     g_xe_shader_count = 0;
     free(p.key_save);
+    g_xe_layouts_shared = false;
     if (g_xe_link_layout_monitor != 0)
         port_gpu_monitor_destroy(g_xe_link_layout_monitor);
     g_xe_link_layout_monitor = 0;
