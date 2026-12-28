@@ -46,8 +46,17 @@ int main()
     assert(pick(free, turn, 2, 0) == 0);
     assert(pick(free, turn, 2, 0, { 2, 0, 0 }) == 1);
 
-    // The map survey may still be running when a fight ends. With no ground fallback,
-    // failing to find a place to watch must end the search for this turn.
+    // Sandbox, tick 500. The only offer was to recharge shields, with no waypoints yet.
+    // The bot's preference still changes the recorded score after the search for cover fails.
+    s_offer recharge = { ground, 1, 1, here, 6.2f, 4, true, false, 0 };
+    const float lean = -0.062545896f;
+    float value = 0;
+    assert(choice_pick(free, &recharge, 1, &lean, here, still, 0.0f, 500, &value) == 0);
+    recharge.worth = k_choice_unavailable;
+    assert(choice_pick(free, &recharge, 1, &lean, here, still, 0.0f, 500, &value) == -1);
+    assert(value == k_choice_unavailable + lean);
+
+    // A failed lookout or hunt should still leave any reachable fallback available.
     s_offer watch = offer(ground, 2, 3.6f, 0);
     watch.sub = 2;
     assert(pick(free, &watch, 1, 0) == 0);
