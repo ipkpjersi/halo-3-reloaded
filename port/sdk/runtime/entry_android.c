@@ -50,6 +50,9 @@ static void import_debug_property(const char *property, const char *variable)
 static void *run_game(void *unused)
 {
     (void)unused;
+    // The alternate signal stack and watchdog belong to this thread.
+    port_install_crash_handler();
+    port_protect_poisoned_data();
     import_debug_property("debug.halo3.frame_stats", "HALO3_FRAME_STATS");
     import_debug_property("debug.halo3.frame_trace", "HALO3_FRAME_TRACE");
     import_debug_property("debug.halo3.gpu_pass_trace", "HALO3_GPU_PASS_TRACE");
@@ -64,6 +67,19 @@ static void *run_game(void *unused)
     port_exit_flush();
     port_input_hardware_shutdown();
     exit(result);
+}
+
+static int start_game_thread(pthread_t *thread)
+{
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0)
+        return 0;
+    // The title uses large stack frames. Give the game thread an explicit 8 MiB stack.
+    int result = pthread_attr_setstacksize(&attr, 8 * 1024 * 1024);
+    if (result == 0)
+        result = pthread_create(thread, &attr, run_game, NULL);
+    pthread_attr_destroy(&attr);
+    return result == 0;
 }
 
 static int32_t input_event(struct android_app *app, AInputEvent *event)
@@ -88,7 +104,7 @@ static void app_command(struct android_app *app, int32_t command)
         port_android_window_set(app->window);
         if (!g_started) {
             pthread_t thread;
-            if (pthread_create(&thread, 0, run_game, 0) != 0) {
+            if (!start_game_thread(&thread)) {
                 port_write_error("port: cannot start Android game thread\n");
                 port_window_close();
                 ANativeActivity_finish(app->activity);
@@ -158,8 +174,6 @@ void port_config_host_display_mode(port_display_mode *mode)
 
 void android_main(struct android_app *app)
 {
-    port_install_crash_handler();
-    port_protect_poisoned_data();
     ANativeActivity_setWindowFlags(app->activity, AWINDOW_FLAG_KEEP_SCREEN_ON, 0);
     g_files_directory = app->activity->internalDataPath;
     g_content_directory = app->activity->externalDataPath;

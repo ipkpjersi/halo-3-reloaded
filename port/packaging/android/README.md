@@ -53,4 +53,12 @@ javac --release 8 -d build-pc/android-tests "$src"/{DiscImport,Xdvdfs}.java \
 java -cp build-pc/android-tests io.github.madebyjordan.halo3reloaded.ImportTest
 ```
 
-Before distributing a build, test a fresh install and a signed upgrade on a physical ARM64 device. Check disc import, shader selection, controller input, audio, a map load, Home and resume, display rotation and save persistence.
+## Verify on a device
+
+Before distributing a build, test a fresh install and a signed upgrade on physical ARM64 hardware. Cover both 4 KiB and 16 KiB page sizes where possible. Use `adb shell getconf PAGE_SIZE` to check the device.
+
+- Check disc import, shader selection, controller input, a map load, Home and resume, rotation and save persistence.
+- Check the first HD menu text, then play two movies with sound, including pause and resume. These exercise static objects stored in 32-bit game fields.
+- Open a campaign terminal and check scrolling in both directions. Compare the same saved film on Android and desktop for simulation drift.
+- Try campaign co-op as both host and client. Check loading, a long render wait, the pause menu and returning from Home. Background suspension can still interrupt a session.
+- In `adb logcat -s Halo3 AndroidRuntime DEBUG`, look for the game image size on startup. An overlapping mapping message means the device already uses a fixed Xbox memory range. For crashes, keep the matching unstripped `libhalo3.so` from the build directory to resolve game addresses.

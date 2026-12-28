@@ -514,6 +514,32 @@ static int port_physical_release(void *address)
 #include "pc_memory_posix.inl"
 #endif
 
+#ifdef __ANDROID__
+// The Java runtime shares this address space. On failure, identify any
+// conflicting mapping without logging private paths or replacing its pages.
+static void port_report_physical_conflict(void *wanted, port_size size, int error)
+{
+    port_size first = (port_size)wanted, limit = first + size;
+    char line[256];
+    snprintf(line, sizeof(line), "port: Xbox memory needs %lx-%lx (%s)\n",
+             first, limit, error ? strerror(error) : "mapped at a different address");
+    port_write_error(line);
+    FILE *maps = fopen("/proc/self/maps", "r");
+    if (!maps)
+        return;
+    while (fgets(line, sizeof(line), maps)) {
+        port_size start, end;
+        char permissions[8];
+        if (sscanf(line, "%lx-%lx %7s", &start, &end, permissions) == 3 && start < limit && end > first) {
+            snprintf(line, sizeof(line), "port: overlapping mapping %lx-%lx %s\n", start, end, permissions);
+            port_write_error(line);
+            break;
+        }
+    }
+    fclose(maps);
+}
+#endif
+
 void *PORT_MS_ABI XPhysicalAlloc(port_size size, port_size address, port_size alignment, port_dword protect)
 {
     if (!size || size > ~(port_size)0 - PORT_PAGE_MASK) return 0;
@@ -534,6 +560,13 @@ void *PORT_MS_ABI XPhysicalAlloc(port_size size, port_size address, port_size al
         void *memory = mmap(where, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED_NOREPLACE, pages, 0);
         void *readonly = memory == where
             ? mmap(readonly_where, size, PROT_READ, MAP_SHARED | MAP_FIXED_NOREPLACE, pages, 0) : MAP_FAILED;
+#ifdef __ANDROID__
+        if (memory != where || readonly != readonly_where) {
+            void *failed = memory != where ? memory : readonly;
+            port_report_physical_conflict(memory != where ? where : readonly_where, size,
+                                          failed == MAP_FAILED ? errno : 0);
+        }
+#endif
         close(pages);
         if (memory != where || readonly != readonly_where) {
             port_write_error("port: cannot map Xbox physical memory at its window addresses\n");
