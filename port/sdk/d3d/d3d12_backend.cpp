@@ -27,6 +27,7 @@
 #include "../runtime/performance.h"
 #include "gpu_crt.h"
 #include "d3d12_mini.h"
+#include "d3d12_memory.h"
 #include "../../shaders/shader_pack.h"
 #include "../../shaders/xenos_spirv_abi.h"
 #include "../kernel/win32_host.h"
@@ -444,6 +445,11 @@ struct s_d3d12 {
     IDXGIFactory6 *factory5; // QueryInterface'd: CheckFeatureSupport; NULL without
     IDXGIFactory6 *factory6; // QueryInterface'd: EnumAdapterByGpuPreference; NULL without
     IDXGIAdapter1 *adapter;
+    IDXGIAdapter3 *budget_adapter;
+    s_d3d12_memory_budget memory;
+    uint32_t budget_frame, budget_allocations, budget_failures;
+    uint32_t pooled_bytes;
+    bool gpu_upload;
     ID3D12Device *device;
     ID3D12Device1 *device1;
     ID3D12InfoQueue *info_queue;
@@ -1126,8 +1132,10 @@ void buffer_release(s_d3d12 *d, s_buffer *buffer)
 // A buffer no submitted command uses any more: into the pool of reusable ones, or released.
 void buffer_recycle(s_d3d12 *d, s_buffer *buffer)
 {
-    if (buffer->allocated <= k_buffer_pool_bytes && d->buffer_pool.count < k_buffer_pool_max) {
+    if (buffer->allocated <= k_buffer_pool_bytes && d->buffer_pool.count < k_buffer_pool_max &&
+        d->pooled_bytes + d3d12_pool_cost(buffer->allocated) <= d->memory.pool_limit()) {
         if (s_buffer **slot = d->buffer_pool.push()) {
+            d->pooled_bytes += d3d12_pool_cost(buffer->allocated);
             buffer->pool_frame = d->frame_serial;
             *slot = buffer;
             return;
@@ -1141,12 +1149,45 @@ void buffer_pool_trim(s_d3d12 *d, bool all)
     uint32_t kept = 0;
     for (uint32_t i = 0; i < d->buffer_pool.count; i++) {
         s_buffer *buffer = d->buffer_pool.items[i];
-        if (all || buffer->pool_frame + k_buffer_pool_frames < d->frame_serial)
+        if (all || d->pooled_bytes > d->memory.pool_limit() ||
+            d->frame_serial - buffer->pool_frame > k_buffer_pool_frames) {
+            d->pooled_bytes -= d3d12_pool_cost(buffer->allocated);
             buffer_release(d, buffer);
-        else
+        } else {
             d->buffer_pool.items[kept++] = buffer;
+        }
     }
     d->buffer_pool.count = kept;
+}
+
+// Only the render thread samples DXGI and owns the retired buffer pool. A worker
+// allocating a pipeline can report a failure through the existing atomic counter.
+void refresh_memory_budget(s_d3d12 *d, bool force = false)
+{
+    const uint32_t failures = __atomic_load_n(&d->memory_failures, __ATOMIC_RELAXED);
+    const bool failed = failures != d->budget_failures;
+    if (!force && !failed && d->frame_serial - d->budget_frame < 60u &&
+        d->stats.memory_allocations - d->budget_allocations < 32u)
+        return;
+    d->budget_frame = d->frame_serial;
+    d->budget_allocations = d->stats.memory_allocations;
+    d->budget_failures = failures;
+    const bool was_tight = d->memory.pressure;
+    DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
+    if (d->budget_adapter &&
+        SUCCEEDED(d->budget_adapter->lpVtbl->QueryVideoMemoryInfo(d->budget_adapter, 0,
+                                                                  DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
+        d->memory.sample(info.Budget, info.CurrentUsage);
+        if (!info.Budget) d->memory.pressure = true;
+    } else {
+        d->memory.sample(0, 0);
+    }
+    if (was_tight != d->memory.pressure)
+        log_text(d, "d3d12: local memory %u of %u MiB, retired buffer pool %s",
+                 (uint32_t)(d->memory.usage >> 20), (uint32_t)(d->memory.budget >> 20),
+                 d->memory.pressure ? "suspended" : "resumed");
+    if (failed || d->pooled_bytes > d->memory.pool_limit())
+        buffer_pool_trim(d, failed);
 }
 
 void view_release(s_d3d12 *d, s_view *view)
@@ -1265,18 +1306,27 @@ s_buffer *buffer_make(s_d3d12 *d, uint32_t size, uint32_t usage, uint32_t memory
     const uint32_t allocated = align_up(size != 0 ? size : 4u, 256u);
     if (memory == k_gpu_memory_gpu)
         usage |= k_gpu_buffer_transfer_dst;
+    // Keep larger buffers for the next large upload instead of consuming the first fit.
+    uint32_t best = k_none;
     for (uint32_t i = 0; i < d->buffer_pool.count; i++) {
-        s_buffer *pooled = d->buffer_pool.items[i];
-        if (pooled->memory == memory && pooled->usage == usage && pooled->allocated >= allocated &&
-            pooled->allocated / 2u <= allocated) {
-            d->buffer_pool.items[i] = d->buffer_pool.items[--d->buffer_pool.count];
-            pooled->size = size;
-            pooled->uploads = 0;
-            pooled->upload_serial = 0;
-            memset(pooled->serial, 0, sizeof(pooled->serial));
-            d->stats.buffers_reused++;
-            return pooled;
+        const s_buffer *candidate = d->buffer_pool.items[i];
+        if (candidate->memory == memory && candidate->usage == usage && candidate->allocated >= allocated &&
+            candidate->allocated / 2u <= allocated &&
+            (best == k_none || candidate->allocated < d->buffer_pool.items[best]->allocated)) {
+            best = i;
+            if (candidate->allocated == allocated) break;
         }
+    }
+    if (best != k_none) {
+        s_buffer *pooled = d->buffer_pool.items[best];
+        d->buffer_pool.items[best] = d->buffer_pool.items[--d->buffer_pool.count];
+        d->pooled_bytes -= d3d12_pool_cost(pooled->allocated);
+        pooled->size = size;
+        pooled->uploads = 0;
+        pooled->upload_serial = 0;
+        memset(pooled->serial, 0, sizeof(pooled->serial));
+        d->stats.buffers_reused++;
+        return pooled;
     }
     s_buffer *buffer = (s_buffer *)calloc(1, sizeof(s_buffer));
     if (buffer == 0)
@@ -1288,23 +1338,41 @@ s_buffer *buffer_make(s_d3d12 *d, uint32_t size, uint32_t usage, uint32_t memory
     buffer->srv = buffer->uav = k_none;
     const bool device = memory == k_gpu_memory_gpu;
     const bool storage = (usage & k_gpu_buffer_storage) != 0;
-    const D3D12_HEAP_PROPERTIES heap = heap_properties(device                        ? D3D12_HEAP_TYPE_DEFAULT
-                                                       : memory == k_gpu_memory_upload ? D3D12_HEAP_TYPE_UPLOAD
-                                                                                       : D3D12_HEAP_TYPE_READBACK);
+    // Only the persistently mapped frame rings are repeatedly read by shaders.
+    // Staging, readback, zero buffers and shared-memory adapters keep their ordinary heaps.
+    const uint32_t ring_usage = k_gpu_buffer_vertex | k_gpu_buffer_index | k_gpu_buffer_uniform | k_gpu_buffer_storage;
+    const bool ring = memory == k_gpu_memory_upload && (usage & ring_usage) == ring_usage;
+    if (ring || d->stats.memory_allocations - d->budget_allocations >= 32u)
+        refresh_memory_budget(d, ring);
+    const bool local = ring && d->gpu_upload && d->memory.fits_rings(allocated, d->frame_count);
     const D3D12_RESOURCE_DESC desc =
         buffer_desc(allocated, device && storage ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE);
     const uint32_t initial = device                          ? D3D12_RESOURCE_STATE_COMMON
                              : memory == k_gpu_memory_upload ? D3D12_RESOURCE_STATE_GENERIC_READ
                                                              : D3D12_RESOURCE_STATE_COPY_DEST;
-    HRESULT result = d->device->lpVtbl->CreateCommittedResource(d->device, &heap, D3D12_HEAP_FLAG_NONE, &desc,
+    auto allocate = [&](D3D12_HEAP_TYPE type) {
+        const D3D12_HEAP_PROPERTIES heap = heap_properties(type);
+        HRESULT hr = d->device->lpVtbl->CreateCommittedResource(d->device, &heap, D3D12_HEAP_FLAG_NONE, &desc,
                                                                 (D3D12_RESOURCE_STATES)initial, 0, IID_ID3D12Resource,
                                                                 (void **)&buffer->resource);
-    if (SUCCEEDED(result) && !device) {
-        const D3D12_RANGE nothing = { 0, 0 };
-        void *mapped = 0;
-        result = buffer->resource->lpVtbl->Map(buffer->resource, 0,
-                                               memory == k_gpu_memory_upload ? &nothing : 0, &mapped);
-        buffer->mapped = (uint8_t *)mapped;
+        if (SUCCEEDED(hr) && !device) {
+            const D3D12_RANGE nothing = { 0, 0 };
+            void *mapped = 0;
+            hr = buffer->resource->lpVtbl->Map(buffer->resource, 0, memory == k_gpu_memory_upload ? &nothing : 0, &mapped);
+            if (SUCCEEDED(hr)) buffer->mapped = (uint8_t *)mapped;
+        }
+        return hr;
+    };
+    HRESULT result = allocate(local ? D3D12_HEAP_TYPE_GPU_UPLOAD : device ? D3D12_HEAP_TYPE_DEFAULT :
+                              memory == k_gpu_memory_upload ? D3D12_HEAP_TYPE_UPLOAD : D3D12_HEAP_TYPE_READBACK);
+    if (local && SUCCEEDED(result)) {
+        ++d->stats.gpu_upload_rings;
+    } else if (local && result_of(result) != k_gpu_device_lost) {
+        // A constrained BAR or a failed mapping must not prevent startup.
+        release(buffer->resource);
+        d->gpu_upload = false;
+        log_text(d, "d3d12: local frame upload unavailable (%08x), using the system upload heap", (uint32_t)result);
+        result = allocate(D3D12_HEAP_TYPE_UPLOAD);
     }
     if (FAILED(result)) {
         note_memory_failure(d, result);
@@ -1560,6 +1628,8 @@ s_image *image_make(s_d3d12 *d, const s_gpu_image_desc *in)
     resource.SampleDesc.Count = 1;
     resource.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     resource.Flags = (D3D12_RESOURCE_FLAGS)flags;
+    if (d->stats.memory_allocations - d->budget_allocations >= 32u)
+        refresh_memory_budget(d);
     const D3D12_HEAP_PROPERTIES heap = heap_properties(D3D12_HEAP_TYPE_DEFAULT);
     const HRESULT result = d->device->lpVtbl->CreateCommittedResource(d->device, &heap, D3D12_HEAP_FLAG_NONE, &resource,
                                                                       D3D12_RESOURCE_STATE_COMMON, 0, IID_ID3D12Resource,
@@ -2661,6 +2731,7 @@ gpu_result frame_begin(s_d3d12 *d)
     s_frame &frame = d->frames[d->frame_index];
     if (!wait_fence(d, d->frame_fence, frame.serial, "waiting for a frame slot"))
         return k_gpu_device_lost;
+    refresh_memory_budget(d);
     destroy_retired(d, frame);
     buffer_pool_trim(d, false);
     // the slot's frame is done: its occlusion results and GPU time, before its queries are used again
@@ -2847,8 +2918,7 @@ s_render_target *render_target_make(s_d3d12 *d, uint32_t width, uint32_t height,
         desc.usage = k_gpu_image_depth_stencil_attachment;
         target->depth = image_make(d, &desc);
     }
-    target->readback = buffer_make(d, target->row_pitch * height, k_gpu_buffer_transfer_dst, k_gpu_memory_readback);
-    if (target->color == 0 || ((flags & k_gpu_render_target_depth) != 0 && target->depth == 0) || target->readback == 0) {
+    if (target->color == 0 || ((flags & k_gpu_render_target_depth) != 0 && target->depth == 0)) {
         render_target_destroy(d, target);
         return 0;
     }
@@ -3542,6 +3612,13 @@ void readback(s_d3d12 *d, s_render_target *target)
     ID3D12GraphicsCommandList *list = recording_list(d, "gpu_cmd_readback");
     if (list == 0 || target == 0)
         return;
+    // Ordinary presentation never reads the back buffer or display target on the CPU.
+    if (!target->readback) {
+        const uint64_t bytes = (uint64_t)target->row_pitch * target->height;
+        if (bytes > 0xffffffffu - 255u) return;
+        target->readback = buffer_make(d, (uint32_t)bytes, k_gpu_buffer_transfer_dst, k_gpu_memory_readback);
+        if (!target->readback) return;
+    }
     if (d->rendering)
         end_rendering(d);
     image_state(d, target->color, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -4378,6 +4455,9 @@ void op_get_stats(const s_gpu_backend *gpu, s_gpu_stats *out)
     const s_d3d12 *d = self_of(gpu);
     *out = d->stats;
     out->frame_serial = d->frame_serial;
+    out->local_budget_mib = (uint32_t)(d->memory.budget >> 20);
+    out->local_used_mib = (uint32_t)(d->memory.usage >> 20);
+    out->pooled_kib = d->pooled_bytes >> 10;
     out->memory_failures = __atomic_load_n(&d->memory_failures, __ATOMIC_RELAXED);
 }
 
@@ -4977,7 +5057,8 @@ s_gpu_image *op_render_target_color_image(s_gpu_backend *, s_gpu_render_target *
 
 const void *op_render_target_read(s_gpu_backend *, s_gpu_render_target *target)
 {
-    return target_of(target)->readback->mapped;
+    const s_buffer *readback = target ? target_of(target)->readback : nullptr;
+    return readback ? readback->mapped : nullptr;
 }
 
 // commands
@@ -5701,6 +5782,16 @@ gpu_result create_device(s_d3d12 *d, const s_gpu_backend_create_info *info)
                  wanted);
         return k_gpu_unsupported;
     }
+    if (FAILED(d->adapter->lpVtbl->QueryInterface(d->adapter, IID_IDXGIAdapter3, (void **)&d->budget_adapter)))
+        d->budget_adapter = nullptr;
+    refresh_memory_budget(d, true);
+    D3D12_FEATURE_DATA_ARCHITECTURE architecture = {};
+    D3D12_FEATURE_DATA_D3D12_OPTIONS16 options16 = {};
+    d->gpu_upload = d->budget_adapter && !warp && environment_number("HALO3_D3D12_UPLOAD_VRAM", 1) != 0 &&
+        SUCCEEDED(d->device->lpVtbl->CheckFeatureSupport(d->device, D3D12_FEATURE_ARCHITECTURE,
+                                                          &architecture, sizeof(architecture))) && !architecture.UMA &&
+        SUCCEEDED(d->device->lpVtbl->CheckFeatureSupport(d->device, D3D12_FEATURE_D3D12_OPTIONS16,
+                                                          &options16, sizeof(options16))) && options16.GPUUploadHeapSupported;
     // what the Xenos layout needs: 192 samplers a stage (resource binding tier 2)
     D3D12_FEATURE_DATA_D3D12_OPTIONS options = {};
     d->device->lpVtbl->CheckFeatureSupport(d->device, D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options));
@@ -6048,6 +6139,7 @@ void backend_destroy(s_d3d12 *d)
     release(d->info_queue);
     release(d->device1);
     release(d->device);
+    release(d->budget_adapter);
     release(d->adapter);
     release(d->factory6);
     release(d->factory5);

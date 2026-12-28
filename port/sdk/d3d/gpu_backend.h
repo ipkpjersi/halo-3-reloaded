@@ -375,6 +375,8 @@ struct s_gpu_stats {
     uint32_t transitions_skipped;     /* a read-only layout to itself: no barrier needed */
     uint32_t memory_failures;         /* driver allocations (memory, descriptor pools, pipelines) that failed for lack
                                          of memory: the frontend gives back pipelines it does not draw with */
+    /* Optional adapter budget sample (DXGI local segment). A missing sample reports zero budget. */
+    uint32_t local_used_mib, local_budget_mib, pooled_kib, gpu_upload_rings;
 };
 
 /* ---- memory, buffers ---- */
@@ -1113,8 +1115,8 @@ gpu_result gpu_frame_end_deferred(s_gpu_backend *gpu, uint32_t *out_wait_ns, int
 GPU_INLINE gpu_result gpu_frame_wait(s_gpu_backend *gpu, uint32_t slot) { return gpu->ops->frame_wait(gpu, slot); }
 
 /* Offscreen render targets: a color image (also sampled and copyable), optionally the device's depth image
- * (flags: e_gpu_render_target_flags), and a host-visible readback buffer (gpu_cmd_readback; read once the frame has
- * finished). */
+ * (flags: e_gpu_render_target_flags). A backend may allocate the readback buffer on the first gpu_cmd_readback.
+ * Read once the frame has finished. A failed readback can return NULL. */
 GPU_INLINE s_gpu_render_target *gpu_render_target_create(s_gpu_backend *gpu, uint32_t width, uint32_t height,
                                                          uint32_t color_format, uint32_t flags)
 { return gpu->ops->render_target_create(gpu, width, height, color_format, flags); }

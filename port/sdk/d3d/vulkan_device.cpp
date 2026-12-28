@@ -2273,6 +2273,12 @@ void frame_stats_present_begin(long long now)
                  s.float_exchanges, s.float_restores, s.bloom_overwrites);
         port_write_error(text);
         s.float_exchanges = s.float_restores = s.bloom_overwrites = 0;
+        if (stats.local_budget_mib) {
+            snprintf(text, sizeof(text),
+                     "frame stats: DX12 local memory %u of %u MiB, retired buffers %u KiB, %u GPU upload rings\n",
+                     stats.local_used_mib, stats.local_budget_mib, stats.pooled_kib, stats.gpu_upload_rings);
+            port_write_error(text);
+        }
     }
     s_pipeline_stats &p = g_pipeline_stats;
     snprintf(text, sizeof(text),
