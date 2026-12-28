@@ -31,6 +31,7 @@
 #include "../../shaders/shader_pack.h"
 #include "../../shaders/xenos_spirv_abi.h"
 #include "d3d12_dispatch_timing.h"
+#include "d3d12_particles.h"
 #include "../kernel/win32_host.h"
 #include "../runtime/port_runtime.h"
 
@@ -415,6 +416,7 @@ struct s_bind_state {
         s_buffer *copy;
         uint32_t first, end;
     } reads[XE_D3D12_MEMEXPORT_BUFFERS];
+    dx12_particles::access particle_row;
     uint32_t memory_base;            // the last memory table (view heap index), k_none
     uint32_t memory_frame;
 };
@@ -519,6 +521,10 @@ struct s_d3d12 {
     uint32_t index_offset, index_type, index_valid;
     s_array<D3D12_RESOURCE_BARRIER> barriers;
     bool uavs_ordered; // a global barrier with no subsequent UAV use on this list
+    // A non-null source means the batch's global UAV barrier is still queued.
+    s_buffer *particle_source, *particle_copy;
+    dx12_particles::batch particles;
+    uint32_t particle_rows, particle_shared;
     // rendering
     uint32_t rendering, rendering_width, rendering_height;
     s_image *colors[GPU_MAX_COLOR_ATTACHMENTS];
@@ -978,6 +984,7 @@ void flush_barriers(s_d3d12 *d, ID3D12GraphicsCommandList *list, uint32_t mark =
     list->lpVtbl->ResourceBarrier(list, d->barriers.count - mark, d->barriers.items + mark);
     d->stats.barriers++;
     d->barriers.count = mark;
+    if (!mark) d->particle_source = nullptr;
 }
 
 // Notes that the recording frame's lists change an image's state (its submitted state follows at frame_end).
@@ -2795,6 +2802,7 @@ gpu_result frame_begin(s_d3d12 *d)
     d->recording = 1;
     d->list_serial[k_list_frame]++;
     d->uavs_ordered = false;
+    d->particle_source = nullptr;
     memset(d->bind, 0, sizeof(d->bind));
     for (uint32_t i = 0; i < 2; i++)
         d->bind[i].memory_base = k_none;
@@ -3222,7 +3230,8 @@ void dispatch_marker(s_frame *frame)
                                   dx12_timing::query_base + detail.count++);
 }
 
-ID3D12GraphicsCommandList *prepare(s_d3d12 *d, uint32_t bind_point, const char *caller, s_frame *detail = nullptr)
+ID3D12GraphicsCommandList *prepare(s_d3d12 *d, uint32_t bind_point, const char *caller, s_frame *detail = nullptr,
+                                   bool reuse_particle_snapshot = false)
 {
     ID3D12GraphicsCommandList *list = recording_list(d, caller);
     if (list == 0)
@@ -3307,10 +3316,14 @@ ID3D12GraphicsCommandList *prepare(s_d3d12 *d, uint32_t bind_point, const char *
         }
         if (b.memory_base != k_none && b.memory_frame == d->frame_serial) {
             // An update can fetch the records it rewrites. DX12 cannot use one resource as
-            // both SRV and UAV. Refresh the copy on every dispatch, even on a descriptor hit.
+            // both SRV and UAV. A descriptor hit alone never authorizes reusing a snapshot.
             for (uint32_t e = 0; e < XE_D3D12_MEMEXPORT_BUFFERS; ++e) {
                 auto &read = b.reads[e];
                 if (!read.copy) continue;
+                if (reuse_particle_snapshot && e == 0) {
+                    read.first = read.end = 0;
+                    continue;
+                }
                 s_buffer *source = b.exports[e];
                 buffer_state(d, source, k_list_frame, D3D12_RESOURCE_STATE_COPY_SOURCE);
                 buffer_state(d, read.copy, k_list_frame, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -3434,7 +3447,7 @@ bool draw(s_d3d12 *d, uint32_t vertex_count, uint32_t instance_count, uint32_t f
     return false;
 }
 
-void dispatch(s_d3d12 *d, uint32_t x, uint32_t y, uint32_t z)
+bool dispatch(s_d3d12 *d, uint32_t x, uint32_t y, uint32_t z, bool reuse_particle_snapshot = false)
 {
     s_timed_pass timer{begin_timing(d, "dispatch", x, y, z)};
     s_frame *detail = timer.frame;
@@ -3445,7 +3458,8 @@ void dispatch(s_d3d12 *d, uint32_t x, uint32_t y, uint32_t z)
     } else {
         detail = nullptr;
     }
-    if (ID3D12GraphicsCommandList *list = prepare(d, k_gpu_bind_compute, "gpu_cmd_dispatch", detail)) {
+    if (ID3D12GraphicsCommandList *list = prepare(d, k_gpu_bind_compute, "gpu_cmd_dispatch", detail,
+                                                 reuse_particle_snapshot)) {
         if (detail && detail->dispatch_detail->by_shader) {
             // Capture the actual CS bytecode identity before this slot retires.
             // A cached PSO can outlive the shader object that created it.
@@ -3454,8 +3468,10 @@ void dispatch(s_d3d12 *d, uint32_t x, uint32_t y, uint32_t z)
             memcpy(id, key.digests[0], sizeof(id));
         }
         list->lpVtbl->Dispatch(list, x, y, z);
-    } else if (detail)
-        detail->pass_overflow = true;
+        return true;
+    }
+    if (detail) detail->pass_overflow = true;
+    return false;
 }
 
 // The vertex-stream and memexport views of the next draws or dispatch: a 20-descriptor table of the frame (raw buffer
@@ -3468,6 +3484,7 @@ void xenos_bind_memory(s_d3d12 *d, const s_pipeline *pipeline, s_buffer *const *
     uintptr_t key[k_memory_views];
     b.memory_frame = d->frame_serial;
     b.memory_base = k_none;
+    b.particle_row = {};
     for (uint32_t s = 0; s < XE_D3D12_VERTEX_STREAMS; s++) {
         b.streams[s] = streams != 0 ? streams[s] : 0;
         key[s] = (uintptr_t)b.streams[s];
@@ -6156,6 +6173,8 @@ void backend_destroy(s_d3d12 *d)
 {
     if (d == 0)
         return;
+    if (d->particle_rows)
+        log_text(d, "d3d12: particle rows sharing a snapshot: %u of %u", d->particle_shared, d->particle_rows);
     if (d->queue != 0 && d->frame_fence != 0)
         queue_idle(d);
     surface_destroy(d);
@@ -6273,6 +6292,8 @@ extern "C" void d3d12_gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*
 {
     auto &b = self_of(gpu)->bind[k_gpu_bind_compute];
     if (b.memory_base == k_none || !ranges || count > 64) return;
+    if (b.reads[0].copy)
+        b.particle_row = dx12_particles::access::from_ranges(ranges, count, b.exports[0]->allocated);
     // The frontend includes the original stream offsets. Preserve them in the
     // snapshot so the cached vertex fetch constants still address the same bytes.
     for (uint32_t i = 0; i < count; ++i) {
@@ -6285,6 +6306,58 @@ extern "C" void d3d12_gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*
         auto &r = b.reads[e];
         if (!r.end || first < r.first) r.first = first;
         if (end > r.end) r.end = end;
+    }
+}
+
+extern "C" void d3d12_gpu_dispatch_particles(s_gpu_backend *gpu)
+{
+    s_d3d12 *d = self_of(gpu);
+    auto &b = d->bind[k_gpu_bind_compute];
+    auto &read = b.reads[0];
+    s_buffer *source = b.exports[0];
+    const auto row = b.particle_row;
+    b.particle_row = {};
+    ++d->particle_rows;
+    // Only a single aliased export with complete bounds qualifies. Keep the
+    // original range copy and immediate barriers for unknown or large buffers.
+    bool eligible = row.valid() && b.memory_frame == d->frame_serial && b.memory_base != k_none &&
+                    source && read.copy && source->allocated <= 2u * 1024 * 1024;
+    for (uint32_t i = 1; i < XE_D3D12_MEMEXPORT_BUFFERS; ++i)
+        if (b.exports[i]) eligible = false;
+    if (!eligible) {
+        op_cmd_memory_barrier(gpu);
+        dispatch(d, 1, 1, 1);
+        op_cmd_memory_barrier(gpu);
+        return;
+    }
+
+    // Nothing that consumes our result has run while the sole pending
+    // barrier is ours. Move it past the next row only if it is independent.
+    const bool reuse = d->particle_source == source && d->particle_copy == read.copy &&
+                       d->uavs_ordered && d->barriers.count == 1 && d->particles.independent(row);
+    if (reuse) {
+        --d->barriers.count;
+        d->particle_source = nullptr;
+        d->uavs_ordered = false;
+    } else {
+        op_cmd_memory_barrier(gpu);
+        d->particles.count = 0;
+        // Subsequent rows can be anywhere in the pool, including before this one.
+        read.first = 0;
+        read.end = source->allocated;
+    }
+    if (!dispatch(d, 1, 1, 1, reuse)) {
+        op_cmd_memory_barrier(gpu); // restore ordering even if binding failed
+        return;
+    }
+    d->particle_shared += reuse;
+    d->particles.writes[d->particles.count++] = row.write;
+    // Leave the normal global barrier queued for the next draw, copy, explicit
+    // barrier or end of list. Any such flush invalidates the snapshot.
+    d->uavs_ordered = barrier_uav(d, nullptr);
+    if (d->uavs_ordered) {
+        d->particle_source = source;
+        d->particle_copy = read.copy;
     }
 }
 

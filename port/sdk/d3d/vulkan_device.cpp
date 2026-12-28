@@ -14,6 +14,9 @@
 #include "ui_atlas_upload.h"
 
 #include "gpu_backend.h"
+#ifdef _WIN32
+#include "d3d12_particles.h"
+#endif
 #include "gpu_fastpath.h"
 #include "gpu_crt.h"
 #include "gpu_host.h"
@@ -18212,7 +18215,11 @@ void xenos_memexport_draw(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     if (!g_xe_abi6 && !xe_texture_set(draw.packet, metas, 1, &textures, &linear_gamma_mask))
         return;
     end_pass();
-    if (!g_vk)
+    // Only the known row update can defer its trailing DX12 ordering barrier.
+    // The backend checks the actual buffers and byte ranges after xe_bind.
+    const bool particle_row = !g_vk && g_gpu->caps.kind == k_gpu_backend_d3d12 && export_slots && count && count <= 16 &&
+                              ((uint64_t)cs_entry->hash_hi << 32 | cs_entry->hash_lo) == k_particle_update;
+    if (!g_vk && !particle_row)
         gpu_cmd_memory_barrier(g_gpu);
     if (!xe_bind(pipeline, draw.packet, &sys, &cs, 0, vf_ptr, g_vk ? 0 : stream_views, textures, *live, vf_gen, 0,
                  linear_gamma_mask, nullptr, sys.memexport))
@@ -18228,6 +18235,12 @@ void xenos_memexport_draw(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
             (g_gpu->caps.kind == k_gpu_backend_d3d12 && export_slots))
             xe_memexport_views_ranges(cs, cs_entry, sys, *vf_ptr, export_slots & live->rows[k_xe_block_vertex_fetch].bits[0],
                                       stream_views);
+#ifdef _WIN32
+        if (particle_row) {
+            d3d12_gpu_dispatch_particles(g_gpu);
+            return;
+        }
+#endif
         gpu_cmd_dispatch(g_gpu, (count + 63u) / 64u, 1, 1);
         gpu_cmd_memory_barrier(g_gpu);
     }
