@@ -98,7 +98,7 @@ add() {
   link_objects+=("$o")
 }
 for f in port/sdk/*/*.c; do
-  case $f in *_windows.c|*_linux.c) continue ;; esac
+  case $f in *_windows.c|*_linux.c|*_android.c) continue ;; esac
   add c "$f" rt
 done
 for f in port/sdk/*/*_macos.m; do add m "$f" rt; done

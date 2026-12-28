@@ -32,7 +32,7 @@ const s_backend_entry k_backends[] = {
     { k_gpu_backend_d3d12, "d3d12", "pipeline_cache_d3d12.bin", "HALO3_SHADER_PACK_DXIL", 0 },
     { k_gpu_backend_d3d11, "d3d11", "pipeline_cache_d3d11.bin", "HALO3_SHADER_PACK_DXBC", 0 },
     { k_gpu_backend_d3d10, "d3d10", "pipeline_cache_d3d10.bin", "HALO3_SHADER_PACK_DX10", 0 },
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
     { k_gpu_backend_gl, "gl", "pipeline_cache_gl.bin", "HALO3_SHADER_PACK_GLSL", gl_gpu_backend_create },
 #else
     { k_gpu_backend_gl, "gl", "pipeline_cache_gl.bin", "HALO3_SHADER_PACK_GLSL", 0 },

@@ -18,7 +18,43 @@ extern long long strtoll(const char *, char **, int);
 
 typedef unsigned short port_wchar; // the game's wchar_t
 
-#ifdef __x86_64__
+#if defined(__aarch64__)
+// Windows ARM64 passes the allocation in x15 as a count of 16-byte slots.
+// Use the smallest supported Android page size and keep x15 and sp intact.
+__asm__(
+    ".text\n"
+    ".globl __chkstk\n"
+    ".type __chkstk, %function\n"
+    "__chkstk:\n"
+    "mov x16, sp\n"
+    "lsl x17, x15, #4\n"
+    "1:\n"
+    "cmp x17, #4096\n"
+    "b.lo 2f\n"
+    "sub x16, x16, #4096\n"
+    "ldr wzr, [x16]\n"
+    "sub x17, x17, #4096\n"
+    "b 1b\n"
+    "2:\n"
+    "sub x16, x16, x17\n"
+    "ldr wzr, [x16]\n"
+    "ret\n"
+    ".size __chkstk, .-__chkstk\n"
+);
+
+__UINTPTR_TYPE__ __security_cookie;
+
+__attribute__((constructor(100))) static void port_init_security_cookie(void)
+{
+    port_host_random(&__security_cookie, sizeof(__security_cookie));
+}
+
+__attribute__((noreturn)) void PORT_MS_ABI __security_check_cookie(__UINTPTR_TYPE__ cookie)
+{
+    (void)cookie;
+    __builtin_trap();
+}
+#elif defined(__x86_64__)
 // Win64 __chkstk: %rax holds byte count; probes pages downward from %rsp without modifying %rsp or %rax.
 __asm__(
     "\t.text\n"
@@ -221,7 +257,7 @@ char *PORT_MS_ABI _ctime64(const long long *when)
 // Only game/SDK objects go through ms_libc_linux64.map. Keep the native names
 // free for statically linked SDL3, which passes 32-bit wchar_t strings via SysV.
 // Use asm labels to avoid clang's builtins and preserve the original i686 names.
-#ifdef __x86_64__
+#if defined(__x86_64__) || defined(__aarch64__)
 #define PORT_WIDE_SYMBOL(name) __asm__("__ms_" #name)
 #else
 #define PORT_WIDE_SYMBOL(name) __asm__(#name)

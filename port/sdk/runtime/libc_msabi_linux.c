@@ -2,13 +2,15 @@
 // Game/SDK objects are compiled with --target=x86_64-pc-windows-msvc-elf (Win64 ms_abi, 32-bit long).
 // Their undefined libc/libm references are renamed foo -> __ms_foo at link time via llvm-objcopy so that
 // host runtime/data/gpu objects and glibc/libm continue to call native SysV libc/libm directly.
-#ifdef __x86_64__
+#if defined(__x86_64__) || defined(__aarch64__)
 
 #include "port_abi.h"
 #include "sort_windows.h"
 
 #include <ctype.h>
+#ifdef __x86_64__
 #include <emmintrin.h>
+#endif
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -181,7 +183,11 @@ PORT_MS_ABI double __ms_sqrt(double x)
     __builtin_memcpy(&bits, &x, sizeof(bits));
     if (bits > UINT64_C(0x8000000000000000))
         return sqrt(x); // preserve the host's domain error handling
+#ifdef __aarch64__
+    return __builtin_sqrt(x);
+#else
     return _mm_cvtsd_f64(_mm_sqrt_sd(_mm_setzero_pd(), _mm_set_sd(x)));
+#endif
 }
 PORT_MS_ABI double __ms_tan(double x) { return tan(x); }
 PORT_MS_ABI float __ms_acosf(float x) { return acosf(x); }
@@ -204,7 +210,11 @@ PORT_MS_ABI float __ms_sqrtf(float x)
     __builtin_memcpy(&bits, &x, sizeof(bits));
     if (bits > 0x80000000u)
         return sqrtf(x);
+#ifdef __aarch64__
+    return __builtin_sqrtf(x);
+#else
     return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x)));
+#endif
 }
 PORT_MS_ABI float __ms_tanf(float x) { return tanf(x); }
 

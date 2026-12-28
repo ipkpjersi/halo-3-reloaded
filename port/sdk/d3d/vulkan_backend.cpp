@@ -1,5 +1,8 @@
 // port/sdk/d3d: the Vulkan 1.3 backend (see vulkan_backend.h). Host C++: no exceptions, RTTI or dynamic
 // initializers; the C library through gpu_crt.h; Vulkan through vulkan_mini.h and the loader opened at run time.
+#ifdef __ANDROID__
+#include "vulkan_bc.h"
+#endif
 #include "vulkan_internal.h"
 #include "../runtime/diagnostics.h"
 #include "../runtime/performance.h"
@@ -385,6 +388,7 @@ static const char *window_system_extension(uint32_t window_system)
     case k_vulkan_window_system_xlib: return VK_KHR_XLIB_SURFACE_EXTENSION_NAME;
     case k_vulkan_window_system_xcb: return VK_KHR_XCB_SURFACE_EXTENSION_NAME;
     case k_vulkan_window_system_wayland: return VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
+    case k_vulkan_window_system_android: return VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
     case k_vulkan_window_system_metal: return VK_EXT_METAL_SURFACE_EXTENSION_NAME;
     case k_vulkan_window_system_headless: return VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME;
     default: return 0;
@@ -872,6 +876,9 @@ static VkResult create_device(s_vulkan_backend *backend)
     backend->device_address = enabled.vulkan12.bufferDeviceAddress != 0;
     backend->tessellation = enabled.features.features.tessellationShader != 0;
     backend->geometry = enabled.features.features.geometryShader != 0;
+#ifdef __ANDROID__
+    backend->has_bc = enabled.features.features.textureCompressionBC != 0;
+#endif
     backend->clip_distance = enabled.features.features.shaderClipDistance != 0;
     backend->full_draw_index = enabled.features.features.fullDrawIndexUint32 != 0;
     backend->synchronization2 = enabled.vulkan13.synchronization2 != 0;
@@ -3251,6 +3258,15 @@ extern "C" s_vulkan_image *vulkan_image_create(s_vulkan_backend *backend, const 
     if (image == 0)
         return 0;
     image->desc = *desc;
+#ifdef __ANDROID__
+    image->upload_format = desc->format;
+    if (!backend->has_bc) {
+        VkFormat decoded = vulkan_bc::decoded_format(desc->format);
+        if (decoded != VK_FORMAT_UNDEFINED)
+            image->desc.format = decoded;
+    }
+    desc = &image->desc;
+#endif
     if (image->desc.usage == 0)
         image->desc.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (image->desc.depth == 0)
@@ -3465,9 +3481,18 @@ extern "C" VkResult vulkan_image_upload(s_vulkan_backend *backend, s_vulkan_imag
 {
     if (device_lost(backend))
         return VK_ERROR_DEVICE_LOST;
+#ifdef __ANDROID__
+    const uint32_t source_format = image->upload_format;
+    const bool decode = source_format != image->desc.format;
+    uint32_t channels = 0, w, h;
+    if (decode && !vulkan_format_block_info(image->desc.format, &w, &h, &channels))
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+#else
+    const uint32_t source_format = image->desc.format;
+#endif
     uint32_t block_width, block_height, block_bytes;
-    if (!vulkan_format_block_info(image->desc.format, &block_width, &block_height, &block_bytes)) {
-        vulkan_log(backend, "vulkan: image upload: unknown block size of format %u", image->desc.format);
+    if (!vulkan_format_block_info(source_format, &block_width, &block_height, &block_bytes)) {
+        vulkan_log(backend, "vulkan: image upload: unknown block size of format %u", source_format);
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
     }
     [[clang::uninitialized]] VkBufferImageCopy local_copies[16];
@@ -3549,6 +3574,26 @@ extern "C" VkResult vulkan_image_upload(s_vulkan_backend *backend, s_vulkan_imag
         copy.imageExtent.depth = depth;
     }
     uint32_t staging_size = size;
+#ifdef __ANDROID__
+    if (decode) {
+        // Expand directly into the mapped staging allocation, one aligned region per mip.
+        uint64_t bytes = 0;
+        for (uint32_t i = 0; i < region_count; ++i) {
+            auto &copy = copies[i];
+            bytes = (bytes + 3u) & ~uint64_t(3u);
+            copy.bufferOffset = bytes;
+            copy.bufferRowLength = copy.bufferImageHeight = 0;
+            bytes += uint64_t(copy.imageExtent.width) * copy.imageExtent.height * copy.imageExtent.depth *
+                     copy.imageSubresource.layerCount * channels;
+            if (bytes > UINT32_MAX) {
+                if (copies != local_copies) free(copies);
+                if (ends != local_ends) free(ends);
+                return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+        }
+        staging_size = uint32_t(bytes);
+    } else
+#endif
     if (repack) {
         staging_size = 0;
         for (uint32_t i = 0; i < region_count; i++)
@@ -3578,6 +3623,20 @@ extern "C" VkResult vulkan_image_upload(s_vulkan_backend *backend, s_vulkan_imag
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
     uint8_t *mapped = (uint8_t *)staging->mapped + staging_base;
+#ifdef __ANDROID__
+    if (decode) {
+        for (uint32_t i = 0; i < region_count; ++i) {
+            const auto &r = regions[i];
+            auto &copy = copies[i];
+            const uint32_t pitch = r.row_pitch ? r.row_pitch : ((r.width + 3) / 4) * block_bytes;
+            const uint32_t slice = r.slice_pitch ? r.slice_pitch : pitch * ((r.height + 3) / 4);
+            vulkan_bc::decode_region(image->upload_format, (const uint8_t *)data + r.offset, pitch, slice,
+                                     r.width, r.height, copy.imageExtent.depth * copy.imageSubresource.layerCount,
+                                     block_bytes, channels, mapped + copy.bufferOffset);
+            copy.bufferOffset += staging_base;
+        }
+    } else
+#endif
     if (repack) {
         uint32_t offset = 0;
         for (uint32_t i = 0; i < region_count; i++) {
@@ -3627,7 +3686,12 @@ extern "C" VkResult vulkan_image_upload_2d(s_vulkan_backend *backend, s_vulkan_i
                                            uint32_t layer, const void *data, uint32_t row_pitch)
 {
     uint32_t block_width, block_height, block_bytes;
-    if (!vulkan_format_block_info(image->desc.format, &block_width, &block_height, &block_bytes))
+#ifdef __ANDROID__
+    const uint32_t source_format = image->upload_format;
+#else
+    const uint32_t source_format = image->desc.format;
+#endif
+    if (!vulkan_format_block_info(source_format, &block_width, &block_height, &block_bytes))
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
     s_vulkan_image_region region = {};
     region.mip_level = mip_level;
@@ -6688,6 +6752,17 @@ extern "C" VkResult vulkan_surface_create_wayland(s_vulkan_backend *backend, voi
                            "vkCreateWaylandSurfaceKHR");
 }
 
+extern "C" VkResult vulkan_surface_create_android(s_vulkan_backend *backend, void *window)
+{
+    if (!window || !surface_available(backend, k_vulkan_window_system_android, backend->vk.vkCreateAndroidSurfaceKHR != 0))
+        return VK_ERROR_INITIALIZATION_FAILED;
+    VkAndroidSurfaceCreateInfoKHR create = {};
+    create.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+    create.window = static_cast<ANativeWindow *>(window);
+    return surface_created(backend, backend->vk.vkCreateAndroidSurfaceKHR(backend->instance, &create, 0, &backend->surface),
+                           "vkCreateAndroidSurfaceKHR");
+}
+
 extern "C" VkResult vulkan_surface_create_metal(s_vulkan_backend *backend, void *layer)
 {
     if (!surface_available(backend, k_vulkan_window_system_metal, backend->vk.vkCreateMetalSurfaceEXT != 0))
@@ -6916,9 +6991,12 @@ extern "C" VkResult vulkan_swapchain_acquire(s_vulkan_backend *backend, uint32_t
     uint32_t image = 0;
     port_profile_probe probe = {};
     port_profile_step(&probe, pp_acquire);
-    VkResult result = backend->vk.vkAcquireNextImageKHR(backend->device, backend->swapchain, ~0ull,
+    // Android can stop consuming buffers while the activity is losing its window.
+    const uint64_t timeout = backend->window_system == k_vulkan_window_system_android ? 50000000ull : ~0ull;
+    VkResult result = backend->vk.vkAcquireNextImageKHR(backend->device, backend->swapchain, timeout,
                                                         frame.acquire_semaphore, VK_NULL_HANDLE, &image);
     port_profile_step(&probe, pp_none);
+    if (result == VK_TIMEOUT) return VK_NOT_READY;
     if (result == VK_ERROR_DEVICE_LOST)
         report_device_loss(backend);
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)

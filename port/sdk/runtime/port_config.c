@@ -1267,6 +1267,7 @@ static void find_shader_pack(const char *exe_directory, const char *data_directo
 }
 
 // Seed only the saved values. Launch overrides stay in g_config.launch and never leak into the INI.
+#ifndef __ANDROID__
 static void first_display_defaults(void)
 {
     port_display_mode mode = { 0 };
@@ -1288,6 +1289,7 @@ static void first_display_defaults(void)
         normalize_string(PORT_SETTING_FPS_CAP, text, g_config.value[PORT_SETTING_FPS_CAP]);
     }
 }
+#endif
 
 static int file_has(const char *text, config_size size, const char *words)
 {
@@ -1321,8 +1323,10 @@ static const char *load_or_create(void)
     unsigned int size = 0;
     unsigned long error = port_host_read_file(g_config.path, g_file, sizeof(g_file), &size);
     if (error == CONFIG_ERROR_FILE_NOT_FOUND || error == CONFIG_ERROR_PATH_NOT_FOUND) {
+#ifndef __ANDROID__
         if (g_config.interactive)
             first_display_defaults();
+#endif
         bindings_from_preset();
         error = write_file(g_config.value, 1);
         if (error == CONFIG_ERROR_ALREADY_EXISTS) {

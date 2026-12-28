@@ -300,6 +300,7 @@ enum e_gpu_window_system {
     k_gpu_window_system_headless = 4, /* a swapchain with no window (testing) */
     k_gpu_window_system_wayland = 5,
     k_gpu_window_system_metal = 6,    /* VK_EXT_metal_surface (macOS: window = CAMetalLayer *) */
+    k_gpu_window_system_android = 7,  /* VK_KHR_android_surface */
 };
 
 struct s_gpu_backend_create_info {

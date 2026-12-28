@@ -129,6 +129,11 @@ static void port_write_frames(unsigned long eip, unsigned long ebp)
     port_write_error("\n");
 }
 
+#ifdef __aarch64__
+#define PORT_IP(uc) ((uc)->uc_mcontext.pc)
+#define PORT_BP(uc) ((uc)->uc_mcontext.regs[29])
+#define PORT_SP(uc) ((uc)->uc_mcontext.sp)
+#else
 #ifdef __x86_64__
 #define PORT_REG_IP REG_RIP
 #define PORT_REG_BP REG_RBP
@@ -138,6 +143,10 @@ static void port_write_frames(unsigned long eip, unsigned long ebp)
 #define PORT_REG_BP REG_EBP
 #define PORT_REG_SP REG_ESP
 #endif
+#define PORT_IP(uc) ((uc)->uc_mcontext.gregs[PORT_REG_IP])
+#define PORT_BP(uc) ((uc)->uc_mcontext.gregs[PORT_REG_BP])
+#define PORT_SP(uc) ((uc)->uc_mcontext.gregs[PORT_REG_SP])
+#endif
 
 static void port_crash_handler(int signal_number, siginfo_t *info, void *context)
 {
@@ -145,7 +154,7 @@ static void port_crash_handler(int signal_number, siginfo_t *info, void *context
         return; // the datum is accessible now: the access runs again
     const ucontext_t *uc = (const ucontext_t *)context;
 #if defined(PORT_GAME_DIAGNOSTICS)
-    const unsigned long pc = (unsigned long)uc->uc_mcontext.gregs[PORT_REG_IP];
+    const unsigned long pc = (unsigned long)PORT_IP(uc);
     port_diag_fault(PD_STATE_FAULT, (unsigned)signal_number,
         pc >= port_code_begin && pc < port_code_end ? (unsigned)(pc - port_image_base) : 0, port_build_prefix);
 #endif
@@ -158,10 +167,10 @@ static void port_crash_handler(int signal_number, siginfo_t *info, void *context
     port_write_hex(port_image_base);
     port_write_error("\n");
     port_write_error(syscall(SYS_gettid) == getpid() ? "port: main thread\n" : "port: worker thread\n");
-    port_write_frames((unsigned long)uc->uc_mcontext.gregs[PORT_REG_IP], (unsigned long)uc->uc_mcontext.gregs[PORT_REG_BP]);
+    port_write_frames((unsigned long)PORT_IP(uc), (unsigned long)PORT_BP(uc));
     // the words at the stack pointer: a call through a bad pointer leaves its caller's return address on top, where
     // the frame chain (EBP/RBP) has nothing to show
-    port_write_stack((const unsigned long *)uc->uc_mcontext.gregs[PORT_REG_SP]);
+    port_write_stack((const unsigned long *)PORT_SP(uc));
     port_exit(6);
 }
 
@@ -173,7 +182,7 @@ static void port_sample_handler(int signal_number, siginfo_t *info, void *contex
 {
     (void)signal_number; (void)info;
     const ucontext_t *uc = (const ucontext_t *)context;
-    port_write_frames((unsigned long)uc->uc_mcontext.gregs[PORT_REG_IP], (unsigned long)uc->uc_mcontext.gregs[PORT_REG_BP]);
+    port_write_frames((unsigned long)PORT_IP(uc), (unsigned long)PORT_BP(uc));
 }
 
 static void *port_watchdog(void *parameter)
