@@ -10142,8 +10142,19 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                         w == desc.width && h == desc.height && hw == source->host_width && hh == source->host_height &&
                         desc.dimension == k_xenos_dimension_2d && levels == 1 && layers == 1;
                     bool direct_logical = full_copy && handoff_color_snapshot(source, entry, current);
-                    if (!direct_logical && entry->snapshot_target)
-                        restore_color_snapshot(&g_targets.items[entry->snapshot_target - 1u]);
+                    if (!direct_logical && entry->snapshot_target) {
+                        auto *previous = &g_targets.items[entry->snapshot_target - 1u];
+                        // A full resolve needs no destination pixels. Give its previous owner
+                        // the backing it already reads and overwrite the matching spare.
+                        // Keep the ordinary restore for partial writes, live attachments,
+                        // aliases of the source and observed images (captures and readbacks).
+                        if (full_copy && previous != source && previous->logical_target != source->logical_target &&
+                            !entry->cpu_read && g_present_resolve < 0 && !resolve_dumping() && !tracing() &&
+                            !gpu_rendering(g_gpu, 0, 0))
+                            return_color_snapshot(entry);
+                        else
+                            restore_color_snapshot(previous);
+                    }
                     if (!direct_logical && source->pending_clear_flags == 0 && bias == 0 && !clamp && fill == 0 &&
                         dest_level == 0 && dest_slice == 0 && x0 == 0 && y0 == 0 && dest_x == 0 && dest_y == 0 &&
                         w == source->width && h == source->height) {
