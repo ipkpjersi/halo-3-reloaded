@@ -24,6 +24,10 @@ int main()
                 if (((u.widths >> (8 * c)) & 255u) == 0) continue;
                 unsigned word = (u.layout >> (8 * c + 5)) & 3;
                 assert((word < loaded) == ((word + 1) * 4 <= remaining));
+                if (((u.mode_flags >> XE_VF_MODE_SHIFT) & 3) == XE_VF_MODE_PACKED) {
+                    const unsigned lane = (u.widths & 255) == 32 ? c : u.widths == 0x10101010 ? c / 2 : 0;
+                    assert(word == lane);
+                }
             }
         }
     }

@@ -76,6 +76,39 @@ Str hl_profile(Exec_Model m) {
 
 static void hlsl_emit_cf(H *h, Cf *cf, isize ci);
 
+// Scenery vertex programs branch around a complete lighting path to a
+// separate exit. A top-level if/else suffices when neither path can enter
+// the other. Keep conditional exits, calls and cross-edges on the dispatcher.
+static bool hl_terminal_fork(H *h, bool emit) {
+    Program *p = h->p;
+    for (isize i = 0; i < p->cf.len; ++i) {
+        Cf *jump = &p->cf[i];
+        if (jump->op == Cf_Nop || jump->op == Cf_Alloc || jump->op == Cf_Mark_Vs_Fetch_Done ||
+            (cf_is_exec(jump->op) && !cf_ends_shader(jump->op))) continue;
+        if (jump->op != Cf_Cond_Jmp || jump->unconditional) return false;
+        const isize target = jump->address;
+        if (target <= i + 1 || target >= p->cf.len) return false;
+        const isize end = target - 1;
+        if (p->cf[end].op != Cf_Exec_End ||
+            !structure_no_entry(p, i + 1, end, i + 1, target) ||
+            !structure_no_entry(p, target, p->cf.len - 1, target, p->cf.len, i)) return false;
+        // Leave the unconditional end out of the nested walk. Both arms
+        // fall through to the shared host output code after translation.
+        if (!structure_walk(h, 0, i, emit)) return false;
+        Sw_Token f = {};
+        if (emit) f = h->sw_if_not_else_begin(jump);
+        if (!structure_walk(h, i + 1, end, emit)) return false;
+        if (emit) {
+            h->sw_emit_cf(&p->cf[end], end);
+            h->sw_if_else_middle(f);
+        }
+        if (!structure_walk(h, target, p->cf.len, emit)) return false;
+        if (emit) h->sw_if_else_end(f);
+        return !h->err.n;
+    }
+    return false;
+}
+
 // ---- entry ----
 
 HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil) {
@@ -105,6 +138,9 @@ HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil) {
     h->reg_array = p->temp_rel;
     h->meta.registers = (int)h->n_regs;
     h->structured = p->has_labels && structure_walk(h, 0, p->cf.len, false);
+    const bool fork = dxil && h->model == Model_Vertex && p->has_labels && !h->structured &&
+                      hl_terminal_fork(h, false);
+    h->structured |= fork;
     h->dispatch = p->has_labels && !h->structured;
 
     h->indent = 1;
@@ -154,7 +190,7 @@ HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil) {
         hl_open(h, "do {");
     }
     if (h->structured) {
-        if (!structure_walk(h, 0, p->cf.len, true) && h->err.n == 0)
+        if (!(fork ? hl_terminal_fork(h, true) : structure_walk(h, 0, p->cf.len, true)) && h->err.n == 0)
             h->err = S("internal: the structured control flow did not translate");
     } else {
         for (isize ci = 0; ci < p->cf.len; ci++) {

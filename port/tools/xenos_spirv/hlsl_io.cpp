@@ -217,7 +217,10 @@ static Str hl_vfetch_declaration_swizzle(H *h, Str val, Str flags) {
     for (u32 k = 0; k < 4; k++) {
         Str s = hl_tmp(h, "uint", tfmt("(%s >> %du) & 7u", flags, VF_SWIZZLE_SHIFT + 3 * k));
         // 0-3: that component, 5: one, 4 / 6 / 7: zero
-        Str picked = hl_tmp(h, "float", tfmt("%s[%s & 3u]", val, s));
+        // DXC lowers dynamic vector subscripts to indexed stack arrays.
+        Str picked = hl_tmp(h, "float", h->dxil ?
+            tfmt("%s == 0u ? %s.x : %s == 1u ? %s.y : %s == 2u ? %s.z : %s.w", s, val, s, val, s, val, val) :
+            tfmt("%s[%s & 3u]", val, s));
         Str constant = hl_tmp(h, "float", tfmt("(%s == 5u) ? 1.0 : 0.0", s));
         Str c = hl_tmp(h, "float", tfmt("(%s < 4u) ? %s : %s", s, picked, constant));
         comps[k] = hl_tmp(h, "float", tfmt("%s ? %s : %s", has, c, hl_comp(val, k)));
@@ -261,10 +264,15 @@ static void hl_vfetch_decode_fn(H *h) {
         sb_fmt(s, "\tuint mode = (un.z >> %du) & 3u;\n", VF_MODE_SHIFT);
         sb_fmt(s, "\t[branch] if (mode == %du) return asfloat(wv) * asfloat(un.w);\n", VF_MODE_FLOAT);
         sb_fmt(s, "\t[branch] if (mode == %du) return f16tof32(uint4(wv.x, wv.x >> 16u, wv.y, wv.y >> 16u)) * asfloat(un.w);\n", VF_MODE_HALF);
+        // xe_vertex_unpack_fill packs all short formats into word zero
+        // except 16_16_16_16. A 32-bit component always owns its word.
+        s->str("\tuint4 packed = (un.y & 255u) == 32u ? wv : un.y == 0x10101010u ? wv.xxyy : wv.xxxx;\n");
     }
     s->str("\tuint layout = un.x;\n\tuint widths = un.y;\n\tuint mode_flags = un.z;\n\tuint4 raw;\n\tint4 sx;\n\tuint4 width;\n");
     for (u32 c = 0; c < 4; c++) {
-        sb_fmt(s, "\t{\n\t\tuint at = (layout >> %du) & 0xFFu;\n\t\tuint bit = at & 31u;\n\t\tuint word = wv[(at >> 5u) & 3u];\n", 8 * c);
+        sb_fmt(s, "\t{\n\t\tuint at = (layout >> %du) & 0xFFu;\n\t\tuint bit = at & 31u;\n", 8 * c);
+        if (h->dxil) sb_fmt(s, "\t\tuint word = packed.%s;\n", XYZW_STR[c]);
+        else s->str("\t\tuint word = wv[(at >> 5u) & 3u];\n");
         sb_fmt(s, "\t\twidth.%s = (widths >> %du) & 0xFFu;\n", XYZW_STR[c], 8 * c);
         sb_fmt(s, "\t\traw.%s = xe_ubfe(word, bit, width.%s);\n", XYZW_STR[c], XYZW_STR[c]);
         sb_fmt(s, "\t\tsx.%s = xe_sbfe(word, bit, width.%s);\n\t}\n", XYZW_STR[c], XYZW_STR[c]);

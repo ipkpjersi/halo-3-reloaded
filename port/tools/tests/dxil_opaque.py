@@ -69,6 +69,42 @@ int main() {
     assert(!vertex.error.n && write_entire_file(S("vertex.hlsl"), vertex.text));
     assert(!str_contains(translate_hlsl(&c, &p).text, "xe_load_element"));
 
+    // A single jump chooses between two exits. The first arm fetches
+    // a vertex, the other exports its input directly.
+    Program split = {};
+    split.stage = Stage_Vertex;
+    split.max_temp = 1;
+    split.vfetch_count = 1;
+    split.has_labels = true;
+    Cf jump = {};
+    jump.op = Cf_Cond_Jmp;
+    jump.address = 2;
+    jump.condition = true;
+    split.cf.push(jump);
+    split.cf.push(p.cf[0]);
+    split.cf.push(cf);
+    split.instrs.push(read);
+    split.instrs.push(out);
+    out.alu.vec_src[0].reg = 0;
+    split.instrs.push(out);
+    split.exec_first.push(-1);
+    split.exec_first.push(0);
+    split.exec_first.push(2);
+    split.labels.push(false);
+    split.labels.push(false);
+    split.labels.push(true);
+    auto fork = translate_hlsl(&c, &split, true);
+    assert(!fork.error.n && !str_contains(fork.text, "xe_pc") && str_contains(fork.text, "} else {"));
+    assert(write_entire_file(S("fork.hlsl"), fork.text));
+    assert(str_contains(translate_hlsl(&c, &split).text, "switch (xe_pc)"));
+    split.cf[1].op = Cf_Cond_Exec_End;
+    assert(str_contains(translate_hlsl(&c, &split, true).text, "switch (xe_pc)"));
+    split.cf[1].op = Cf_Exec_End;
+    split.cf[2] = jump;
+    split.cf[2].address = 1;
+    split.labels[1] = true;
+    assert(str_contains(translate_hlsl(&c, &split, true).text, "switch (xe_pc)"));
+
     c.stage = p.stage = Stage_Pixel;
     p.vfetch_count = 0;
     p.tfetch_count = 1;
@@ -123,6 +159,10 @@ def main():
         loads = asm.split("@dx.op.bufferLoad.i32")
         assert len(loads) == 5 and all("br " in block for block in loads[1:-1])
         assert "legacyF16ToF32" in asm and "dx.controlflow.hints" in asm
+        assert "alloca " not in asm
+        subprocess.run(["dxc", "-T", "vs_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
+                        "-Fo", "fork.dxil", "-Fc", "fork.asm", "fork.hlsl"], cwd=tmp, check=True)
+        assert "switch i32" not in (tmp / "fork.asm").read_text()
     print("DX12 memory, bloom, DXIL shader and pack checks passed")
 
 
