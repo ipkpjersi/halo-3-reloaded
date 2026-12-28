@@ -5,6 +5,7 @@
 // Vulkan or Direct3D 12. Vulkan supplies the native graphics bind and cropped depth resolve paths.
 #include "vulkan_device.h"
 #include "particle_strips.h"
+#include "decorator_strips.h"
 #include "../runtime/diagnostics.h"
 #include "../runtime/performance.h"
 #include "../online/lan_host.h"
@@ -18544,6 +18545,104 @@ static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs,
     return t;
 }
 
+// Reuse geometry only from an immutable stream known to match the uploaded
+// bytes. No instance record or camera data enters the shared index pattern.
+bool decorator_indices(s_draw_geometry draw, const s_shader_entry &vs, const xe_vertex_fetch *fetch,
+                       uint32_t elements, uint32_t count, s_data_binding *binding)
+{
+    using namespace decorator_strips;
+    if (!known_shader(vs.hash_lo, vs.hash_hi) || !g_shadows.vertex_float)
+        return false;
+    const float n = g_shadows.vertex_float[242 * 4];
+    const auto &mesh = draw.stream(0);
+    if (tracing()) {
+        char text[176];
+        snprintf(text, sizeof(text), "trace decorator strip: %u vertices, width %.1f stride %u, %u/%u bytes, static %u\n",
+                 count, double(n), mesh.stride, mesh.offset, mesh.size,
+                 unsigned(g_xe_last_vf_template && &g_xe_last_vf_template->data == fetch && g_xe_last_vf_template->stream_valid));
+        port_write_error(text);
+    }
+    if (!count || count > max_vertices ||
+        !g_xe_last_vf_template || &g_xe_last_vf_template->data != fetch ||
+        !g_xe_last_vf_template->stream_valid || g_xe_last_vf_template->export_slots ||
+        g_xe_last_vf_template->used_streams != 3 || (g_record_packet && (g_record_packet->slice_mask & 1u)))
+        return false;
+    if (!(n >= 3.0f && n <= float(max_width)))
+        return false;
+    const uint32_t width = uint32_t(n);
+    if (float(width) != n || count % width || !mesh.key || !mesh.data || mesh.stride != 16 ||
+        mesh.offset >= mesh.size || (mesh.offset & 3u))
+        return false;
+    // The first three fetches are per instance. Only subsequent fetches
+    // may vary within a strip, and each must fit in the bytes we compare.
+    if (elements != 5 && elements != 6)
+        return false;
+    for (uint32_t i = 0; i < elements; ++i) {
+        const xe_vertex_element &e = fetch->element[i];
+        if (e.stream >= g_xe_last_vf_template->slot_count ||
+            g_xe_last_vf_template->slot_stream[e.stream] != uint32_t(i < 3))
+            return false;
+        if (i >= 3 && (e.offset_bytes >= mesh.stride || (e.offset_bytes & 3u) ||
+                       xe_vertex_word_count(&fetch->unpack[i]) * 4u > mesh.stride - e.offset_bytes))
+            return false;
+    }
+    uint32_t id;
+    if (!map_find(&g_xe_buffer_index, key_of(mesh.key), &id))
+        return false;
+    const s_xe_buffer &uploaded = g_xe_buffers.items[id];
+    if (uploaded.dynamic || !uploaded.buffer || uploaded.data != mesh.data || uploaded.size != mesh.size ||
+        uploaded.generation != touch_generation(mesh.key))
+        return false;
+
+    struct cache_entry {
+        const void *key, *data;
+        uint32_t frame, offset, size, generation, width, capacity;
+        s_data_binding binding;
+        pattern remap;
+    };
+    static cache_entry cache[32];
+    cache_entry &e = cache[id % 32];
+    if (e.frame != g_frame_serial || e.key != mesh.key || e.data != mesh.data || e.size != mesh.size ||
+        e.offset != mesh.offset || e.generation != uploaded.generation || e.width != width) {
+        e.frame = g_frame_serial;
+        e.key = mesh.key;
+        e.data = mesh.data;
+        e.offset = mesh.offset;
+        e.size = mesh.size;
+        e.generation = uploaded.generation;
+        e.width = width;
+        e.capacity = 0;
+        e.remap.build(vertex_bytes(mesh, 0, mesh.offset), mesh.size - mesh.offset, mesh.stride, width);
+        if (tracing()) {
+            char line[144];
+            snprintf(line, sizeof(line), "trace decorator mesh: %u vertices, %u bytes, %u repeated indices\n",
+                     width, mesh.size - mesh.offset, e.remap.repeats);
+            port_write_error(line);
+        }
+    }
+    if (!e.remap.repeats)
+        return false;
+    if (e.capacity < count || e.binding.buffer != ring_buffer()) {
+        // Share a prefix across groups. Reserve headroom for the rest of the
+        // frame and fall back to Draw if the ring is tight.
+        uint32_t capacity = width;
+        while (capacity < count)
+            capacity *= 2;
+        const uint32_t bytes = capacity * 4u;
+        if (g_rings[gpu_frame_index(g_gpu)].cursor + bytes + 16u > g_ring_size / 2u)
+            return false;
+        uint32_t offset = 0;
+        auto *out = (uint32_t *)ring_alloc(bytes, 16, &offset);
+        if (!out)
+            return false;
+        e.remap.write(out, width, capacity);
+        e.capacity = capacity;
+        e.binding = {ring_buffer(), offset};
+    }
+    *binding = e.binding;
+    return true;
+}
+
 // Reuse one relative index pattern within this upload ring only. A ring
 // split begins a new frame serial even when it happens mid-presentation.
 bool particle_strip_indices(uint32_t width, s_data_binding *binding)
@@ -18781,6 +18880,9 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
         return;
     s_data_binding index_binding = {};
     uint32_t index_count = 0;
+    const bool decorators = !indexed && !strip_width && !start && primitive_type == PORT_VK_PT_TRIANGLESTRIP &&
+                            (g_vk || g_gpu->caps.kind == k_gpu_backend_d3d12) &&
+                            decorator_indices(draw, *vs_entry, vf_ptr, vs->element_count, count, &index_binding);
     if (strip_width) {
         if (!particle_strip_indices(strip_width, &index_binding)) {
             for (uint32_t i = 0; i < count; i += strip_width)
@@ -18788,6 +18890,8 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
             return;
         }
         index_count = particle_strips::index_count(count, strip_width);
+    } else if (decorators) {
+        index_count = count;
     } else if (fan) {
         if (!fan_indices(draw.indices(), indexed, start, count, indexed && draw->state.primitive_reset_enable,
                          &index_binding, &index_count))
@@ -18865,7 +18969,7 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
         // Relative indices + start match the original unindexed vertex IDs.
         // On Direct3D the system constants above already supply that bias.
         draw_indexed_from(index_binding, index_count, (int32_t)start, 1, 0);
-    } else if (indexed || quads || fan) {
+    } else if (indexed || quads || fan || decorators) {
         draw_indexed_from(index_binding, index_count, indexed ? base_vertex : 0, 1, 0);
     } else {
 #ifdef _WIN32
