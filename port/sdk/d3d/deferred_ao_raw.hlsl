@@ -102,15 +102,13 @@ float integrate_arc(float h1, float h2, float n)
     return 0.25f * ((-cos(2.0f * h1 - n) + cos_n + 2.0f * h1 * sin_n) + (-cos(2.0f * h2 - n) + cos_n + 2.0f * h2 * sin_n));
 }
 
+#ifdef __spirv__
 // The highest horizon cosine along one side of a slice. `start` is the unoccluded (tangent plane) horizon.
 float march_horizon(int2 centre, float2 direction, float radius_px, float noise, float3 P, float3 V, float start,
                     float radius, int2 lo, int2 hi)
 {
     static const uint k_steps = 4u;
     float horizon = start;
-#ifndef __spirv__
-    [unroll]
-#endif
     for (uint st = 0u; st < k_steps; ++st)
     {
         const float f = ((float)st + 0.2f + 0.8f * noise) / (float)k_steps;
@@ -134,6 +132,52 @@ float march_horizon(int2 centre, float2 direction, float radius_px, float noise,
     }
     return horizon;
 }
+#else
+// Fetch a complete slice before evaluating the two horizons. DX12 can issue
+// the eight independent depth reads together instead of waiting on each
+// sample to decide whether to issue the next. A clamped read outside the
+// player's window never contributes, even at a split-screen boundary.
+float2 march_slice(int2 centre, float2 omega, float radius_px, float noise, float3 P, float3 V,
+                   float2 start, float radius, int2 lo, int2 hi)
+{
+    static const uint k_steps = 4u;
+    int2 pixels[2 * k_steps];
+    float depths[2 * k_steps];
+    [unroll]
+    for (uint st = 0u; st < k_steps; ++st)
+    {
+        const float f = ((float)st + 0.2f + 0.8f * noise) / (float)k_steps;
+        const float dist = max(f * f * radius_px, 1.5f);
+        pixels[st] = int2(floor(float2(centre) + 0.5f + omega * dist));
+        pixels[st + k_steps] = int2(floor(float2(centre) + 0.5f - omega * dist));
+        depths[st] = scene_depth.Load(int3(clamp(pixels[st], lo, hi), 0));
+        depths[st + k_steps] = scene_depth.Load(int3(clamp(pixels[st + k_steps], lo, hi), 0));
+    }
+    float2 horizon = start;
+    [unroll]
+    for (uint side = 0u; side < 2u; ++side)
+    {
+        bool inside = true;
+        [unroll]
+        for (uint st = 0u; st < k_steps; ++st)
+        {
+            const int2 sp = pixels[side * k_steps + st];
+            const float sz = depths[side * k_steps + st];
+            inside = inside & all(sp >= lo) & all(sp <= hi);
+            const float3 S = view_position(sp, sz);
+            const float3 d = S - P;
+            const float len2 = dot(d, d);
+            const bool valid = inside & (sz > 1e-5f) & (-S.z >= k_first_person_far) &
+                               (len2 < radius * radius) & (len2 > 0.0f);
+            const float len = sqrt(select(valid, len2, 1.0f));
+            const float weight = saturate((radius - len) / (0.6f * radius));
+            const float candidate = lerp(start[side], dot(d, V) / len, weight);
+            horizon[side] = select(valid, max(horizon[side], candidate), horizon[side]);
+        }
+    }
+    return horizon;
+}
+#endif
 
 [RootSignature(XE_HELPER_ROOT_SIGNATURE)]
 [numthreads(8, 8, 1)]
@@ -214,8 +258,13 @@ void main(uint3 tid : SV_DispatchThreadID)
         const float n = atan2(n_t, max(n_v, 1e-4f));
         const float start_pos = cos(min(n + k_half_pi - k_horizon_bias, k_pi));
         const float start_neg = cos(min(k_half_pi - n - k_horizon_bias, k_pi));
+#ifdef __spirv__
         const float cos_pos = march_horizon(px, omega, radius_px, noise_step, P, V, start_pos, radius, lo, hi);
         const float cos_neg = march_horizon(px, -omega, radius_px, noise_step, P, V, start_neg, radius, lo, hi);
+#else
+        const float2 horizons = march_slice(px, omega, radius_px, noise_step, P, V, float2(start_pos, start_neg), radius, lo, hi);
+        const float cos_pos = horizons.x, cos_neg = horizons.y;
+#endif
         // an untouched horizon is the tangent plane itself (the bias taken back out): a flat surface is exactly 1
         float h2 = (cos_pos <= start_pos + 1e-4f) ? (n + k_half_pi) : acos(clamp(cos_pos, -1.0f, 1.0f));
         float h1 = (cos_neg <= start_neg + 1e-4f) ? (n - k_half_pi) : -acos(clamp(cos_neg, -1.0f, 1.0f));
