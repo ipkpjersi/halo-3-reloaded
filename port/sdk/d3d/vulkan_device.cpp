@@ -49,7 +49,7 @@ extern "C" void PORT_MS_ABI port_sleep_until_counter(long long counter);
 extern "C" uint32_t PORT_MS_ABI GetCurrentThreadId(void);
 extern "C" void PORT_MS_ABI Sleep(uint32_t milliseconds);
 extern "C" PORT_MS_ABI unsigned int port_config_anisotropy(void);
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
 extern "C" bool PORT_MS_ABI port_campaign_can_service_network();
 extern "C" void PORT_MS_ABI port_campaign_service_network();
 #endif
@@ -1096,7 +1096,7 @@ template<class F> void record_sync(const F &f, [[maybe_unused]] bool service_cam
     s_record_request r = {cmd, record_head(), nullptr, false};
     record_enqueue_request(&r);
     while (!r.done) {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
         if (service_campaign) {
             port_gpu_monitor_wait_for(g_record.monitor, 32);
             if (!r.done) {
@@ -8680,7 +8680,7 @@ void PORT_MS_ABI port_vk_memory_streamed(const void *base, uint32_t size)
             port_vk_memory_streamed(base, size);
             record_finish_export_invalidation();
         };
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
         if (!record_owner() && port_campaign_can_service_network())
             return record_sync(invalidate, true);
 #endif
