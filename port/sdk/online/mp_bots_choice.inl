@@ -57,6 +57,7 @@ struct s_choice {
 
 static const long k_choice_review = 120;
 static const float k_choice_stay = 0.9f;
+static const float k_choice_unavailable = -1e6f;
 
 // The game or the team asks for something else than it is doing. Changes over at once when what it is doing makes no more
 // sense, when the game has moved on (a flag taken, a hill gone), or for something more urgent. Otherwise it finishes what
@@ -162,7 +163,8 @@ static int choice_pick(const s_choice &c, const s_offer *o, int n, const float *
             v -= 4.0f;
         if (values)
             values[i] = v;
-        if (v > most) {
+        // A failed destination stays in the recording, but cannot win again even if it was the only offer.
+        if (o[i].worth != k_choice_unavailable && v > most) {
             most = v;
             best = i;
         }

@@ -46,6 +46,19 @@ int main()
     assert(pick(free, turn, 2, 0) == 0);
     assert(pick(free, turn, 2, 0, { 2, 0, 0 }) == 1);
 
+    // The map survey may still be running when a fight ends. With no ground fallback,
+    // failing to find a place to watch must end the search for this turn.
+    s_offer watch = offer(ground, 2, 3.6f, 0);
+    watch.sub = 2;
+    assert(pick(free, &watch, 1, 0) == 0);
+    watch.worth = k_choice_unavailable;
+    assert(pick(free, &watch, 1, 0) == -1);
+    s_offer retry[] = { watch, offer(hunt, 1, 5.0f, 10), offer(ground, 0, 2.0f, 0) };
+    assert(pick(free, retry, 3, 0) == 1);
+    retry[1].worth = k_choice_unavailable;
+    assert(pick(free, retry, 3, 0) == 2);
+    assert(pick(free, retry, 2, 0) == -1);
+
     // Nowhere: three seconds on the spot. Not while it waits on purpose, and not while it covers ground on the way round.
     s_errand e = {};
     static_cast<s_offer &>(e) = offer(gun, 1, 5.0f, 10);
