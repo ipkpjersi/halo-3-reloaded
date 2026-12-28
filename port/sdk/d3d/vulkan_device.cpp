@@ -18,6 +18,7 @@
 #include "gpu_crt.h"
 #include "gpu_host.h"
 #include "xenos_vertex.h"
+#include "xenos_bloom.h"
 #include "../../shaders/shader_pack.h"
 #include "../../shaders/managed_shader_abi.h"
 #include "../../shaders/xenos_spirv_abi.h"
@@ -18380,33 +18381,16 @@ static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs,
     }();
     auto *t = g_bound_color[0];
     if (!enabled || !can_exchange_float_targets() || !t || !t->snapshot_texture || slots != 1 || g_bound_depth ||
-        (t->logical_target != 32 && t->logical_target != 36 && t->logical_target != 40) ||
+        !xe_bloom_target(t->logical_target, !g_vk && g_gpu->caps.kind == k_gpu_backend_d3d12) ||
         t->scale != 1 || t->msaa || t->host_format != k_gpu_format_r16g16b16a16_sfloat ||
         t->pending_clear_flags || logical_needs_sync(t) || g_active_query || g_export.base ||
         tracing() || resolve_dumping() || g_present_resolve >= 0)
         return nullptr;
     if (!ps || !bloom_shader_pair(*vs, *ps))
         return nullptr;
-    const auto &rs = draw->state;
-    if (rs.color_write_enable[0] != 15 || rs.blend_control[0] != 0x10001 || rs.alpha_test_enable ||
-        rs.scissor_test_enable || rs.z_enable || rs.stencil_enable || rs.cull_mode || draw->clip_plane_enable ||
-        (rs.fill_mode != 0 && rs.fill_mode != 2) || draw->viewport[0] != 0 || draw->viewport[1] != 0 ||
-        draw->viewport[2] != float(t->host_width) || draw->viewport[3] != float(t->host_height) ||
-        draw->pixel_center_offset != 0.5f || draw->fragment_offset[0] || draw->fragment_offset[1])
-        return nullptr;
-    const auto &v = draw.stream(0);
     const auto *e = static_cast<const s_xenos_d3d_vertex_element *>(draw.declaration());
-    if (!draw.override || !v.data || v.key || v.big_endian || v.stride != 20 || v.offset || v.size != 60 ||
-        !e || e[0].stream || e[0].offset || e[0].type != k_xenos_decltype_float2 ||
-        e[0].usage != k_xenos_declusage_position || e[0].usage_index || e[0].method)
-        return nullptr;
-    float pos[3][2];
-    for (unsigned i = 0; i < 3; ++i)
-        memcpy(pos[i], static_cast<const uint8_t *>(v.data) + v.stride * i, sizeof(pos[i]));
-    const float x = float(-1.0 / t->width), y = float(1.0 / t->height);
-    if (pos[0][0] != -1.f + x || pos[0][1] !=  1.f + y ||
-        pos[1][0] !=  1.f + x || pos[1][1] !=  1.f + y ||
-        pos[2][0] != -1.f + x || pos[2][1] != -1.f + y)
+    if (!draw.override || t->host_width != t->width || t->host_height != t->height ||
+        !xe_bloom_fullscreen(*draw.packet, draw.stream(0), e, t->width, t->height))
         return nullptr;
     // Only enable known translated screen shaders. A different pack may use a
     // different vertex transform or discard a fragment before color export.

@@ -1,0 +1,61 @@
+// Run from dxil_opaque.py. Match the three Guardian bloom levels at 960x540.
+#include "../../sdk/runtime/port_abi.h"
+#include "../../sdk/d3d/xenos_bloom.h"
+#include <assert.h>
+#include <initializer_list>
+
+static void check_level(uint32_t target, uint32_t width, uint32_t height)
+{
+    assert(xe_bloom_target(target, true));
+    s_port_vk_draw draw = {};
+    draw.state.color_write_enable[0] = 15;
+    draw.state.blend_control[0] = 0x10001;
+    draw.viewport[2] = float(width);
+    draw.viewport[3] = float(height);
+    draw.pixel_center_offset = 0.5f;
+    s_xenos_d3d_vertex_element position = {};
+    position.type = k_xenos_decltype_float2;
+
+    const float x = -1.f / width, y = 1.f / height;
+    float vertices[3][5] = {{-1 + x, 1 + y}, {1 + x, 1 + y}, {-1 + x, -1 + y}};
+    s_port_vk_stream stream = {nullptr, vertices, sizeof(vertices), 0, sizeof(vertices[0]), 0};
+    auto covers = [&] { return xe_bloom_fullscreen(draw, stream, &position, width, height); };
+    assert(covers());
+    draw.viewport[3] -= 1;
+    assert(!covers());
+    draw.viewport[3] += 1;
+    draw.state.scissor_test_enable = 1;
+    assert(!covers());
+    draw.state.scissor_test_enable = 0;
+    draw.state.alpha_test_enable = 1;
+    assert(!covers());
+    draw.state.alpha_test_enable = 0;
+    draw.fragment_offset[0] = 1;
+    assert(!covers());
+    draw.fragment_offset[0] = 0;
+    draw.state.color_write_enable[0] = 7;
+    assert(!covers());
+    draw.state.color_write_enable[0] = 15;
+    stream.size -= 4;
+    assert(!covers());
+    stream.size += 4;
+    assert(covers());
+    vertices[1][0] += 2 * x; // Leave the last column untouched.
+    assert(!covers());
+}
+
+int main()
+{
+    check_level(30, 240, 135);
+    check_level(34, 60, 34);
+    check_level(38, 15, 8);
+    for (unsigned base : {30u, 34u, 38u}) {
+        for (unsigned layout = 0; layout < 4; ++layout) {
+            assert(xe_bloom_target(base + layout, true));
+            assert(xe_bloom_target(base + layout, false) == (layout == 2));
+        }
+    }
+    assert(!xe_bloom_target(29, true)); // aux_star
+    assert(!xe_bloom_target(42, true)); // exposure
+    assert(!xe_bloom_target(~0u, true));
+}

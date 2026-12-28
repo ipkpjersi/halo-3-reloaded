@@ -1,4 +1,4 @@
-"""Check DX12 memory policy, pack selection and synthetic DXIL shaders without game files or a GPU."""
+"""Check DX12 memory policy, bloom coverage, pack selection and synthetic DXIL shaders without game files or a GPU."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -97,7 +97,7 @@ def main():
         tmp = Path(folder)
         src = TOOLS / "xenos_spirv"
         exe = tmp / "test.exe"
-        for test in ("d3d12_memory.cpp", "dxil_pack.cpp"):
+        for test in ("d3d12_memory.cpp", "xenos_bloom.cpp", "dxil_pack.cpp"):
             subprocess.run(["clang++", "-std=c++17", "-D_CRT_SECURE_NO_WARNINGS", "-I", TOOLS.parents[1] / "include",
                             TOOLS / "tests" / test, "-o", exe], cwd=tmp, check=True)
             subprocess.run([exe], cwd=tmp, check=True)
@@ -123,7 +123,7 @@ def main():
         loads = asm.split("@dx.op.bufferLoad.i32")
         assert len(loads) == 5 and all("br " in block for block in loads[1:-1])
         assert "legacyF16ToF32" in asm and "dx.controlflow.hints" in asm
-    print("DX12 memory, DXIL shader and pack checks passed")
+    print("DX12 memory, bloom, DXIL shader and pack checks passed")
 
 
 if __name__ == "__main__":
