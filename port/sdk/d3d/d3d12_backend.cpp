@@ -4227,11 +4227,23 @@ void copy_image(s_d3d12 *d, s_image *source, int32_t source_x, int32_t source_y,
         image_state(d, source, D3D12_RESOURCE_STATE_COPY_SOURCE);
         image_state(d, destination, D3D12_RESOURCE_STATE_COPY_DEST);
         flush_barriers(d, list);
-        const D3D12_TEXTURE_COPY_LOCATION to = texture_location(destination, subresource(destination, level, layer, 0));
-        const D3D12_TEXTURE_COPY_LOCATION from = texture_location(source, 0);
-        const D3D12_BOX box = { (UINT)source_x, (UINT)source_y, 0, (UINT)(source_x + (int32_t)width),
-                                (UINT)(source_y + (int32_t)height), 1 };
-        list->lpVtbl->CopyTextureRegion(list, &to, (UINT)destination_x, (UINT)destination_y, 0, &from, &box);
+        // A single, complete 2D subresource needs no box. Keep the per-region
+        // path for mip chains, arrays, volumes, border fills and partial resolves.
+        const auto &a = source->desc;
+        const auto &b = destination->desc;
+        if (!level && !layer && !source_x && !source_y && !destination_x && !destination_y &&
+            a.view_type == k_gpu_view_2d && b.view_type == k_gpu_view_2d &&
+            a.mip_levels == 1 && b.mip_levels == 1 && a.array_layers == 1 && b.array_layers == 1 &&
+            a.depth == 1 && b.depth == 1 && width == a.width && width == b.width &&
+            height == a.height && height == b.height) {
+            list->lpVtbl->CopyResource(list, destination->resource, source->resource);
+        } else {
+            const D3D12_TEXTURE_COPY_LOCATION to = texture_location(destination, subresource(destination, level, layer, 0));
+            const D3D12_TEXTURE_COPY_LOCATION from = texture_location(source, 0);
+            const D3D12_BOX box = { (UINT)source_x, (UINT)source_y, 0, (UINT)(source_x + (int32_t)width),
+                                    (UINT)(source_y + (int32_t)height), 1 };
+            list->lpVtbl->CopyTextureRegion(list, &to, (UINT)destination_x, (UINT)destination_y, 0, &from, &box);
+        }
     } else {
         // scaled (nearest) or converted by value: a draw into the destination
         if ((destination->flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) == 0 ||

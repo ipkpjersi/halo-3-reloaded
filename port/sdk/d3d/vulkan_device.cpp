@@ -3186,7 +3186,7 @@ s_target_entry *target_for(const s_port_vk_surface *surface)
     // backings if both support storage. Keep the original RT allocation as fallback.
     const uint32_t rt_usage = desc.usage;
     if (!surface->depth && !surface->msaa_samples && can_exchange_float_targets() &&
-        (g_vk || host_format == k_gpu_format_r16g16b16a16_sfloat) &&
+        (g_vk || (host_format == k_gpu_format_r16g16b16a16_sfloat && xe_bloom_target(surface->logical_target))) &&
         (texel_layout(surface->d3d_format) == k_xenos_format_16_16_16_16_float ||
          texel_layout(surface->d3d_format) == k_xenos_format_2_10_10_10_float) &&
         gpu_format_storage(g_gpu, host_format))
@@ -10154,7 +10154,14 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                     gpu_image_get_desc(g_gpu, source->image, &rt);
                     // Match a graphics-only backing when the views can be exchanged.
                     // image_desc retains the original compute-capable fallback.
-                    if (dx12_color_conversion(current.format) && !(rt.usage & k_gpu_image_storage) &&
+                    // The HDR accumulation target is only rendered into. A scaled
+                    // or clamped resolve can still use scaled_resolve_source's UAV.
+                    float low, high;
+                    const bool hdr = g_gpu->caps.kind == k_gpu_backend_d3d12 &&
+                                     current.format == k_gpu_format_r16g16b16a16_sfloat &&
+                                     ((flags >> 26) & 63u) == 0 &&
+                                     !resolve_clamp_range(current.format, desc.d3d_format, &low, &high);
+                    if ((dx12_color_conversion(current.format) || hdr) && !(rt.usage & k_gpu_image_storage) &&
                         (rt.usage & k_gpu_image_color_attachment))
                         current.usage &= ~k_gpu_image_storage;
                     if ((rt.usage & current.usage) == current.usage)
