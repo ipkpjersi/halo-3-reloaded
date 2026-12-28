@@ -278,7 +278,7 @@ int main(void)
     process_available = 1;
     port_perf_match_begin(320);
     present(1, 25000, 0, -1);
-    CHECK(port_profile_enabled() && !port_perf_read(&view));
+    CHECK(port_profile_enabled() && port_config_profiling_explicit() && !port_perf_read(&view));
     port_profile_sample();
     for (unsigned i = 2; i <= 1602; ++i) {
         port_profile_probe p = {0};
@@ -294,6 +294,19 @@ int main(void)
         port_profile_step(&p, pp_wait_record);
         if (i == 5) now += 90000;
         port_profile_step(&p, pp_none);
+        if (i == 10) {
+            port_profile_step(&p, pp_pipeline_wait);
+            now += 150;
+            port_profile_step(&p, pp_interpolation);
+            now += 50;
+            port_profile_step(&p, pp_visibility);
+            now += 75;
+            port_profile_step(&p, pp_submit_visibility);
+            now += 25;
+            port_profile_step(&p, pp_view_draw);
+            now += 100;
+            port_profile_step(&p, pp_none);
+        }
         port_profile_particles(236);
         port_profile_world((int)i, 140, 9, 28);
         present(i, 24000, i - 2, 16.0f);
@@ -315,9 +328,9 @@ int main(void)
             CHECK(strstr(port_perf_export(1), "Saved") && strstr(file, "light_test,1280,800,2,36,4500"));
             CHECK(strstr(file, "system_gpu_pct") && strstr(file, "command_wait,90000,0,"));
             CHECK(strstr(file, "age_us,first_serial,last_serial,draws,pipeline_events"));
-            CHECK(strstr(file, "\n2875000,5,5,2,3,0,0,0,90000,0,1,1,0,2,0,0,0,0,0,8000\n"));
-            CHECK(strstr(file, "\n2750000,10,10,2,3,0,0,0,0,0,1,1,1,5,2,710,180,115,70,0\n"));
-            CHECK(strstr(file, "\n0,120,120,2,3,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0\n"));
+            CHECK(strstr(file, "\n2875400,5,5,2,3,0,0,0,90000,0,1,1,0,2,0,0,0,0,0,8000,0,0,0,0,0\n"));
+            CHECK(strstr(file, "\n2750000,10,10,2,3,0,0,0,0,0,1,1,1,5,2,710,180,115,70,0,150,50,75,25,100\n"));
+            CHECK(strstr(file, "\n0,120,120,2,3,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0\n"));
         }
     }
     port_perf_match_end();
@@ -354,7 +367,7 @@ int main(void)
     port_profile_gpu(1605, &second, 1, 0);
     present(1606, 20000, 1605, 4.0f);
     CHECK(strstr(port_perf_export(1), "Saved"));
-    CHECK(strstr(file, "\n20000,1604,1605,2,3,0,0,0,0,0,2,2,0,2,0,0,0,0,0,3740\n"));
+    CHECK(strstr(file, "\n20000,1604,1605,2,3,0,0,0,0,0,2,2,0,2,0,0,0,0,0,3740,0,0,0,0,0\n"));
     port_perf_match_flush();
     CHECK(strstr(recorded, "GPU passes 2, submissions 2/2"));
     CHECK(strstr(recorded, "first_buffer,64,32,1,80,1440,1") && strstr(recorded, "second_buffer,128,64,2,40,2300,2"));
@@ -376,7 +389,7 @@ int main(void)
     CHECK(strstr(recorded, "GPU passes 0 (unavailable)") && strstr(recorded, "1803150.0,"));
     CHECK(port_config_set(PORT_SETTING_PERFORMANCE_PROFILING, "0") == 1);
     port_perf_reset();
-    CHECK(!port_profile_enabled() && !port_perf_enabled());
+    CHECK(!port_profile_enabled() && !port_perf_enabled() && !port_config_profiling_explicit());
     CHECK(strstr(port_perf_match_export(1), "Saved") && !strcmp(recorded, exported_match));
     CHECK(port_config_set(PORT_SETTING_PERFORMANCE_OVERLAY, "fps") == 1);
     port_perf_match_begin(480);
@@ -392,6 +405,9 @@ int main(void)
     launch_value = "dev-1237919a";
     port_config_init();
     CHECK(port_perf_enabled() && !port_config_performance_overlay());
+    CHECK(port_config_performance_profiling() && !port_config_profiling_explicit());
+    CHECK(port_config_set(PORT_SETTING_PERFORMANCE_PROFILING, "1") == 1 && port_config_profiling_explicit());
+    CHECK(port_config_set(PORT_SETTING_PERFORMANCE_PROFILING, "auto") == 1 && !port_config_profiling_explicit());
     port_perf_match_begin(520);
     present(1, 25000, 0, -1);
     present(2, 25000, 0, -1);

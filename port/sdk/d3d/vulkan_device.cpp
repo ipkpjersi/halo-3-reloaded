@@ -759,13 +759,16 @@ const char *pipeline_prewarm_status(); // the background pipeline work so far, f
 // HALO3_FRAME_TRACE=<ms> (with HALO3_FRAME_STATS): one stderr line per presented frame whose present-to-present
 // interval is at least <ms> (0: every frame), with where the frame's time went: the device frame's CPU span (its
 // first command to its present), gpu_frame_begin (the wait for the slot's fence and the destruction of what it
-// retired), the GPU time of the last finished frame (timestamps), and this frame's pipeline creations, synchronous
+// retired), and this frame's pipeline creations, synchronous
 // uploads, memory allocations, texture conversions, memexport copies made and draws, and the backend's binds (recorded,
 // skipped as redundant), image barrier commands (and transitions that needed none), texture sets written and exports
 // read back for a CPU lock of their memory.
 struct s_frame_trace {
     bool on;
     double threshold;
+    long long last_present;
+    double last_cpu;
+    struct { uint32_t serial, frame; } pending[GPU_FRAMES_MAX + 1];
     long long frame_begun;          // counter when begin_frame opened the frame
     double begin_ms;
     uint32_t pipelines, textures, exports, draws;
@@ -2147,26 +2150,37 @@ void pipeline_stats_end(long long started)
 void frame_trace_present(long long now)
 {
     s_frame_trace &t = g_frame_trace;
-    static long long last_present;
     if (!t.on)
         return;
-    const double interval = last_present != 0 ? frame_stats_ms(last_present, now) : 0.0;
-    static double last_cpu;
+    const double interval = t.last_present != 0 ? frame_stats_ms(t.last_present, now) : 0.0;
     const double cpu = port_gpu_thread_cpu_ms();
-    const double cpu_ms = cpu >= 0.0 && last_cpu > 0.0 ? cpu - last_cpu : -1.0;
-    last_cpu = cpu;
-    last_present = now;
-    s_gpu_stats b;
+    const double cpu_ms = cpu >= 0.0 && t.last_cpu > 0.0 ? cpu - t.last_cpu : -1.0;
+    t.last_cpu = cpu;
+    t.last_present = now;
+    s_gpu_stats b = {};
     gpu_get_stats(g_gpu, &b);
+    // Write CPU evidence immediately, even if a later frame hangs. Only emit a
+    // GPU result for a traced, single-submission frame when its own query retires.
+    // A quiet frame below the threshold can still retire a previous spike.
+    auto &old = t.pending[b.timed_serial % (GPU_FRAMES_MAX + 1)];
+    if (b.timed_serial && old.serial == b.timed_serial && b.gpu_frame_ms >= 0) {
+        char text[112];
+        snprintf(text, sizeof(text), "ftrace-gpu: frame %u serial %u gpu %.2f\n",
+                 old.frame, old.serial, (double)b.gpu_frame_ms);
+        port_write_error(text);
+        old.serial = 0;
+    }
     if (interval >= t.threshold) {
         const s_gpu_stats &a = t.base;
-        char text[400];
+        const uint32_t serial = b.frame_serial == a.frame_serial + 1 ? b.frame_serial : 0;
+        if (serial) t.pending[serial % (GPU_FRAMES_MAX + 1)] = {serial, g_presented};
+        char text[512];
         snprintf(text, sizeof(text),
-                 "ftrace: frame %u interval %.2f span %.2f begin %.2f gpu %.2f pso %u %.2f sync %u alloc %u "
+                 "ftrace: frame %u interval %.2f span %.2f begin %.2f serial %u pso %u %.2f sync %u alloc %u "
                  "tex %u %.2f exports %u draws %u reused %u texparts %.2f %.2f cpu %.2f binds pipe %u %u dyn %u "
                  "sets %u %u index %u %u barriers %u %u texsets %u readbacks %u atlas %u %u ring_splits %u\n",
                  g_presented, interval, t.frame_begun != 0 ? frame_stats_ms(t.frame_begun, now) : 0.0, t.begin_ms,
-                 (double)b.gpu_frame_ms, t.pipelines, t.pipeline_ms,
+                 serial, t.pipelines, t.pipeline_ms,
                  b.immediate_submits - a.immediate_submits, b.memory_allocations - a.memory_allocations,
                  t.textures, t.texture_ms, t.exports, t.draws,
                  b.buffers_reused - a.buffers_reused, t.texture_convert_ms, t.texture_upload_ms, cpu_ms,
@@ -7385,6 +7399,7 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
     if (g_perf_active) port_perf_reset();
     g_perf_active = false;
     g_perf_frame = {};
+    g_frame_trace = {};
     if (g_gpu == 0) {
         if (g_window) {
             port_window_close();
@@ -16721,8 +16736,11 @@ gpu_pipeline_handle xe_library_get(s_xe_library *library, bool worker = false)
     } else if (status == k_xe_library_building) {
         if (!worker)
             g_prewarm.waited++;
+        port_profile_probe probe = {};
+        if (!worker) port_profile_step(&probe, pp_pipeline_wait);
         while (__atomic_load_n(&library->status, __ATOMIC_ACQUIRE) == k_xe_library_building)
             port_gpu_monitor_wait(g_prewarm.monitor); // building means a worker: the monitor exists
+        if (probe.zone) port_profile_step(&probe, pp_none);
     }
     gpu_pipeline_handle handle = library->handle;
     prewarm_unlock();
@@ -17341,6 +17359,8 @@ s_gpu_pipeline *xe_replay_take(s_xe_replay *job, bool allow_defer, bool *pending
     if (waiting)
         g_prewarm.waited++;
     const long long started = waiting && g_frame_trace.on ? frame_stats_now() : 0;
+    port_profile_probe probe = {};
+    if (waiting) port_profile_step(&probe, pp_pipeline_wait);
     while (job->status != k_xe_replay_done) {
         if (g_record_worker || !g_window || g_window_closed) {
             port_gpu_monitor_wait(g_prewarm.monitor);
@@ -17351,6 +17371,7 @@ s_gpu_pipeline *xe_replay_take(s_xe_replay *job, bool allow_defer, bool *pending
         xe_replay_pump();
         prewarm_lock();
     }
+    if (probe.zone) port_profile_step(&probe, pp_none);
     s_gpu_pipeline *pipeline = job->pipeline;
     if (pipeline != 0) {
         job->pipeline = 0; // the runtime pipeline table now owns it

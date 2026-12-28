@@ -6,7 +6,8 @@ enum { pp_windows = 900, pp_recent = 31, pp_hitches = 5, pp_report_bytes = 1536 
 static const char *const zone_name[pp_count] = {
     "none", "simulation", "ai", "objects", "physics", "effects", "network", "game_audio",
     "render", "commands", "bots", "render_wait", "command_wait", "gpu_fence", "acquire",
-    "frame_pacing", "lock", "audio_mixer", "textures"
+    "frame_pacing", "lock", "audio_mixer", "textures", "pipeline_wait", "interpolation",
+    "visibility", "submit_visibility", "view_draw"
 };
 
 typedef struct {
@@ -98,6 +99,7 @@ typedef struct {
 typedef struct {
     pass_totals passes;
     unsigned draws, pipelines, fence, acquire, pacing, record_wait, textures;
+    unsigned pipeline_wait, interpolation, visibility, submit_visibility, view_draw;
 } profile_row;
 typedef struct {
     profile_recent_log log;
@@ -134,7 +136,7 @@ static void sum_passes(pass_totals *t, const port_profile_pass *passes, unsigned
 {
     t->count += count;
     for (unsigned i = 0; i < count; ++i) {
-        const char *kind = passes[i].kind;
+        const char *kind = passes[i].kind ? passes[i].kind : "";
         const unsigned us = passes[i].us;
         if (!strcmp(kind, "render_pass") || !strcmp(kind, "render_target")) t->render += us;
         else if (!strcmp(kind, "depth_pass")) t->depth += us;
@@ -577,7 +579,7 @@ static void profile_summary(char *report, size_t *len, const profile_match_log *
     for (unsigned i = 0; i < log->count; ++i) merge_work(&total, &log->periods[i].work);
     unsigned cpu = 0, wait = 0;
     for (unsigned i = 1; i < pp_count; ++i) {
-        if ((i >= pp_wait_render && i <= pp_lock)) {
+        if ((i >= pp_wait_render && i <= pp_lock) || i == pp_pipeline_wait) {
             if (total.zones[i].wall > total.zones[wait].wall) wait = i;
         } else if (total.zones[i].cpu > total.zones[cpu].cpu) cpu = i;
     }
@@ -606,6 +608,7 @@ static int append_profile(char *report, size_t bytes, size_t *length, const prof
 } while (0)
     PP_WRITE("\nProfiled frames %u, system samples %u, thread capacity exceeded %d\n"
         "CPU and elapsed times are distinct. Calls are charged when they finish. Nested waits and bot decisions overlap their caller.\n"
+        "Visibility, visibility submission and view drawing are inside render. Interpolation runs before render.\n"
         "Game audio covers main-loop work. Commands cover renderer work. Windows thread times are coarse. Cycles are optional.\n"
         "Missing CPU reads are counted. A blank is unavailable. Unmeasured work includes other threads and driver work.\n"
         "stage,calls,wall_ms,cpu_ms,cycles,missing_cpu_reads\n", log->frames, log->sensor_samples, log->overflow);
@@ -707,7 +710,9 @@ static int snapshot_recent(profile_snapshot *snapshot, history *h)
         const profile_work *w = &entry->work;
         snapshot->rows[age] = (profile_row){entry->passes, w->draws, w->pipeline_events,
             (unsigned)w->zones[pp_wait_gpu].wall, (unsigned)w->zones[pp_acquire].wall,
-            (unsigned)w->zones[pp_pacing].wall, (unsigned)w->zones[pp_wait_record].wall, (unsigned)w->zones[pp_textures].wall};
+            (unsigned)w->zones[pp_pacing].wall, (unsigned)w->zones[pp_wait_record].wall, (unsigned)w->zones[pp_textures].wall,
+            (unsigned)w->zones[pp_pipeline_wait].wall, (unsigned)w->zones[pp_interpolation].wall,
+            (unsigned)w->zones[pp_visibility].wall, (unsigned)w->zones[pp_submit_visibility].wall, (unsigned)w->zones[pp_view_draw].wall};
     }
     if (!h->count) return 1;
     const prof_time first = recent(h, h->count - 1)->end / 1000000;
@@ -729,20 +734,23 @@ static int append_rows(char *report, size_t bytes, size_t *len, history *h, cons
 {
     int n = snprintf(report + *len, bytes - *len,
         "\nProfiled presents in microseconds. Join to frame times by age_us. Waits can overlap other CPU spans.\n"
-        "GPU columns sum sampled passes by kind, not total frame time. Passes can overlap and exclude uploads.\n"
+        "GPU columns sum sampled passes by kind. Passes can overlap or exclude uploads. Use gpu_us for total frame time.\n"
+        "Direct3D 11 per-pass queries require explicitly enabling Performance Profiling. Automatic profiling keeps frame times.\n"
         "Missing or pending submissions and truncated samples leave partial sums. A zero then does not prove zero cost.\n"
         "age_us,first_serial,last_serial,draws,pipeline_events,gpu_fence_us,acquire_us,pacing_us,command_wait_us,textures_us,"
-        "sampled_submissions,submissions,truncated,passes,dispatches,render_us,depth_us,dispatch_us,copy_us,other_us\n");
+        "sampled_submissions,submissions,truncated,passes,dispatches,gpu_render_us,gpu_depth_us,gpu_dispatch_us,gpu_copy_us,gpu_other_us,"
+        "pipeline_wait_us,interpolation_us,visibility_us,submit_visibility_us,view_draw_us\n");
     if (n < 0 || (size_t)n >= bytes - *len) return 0;
     *len += (size_t)n;
     for (unsigned i = profile->count; i; --i) {
         const profile_row *r = &profile->rows[i - 1];
         const pass_totals *t = &r->passes;
         n = snprintf(report + *len, bytes - *len,
-            "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+            "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
             (unsigned)(recent(h, 0)->end - recent(h, i - 1)->end), t->first, t->last, r->draws, r->pipelines,
             r->fence, r->acquire, r->pacing, r->record_wait, r->textures, t->retired, t->last - t->first + 1,
-            t->truncated, t->count, t->dispatches, t->render, t->depth, t->dispatch, t->copy, t->other);
+            t->truncated, t->count, t->dispatches, t->render, t->depth, t->dispatch, t->copy, t->other,
+            r->pipeline_wait, r->interpolation, r->visibility, r->submit_visibility, r->view_draw);
         if (n < 0 || (size_t)n >= bytes - *len) return 0;
         *len += (size_t)n;
     }

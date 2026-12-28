@@ -34,6 +34,7 @@
 #include "gpu_backend.h"
 #include "../runtime/diagnostics.h"
 #include "../runtime/performance.h"
+#include "../runtime/port_config.h"
 #include "gpu_crt.h"
 #include "bc_decode.h"
 #include "dxbc_rows.h"
@@ -2374,7 +2375,9 @@ gpu_result frame_begin(s_d3d11 *d)
     d->occlusion_running = 0;
     d->rendering = 0;
     if (frame.timestamp_disjoint != 0) {
-        if (port_profile_enabled() && !d->level10) {
+        // D3D11 needs two driver objects per pass. Keep the automatic beta
+        // profile on whole-frame timings, especially on integrated GPUs.
+        if (!d->level10 && port_profile_enabled() && port_config_profiling_explicit()) {
             if (!frame.timings) frame.timings = (s_pass_pool *)calloc(1, sizeof(s_pass_pool));
             d->timing = frame.timings;
             if (d->timing) {
