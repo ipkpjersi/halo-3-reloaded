@@ -6,6 +6,26 @@
 int main()
 {
     const uint32_t mib = 1u << 20;
+    using namespace d3d12_pages;
+    assert(!slots(0, unit) && !slots(UINT64_MAX, unit) && !slots(1, 4096));
+    assert(slots(1, unit) == 1 && slots(unit + 4, unit) == 2);
+    assert(slots(mib, unit) == 16 && !slots(mib + 1, unit));
+    assert(!find(0, 0) && !find(0, 17) && !find(UINT64_MAX, 1));
+    assert(!find(0x5555555555555555ull, 2));
+    for (uint32_t count = 1; count <= 16; ++count) {
+        for (uint32_t pos = 0; pos + count <= 64; ++pos) {
+            const uint64_t expected = ((1ull << count) - 1) << pos;
+            assert(find(~expected, count) == expected);
+            assert(!find(~expected, count + 1));
+        }
+    }
+    uint64_t live = 0;
+    for (uint32_t i = 0; i < 64; ++i) {
+        const uint64_t mask = find(live, 1);
+        assert(mask != 0 && !(live & mask));
+        live |= mask;
+    }
+    assert(live == UINT64_MAX && find(live & ~(7ull << 61), 3) == (7ull << 61));
     s_d3d12_memory_budget memory = {};
     assert(memory.pool_limit() == 16 * mib && !memory.fits_rings(1, 1));
     assert(d3d12_pool_cost(256) == 65536 && d3d12_pool_cost(65536) == 65536);

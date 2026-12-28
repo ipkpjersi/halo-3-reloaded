@@ -211,8 +211,19 @@ enum e_list_kind {
     k_list_kinds = 3,
 };
 
+struct s_resource_page {
+    ID3D12Heap *heap;
+    s_resource_page *next;
+    uint64_t used;
+};
+struct s_placement {
+    s_resource_page *page;
+    uint64_t mask;
+};
+
 struct s_buffer {
     ID3D12Resource *resource;
+    s_placement placement;
     D3D12_GPU_VIRTUAL_ADDRESS address;
     uint32_t size;       // as asked for
     uint32_t allocated;  // the resource's
@@ -241,6 +252,7 @@ struct s_view {
 // frame, finds and must leave it in).
 struct s_image {
     ID3D12Resource *resource;
+    s_placement placement;
     s_gpu_image_desc desc;    // as made (defaults filled in)
     uint32_t internal_format; // the e_gpu_format the resource holds (desc.format, or bc_decoded_format)
     uint32_t decode_bc;       // uploads decode its blocks into internal_format
@@ -467,6 +479,8 @@ struct s_d3d12 {
     IDXGIAdapter1 *adapter;
     IDXGIAdapter3 *budget_adapter;
     s_d3d12_memory_budget memory;
+    s_resource_page *pages[2]; // heap tier 1: buffers and ordinary textures stay separate
+    uint32_t page_slack, heaps_created, placed_buffers, placed_images;
     uint32_t budget_frame, budget_allocations, budget_failures;
     uint32_t pooled_bytes;
     bool gpu_upload;
@@ -1144,6 +1158,24 @@ const uint32_t k_buffer_pool_max = 64;            // retired buffers kept for re
 const uint32_t k_buffer_pool_bytes = 4u << 20;    // larger ones are released
 const uint32_t k_buffer_pool_frames = 120;        // pooled longer than this: released
 
+// A placed resource owns its slots for its entire lifetime, including the
+// retirement fence. No other resource accesses them in the same submission.
+void release_slots(s_d3d12 *d, s_placement &placement, bool texture)
+{
+    s_resource_page *page = placement.page;
+    if (!page) return;
+    page->used &= ~placement.mask;
+    d->page_slack += __builtin_popcountll(placement.mask) * d3d12_pages::unit;
+    placement = {};
+    if (page->used) return;
+    s_resource_page **link = &d->pages[texture];
+    while (*link != page) link = &(*link)->next;
+    *link = page->next;
+    d->page_slack -= d3d12_pages::bytes;
+    release(page->heap);
+    free(page);
+}
+
 void buffer_release(s_d3d12 *d, s_buffer *buffer)
 {
     if (buffer == 0)
@@ -1153,13 +1185,14 @@ void buffer_release(s_d3d12 *d, s_buffer *buffer)
     if (buffer->mapped != 0)
         buffer->resource->lpVtbl->Unmap(buffer->resource, 0, 0);
     release(buffer->resource);
+    release_slots(d, buffer->placement, false);
     free(buffer);
 }
 
 // A buffer no submitted command uses any more: into the pool of reusable ones, or released.
 void buffer_recycle(s_d3d12 *d, s_buffer *buffer)
 {
-    if (buffer->allocated <= k_buffer_pool_bytes && d->buffer_pool.count < k_buffer_pool_max &&
+    if (!buffer->placement.page && buffer->allocated <= k_buffer_pool_bytes && d->buffer_pool.count < k_buffer_pool_max &&
         d->pooled_bytes + d3d12_pool_cost(buffer->allocated) <= d->memory.pool_limit()) {
         if (s_buffer **slot = d->buffer_pool.push()) {
             d->pooled_bytes += d3d12_pool_cost(buffer->allocated);
@@ -1246,6 +1279,7 @@ void image_release(s_d3d12 *d, s_image *image)
     pool_free(&d->dsvs, image->dsv);
     pool_free(&d->views, image->uav);
     release(image->resource);
+    release_slots(d, image->placement, true);
     free(image);
 }
 
@@ -1309,6 +1343,58 @@ D3D12_HEAP_PROPERTIES heap_properties(D3D12_HEAP_TYPE type)
     heap.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
     heap.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
     return heap;
+}
+
+// First use of streamed geometry and textures used to allocate an entire
+// committed heap per object. Query the device footprint, never infer it from
+// source data. Return S_FALSE for the original committed allocation path.
+HRESULT place_resource(s_d3d12 *d, const D3D12_RESOURCE_DESC &desc, s_placement &placement, ID3D12Resource **resource)
+{
+    using namespace d3d12_pages;
+    if (!d->memory.budget || d->memory.pressure) return S_FALSE;
+    const bool texture = desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER;
+    D3D12_RESOURCE_ALLOCATION_INFO info = {};
+    d->device->lpVtbl->GetResourceAllocationInfo(d->device, &info, 0, 1, &desc);
+    const uint32_t count = slots(info.SizeInBytes, info.Alignment);
+    if (!count) return S_FALSE;
+    uint64_t mask = 0;
+    s_resource_page *page = d->pages[texture];
+    for (; page; page = page->next)
+        if ((mask = find(page->used, count)) != 0) break;
+    if (!page) {
+        // Bound both fragmentation and growth when nearing the local budget.
+        if (d->page_slack + bytes > d->memory.pool_limit() || !d->memory.fits_rings(bytes, 1))
+            return S_FALSE;
+        page = (s_resource_page *)calloc(1, sizeof(*page));
+        if (!page) return E_OUTOFMEMORY;
+        D3D12_HEAP_DESC heap = {};
+        heap.SizeInBytes = bytes;
+        heap.Properties = heap_properties(D3D12_HEAP_TYPE_DEFAULT);
+        heap.Flags = texture ? D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES : D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+        const HRESULT result = d->device->lpVtbl->CreateHeap(d->device, &heap, IID_ID3D12Heap, (void **)&page->heap);
+        if (FAILED(result)) {
+            free(page);
+            return result;
+        }
+        page->next = d->pages[texture];
+        d->pages[texture] = page;
+        d->page_slack += bytes;
+        ++d->heaps_created;
+        mask = find(0, count);
+    }
+    page->used |= mask;
+    d->page_slack -= count * unit;
+    placement = {page, mask};
+    const UINT64 offset = (UINT64)__builtin_ctzll(mask) * unit;
+    const HRESULT result = d->device->lpVtbl->CreatePlacedResource(d->device, page->heap, offset, &desc,
+        D3D12_RESOURCE_STATE_COMMON, nullptr, IID_ID3D12Resource, (void **)resource);
+    if (FAILED(result))
+        release_slots(d, placement, texture);
+    else if (texture)
+        ++d->placed_images;
+    else
+        ++d->placed_buffers;
+    return result;
 }
 
 D3D12_RESOURCE_DESC buffer_desc(uint32_t size, uint32_t flags)
@@ -1378,6 +1464,10 @@ s_buffer *buffer_make(s_d3d12 *d, uint32_t size, uint32_t usage, uint32_t memory
                              : memory == k_gpu_memory_upload ? D3D12_RESOURCE_STATE_GENERIC_READ
                                                              : D3D12_RESOURCE_STATE_COPY_DEST;
     auto allocate = [&](D3D12_HEAP_TYPE type) {
+        if (device && allocated <= d3d12_pages::bytes / 4 && !(usage & k_gpu_buffer_transfer_src)) {
+            const HRESULT result = place_resource(d, desc, buffer->placement, &buffer->resource);
+            if (result != S_FALSE) return result;
+        }
         const D3D12_HEAP_PROPERTIES heap = heap_properties(type);
         HRESULT hr = d->device->lpVtbl->CreateCommittedResource(d->device, &heap, D3D12_HEAP_FLAG_NONE, &desc,
                                                                 (D3D12_RESOURCE_STATES)initial, 0, IID_ID3D12Resource,
@@ -1658,9 +1748,13 @@ s_image *image_make(s_d3d12 *d, const s_gpu_image_desc *in)
     if (d->stats.memory_allocations - d->budget_allocations >= 32u)
         refresh_memory_budget(d);
     const D3D12_HEAP_PROPERTIES heap = heap_properties(D3D12_HEAP_TYPE_DEFAULT);
-    const HRESULT result = d->device->lpVtbl->CreateCommittedResource(d->device, &heap, D3D12_HEAP_FLAG_NONE, &resource,
-                                                                      D3D12_RESOURCE_STATE_COMMON, 0, IID_ID3D12Resource,
-                                                                      (void **)&image->resource);
+    HRESULT result = S_FALSE;
+    if (!flags && desc.usage == (k_gpu_image_sampled | k_gpu_image_transfer_dst))
+        result = place_resource(d, resource, image->placement, &image->resource);
+    if (result == S_FALSE)
+        result = d->device->lpVtbl->CreateCommittedResource(d->device, &heap, D3D12_HEAP_FLAG_NONE, &resource,
+                                                            D3D12_RESOURCE_STATE_COMMON, 0, IID_ID3D12Resource,
+                                                            (void **)&image->resource);
     if (FAILED(result)) {
         note_memory_failure(d, result);
         log_text(d, "d3d12: a %ux%ux%u %s image (%u levels, %u layers) could not be made: %s %08x", desc.width,
@@ -6264,6 +6358,9 @@ void backend_destroy(s_d3d12 *d)
         return;
     if (d->particle_rows)
         log_text(d, "d3d12: particle rows sharing a snapshot: %u of %u", d->particle_shared, d->particle_rows);
+    if (d->heaps_created)
+        log_text(d, "d3d12: placed %u buffers and %u images in %u heaps",
+                 d->placed_buffers, d->placed_images, d->heaps_created);
     if (d->queue != 0 && d->frame_fence != 0)
         queue_idle(d);
     surface_destroy(d);

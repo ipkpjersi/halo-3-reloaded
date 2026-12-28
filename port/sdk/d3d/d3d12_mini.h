@@ -105,6 +105,7 @@ static const GUID IID_ID3D12CommandAllocator = { 0x6102dee4, 0xaf59, 0x4b09,
 static const GUID IID_ID3D12GraphicsCommandList = { 0x5b160d0f, 0xac1b, 0x4185,
                                                     { 0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55 } };
 static const GUID IID_ID3D12Resource = { 0x696442be, 0xa72e, 0x4059, { 0xbc, 0x79, 0x5b, 0x5c, 0x98, 0x04, 0x0f, 0xad } };
+static const GUID IID_ID3D12Heap = { 0x6b3b2502, 0x6e51, 0x45b3, { 0x90, 0xee, 0x98, 0x84, 0x26, 0x5e, 0x8d, 0xf3 } };
 static const GUID IID_ID3D12DescriptorHeap = { 0x8efb471d, 0x616c, 0x4f49,
                                                { 0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51 } };
 static const GUID IID_ID3D12RootSignature = { 0xc54a6b66, 0x72df, 0x4ee8,
@@ -377,6 +378,8 @@ enum D3D12_MEMORY_POOL {
 
 enum D3D12_HEAP_FLAGS {
     D3D12_HEAP_FLAG_NONE = 0,
+    D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS = 0xc0,
+    D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES = 0x44,
 };
 
 enum D3D12_RESOURCE_DIMENSION {
@@ -751,6 +754,17 @@ struct D3D12_HEAP_PROPERTIES {
     D3D12_MEMORY_POOL MemoryPoolPreference;
     UINT CreationNodeMask;
     UINT VisibleNodeMask;
+};
+
+struct D3D12_HEAP_DESC {
+    UINT64 SizeInBytes;
+    D3D12_HEAP_PROPERTIES Properties;
+    UINT64 Alignment;
+    D3D12_HEAP_FLAGS Flags;
+};
+
+struct D3D12_RESOURCE_ALLOCATION_INFO {
+    UINT64 SizeInBytes, Alignment;
 };
 
 struct D3D12_RESOURCE_DESC {
@@ -1236,6 +1250,7 @@ D3D12_MINI_INTERFACE(ID3D12CommandAllocator)
 D3D12_MINI_INTERFACE(ID3D12CommandList)
 D3D12_MINI_INTERFACE(ID3D12GraphicsCommandList)
 D3D12_MINI_INTERFACE(ID3D12Resource)
+D3D12_MINI_INTERFACE(ID3D12Heap)
 D3D12_MINI_INTERFACE(ID3D12DescriptorHeap)
 D3D12_MINI_INTERFACE(ID3D12RootSignature)
 D3D12_MINI_INTERFACE(ID3D12PipelineState)
@@ -1268,6 +1283,11 @@ D3D12_MINI_INTERFACE(IDXGISwapChain3)
 
 struct IUnknownVtbl {
     D3D12_MINI_IUNKNOWN(IUnknown)
+};
+
+struct ID3D12HeapVtbl {
+    D3D12_MINI_DEVICE_CHILD(ID3D12Heap)
+    d3d12_unused_method GetDesc;
 };
 
 #define D3D12_MINI_DEVICE_METHODS(self)                                                                                \
@@ -1310,15 +1330,18 @@ struct IUnknownVtbl {
     void(D3D12_MINI_STDCALL *CopyDescriptorsSimple)(self * This, UINT count, D3D12_CPU_DESCRIPTOR_HANDLE destination,  \
                                                     D3D12_CPU_DESCRIPTOR_HANDLE source,                                \
                                                     D3D12_DESCRIPTOR_HEAP_TYPE type);                                  \
-    d3d12_unused_method GetResourceAllocationInfo; /* returns a structure: an explicit out pointer when used */        \
+    D3D12_RESOURCE_ALLOCATION_INFO *(D3D12_MINI_STDCALL *GetResourceAllocationInfo)(                                  \
+        self * This, D3D12_RESOURCE_ALLOCATION_INFO *out, UINT visible_mask, UINT count, const D3D12_RESOURCE_DESC *); \
     d3d12_unused_method GetCustomHeapProperties;                                                                       \
     HRESULT(D3D12_MINI_STDCALL *CreateCommittedResource)(self * This, const D3D12_HEAP_PROPERTIES *heap,               \
                                                          D3D12_HEAP_FLAGS heap_flags, const D3D12_RESOURCE_DESC *desc, \
                                                          D3D12_RESOURCE_STATES initial_state,                          \
                                                          const D3D12_CLEAR_VALUE *clear, REFIID riid,                  \
                                                          void **resource);                                             \
-    d3d12_unused_method CreateHeap;                                                                                    \
-    d3d12_unused_method CreatePlacedResource;                                                                          \
+    HRESULT(D3D12_MINI_STDCALL *CreateHeap)(self * This, const D3D12_HEAP_DESC *, REFIID, void **);                   \
+    HRESULT(D3D12_MINI_STDCALL *CreatePlacedResource)(self * This, ID3D12Heap *, UINT64, const D3D12_RESOURCE_DESC *,  \
+                                                      D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE *, REFIID,       \
+                                                      void **);                                                        \
     d3d12_unused_method CreateReservedResource;                                                                        \
     d3d12_unused_method CreateSharedHandle;                                                                            \
     d3d12_unused_method OpenSharedHandle;                                                                              \
@@ -1705,7 +1728,12 @@ static_assert(sizeof(D3D12_COMPUTE_PIPELINE_STATE_DESC) == (sizeof(void *) == 8 
               "D3D12_COMPUTE_PIPELINE_STATE_DESC");
 static_assert(sizeof(DXGI_SWAP_CHAIN_DESC1) == 48, "DXGI_SWAP_CHAIN_DESC1");
 static_assert(sizeof(DXGI_ADAPTER_DESC1) == (sizeof(void *) == 8 ? 312 : 296), "DXGI_ADAPTER_DESC1");
-static_assert(offsetof(ID3D12DeviceVtbl, CreateCommittedResource) == 27 * sizeof(void *) &&
+static_assert(sizeof(D3D12_HEAP_DESC) == 48 && offsetof(D3D12_HEAP_DESC, Alignment) == 32 &&
+                  sizeof(D3D12_RESOURCE_ALLOCATION_INFO) == 16, "D3D12 heap layout");
+static_assert(offsetof(ID3D12DeviceVtbl, GetResourceAllocationInfo) == 25 * sizeof(void *) &&
+                  offsetof(ID3D12DeviceVtbl, CreateCommittedResource) == 27 * sizeof(void *) &&
+                  offsetof(ID3D12DeviceVtbl, CreateHeap) == 28 * sizeof(void *) &&
+                  offsetof(ID3D12DeviceVtbl, CreatePlacedResource) == 29 * sizeof(void *) &&
                   offsetof(ID3D12DeviceVtbl, GetAdapterLuid) == 43 * sizeof(void *) &&
                   offsetof(ID3D12Device1Vtbl, CreatePipelineLibrary) == 44 * sizeof(void *),
               "ID3D12Device slots");
