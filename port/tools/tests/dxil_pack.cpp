@@ -10,6 +10,23 @@ extern "C" int PORT_MS_ABI z_inflateEnd(z_streamp) { abort(); }
 
 int main()
 {
+    for (unsigned fmt = 0; fmt < 64; ++fmt) {
+        xe_vertex_unpack u;
+        float den[4];
+        xe_vertex_unpack_fill(fmt, 0, &u, den);
+        const unsigned count = xe_vertex_word_count(&u);
+        const unsigned expected = fmt == 35 || fmt == 38 ? 4 : fmt == 57 ? 3 :
+            fmt == 26 || fmt == 32 || fmt == 34 || fmt == 37 ? 2 : (u.widths ? 1 : 0);
+        assert(count == expected);
+        for (unsigned remaining = 0; remaining <= 16; ++remaining) {
+            const unsigned loaded = count < remaining / 4 ? count : remaining / 4;
+            for (unsigned c = 0; c < 4; ++c) {
+                if (((u.widths >> (8 * c)) & 255u) == 0) continue;
+                unsigned word = (u.layout >> (8 * c + 5)) & 3;
+                assert((word < loaded) == ((word + 1) * 4 <= remaining));
+            }
+        }
+    }
     struct fixture {
         s_shader_pack_file_header_v4 header;
         uint32_t extension[3];

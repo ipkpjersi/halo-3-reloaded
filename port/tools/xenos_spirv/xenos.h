@@ -674,9 +674,9 @@ struct HLSL_Result {
     Meta meta;
     Str error;
 };
-HLSL_Result translate_hlsl(Container *c, Program *p, bool opaque_variant = false);
+HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil = false);
 HLSL_Result translate_shader_hlsl(Slice<u8> object, Slice<u8> physical, Stage stage, Guest_Grid guest_grid = {},
-                                  bool opaque_variant = false);
+                                  bool dxil = false);
 Str hlsl_root_signature();
 Str hlsl_helper_tess_vs();
 Str hlsl_helper_tess_hs();

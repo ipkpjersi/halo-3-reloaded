@@ -50,6 +50,24 @@ int main() {
     p.instrs.push(out);
     p.cf[0].count = 2;
     original_only();
+
+    c.stage = p.stage = Stage_Vertex;
+    c.vertex_elements.push(Vertex_Element{});
+    p.max_temp = 1;
+    p.vfetch_count = 1;
+    Instr read = {};
+    read.kind = Instr_Vfetch;
+    read.vf.dst_reg = 1;
+    read.vf.dst_swz = 0x688;
+    out.alu.vec_dest = EXPORT_VS_POSITION;
+    out.alu.vec_src[0].is_temp = true;
+    out.alu.vec_src[0].reg = 1;
+    for (int i = 0; i < 4; ++i) out.alu.vec_src[0].swizzle[i] = i;
+    p.instrs[0] = read;
+    p.instrs[1] = out;
+    auto vertex = translate_hlsl(&c, &p, true);
+    assert(!vertex.error.n && write_entire_file(S("vertex.hlsl"), vertex.text));
+    assert(!str_contains(translate_hlsl(&c, &p).text, "xe_load_element"));
 }
 """
 
@@ -73,7 +91,14 @@ def main():
             asm = (tmp / (name + ".asm")).read_text()
             assert ("call void @dx.op.discard" in asm) == (name == "tested")
             assert "call void @dx.op.storeOutput" in asm
-    print("DXIL alpha test and opaque shader checks passed")
+        subprocess.run(["dxc", "-T", "vs_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
+                        "-Fo", "vertex.dxil", "-Fc", "vertex.asm", "vertex.hlsl"], cwd=tmp, check=True)
+        asm = (tmp / "vertex.asm").read_text().split("define void @main()")[1].split("ret void")[0]
+        # Each LoadN has its own branch. No vertex runs the old four consecutive loads.
+        loads = asm.split("@dx.op.bufferLoad.i32")
+        assert len(loads) == 5 and all("br " in block for block in loads[1:-1])
+        assert "legacyF16ToF32" in asm and "dx.controlflow.hints" in asm
+    print("DXIL shader and pack checks passed")
 
 
 if __name__ == "__main__":

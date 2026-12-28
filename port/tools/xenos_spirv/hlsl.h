@@ -23,6 +23,7 @@ struct H {
     int tmp;
     u32 n_regs;
     Str mask_pixel_position, mask_pixel_scale;
+    bool dxil; // DXBC and GLSL consume the original HLSL patterns.
     bool reg_array; // aL-relative temp addressing: `float4 r[64]`, else r0..rN
     Map<u32, u32> int_defs;
     Map<u32, bool> tex;

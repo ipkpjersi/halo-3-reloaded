@@ -78,12 +78,13 @@ static void hlsl_emit_cf(H *h, Cf *cf, isize ci);
 
 // ---- entry ----
 
-HLSL_Result translate_hlsl(Container *c, Program *p, bool opaque_variant) {
+HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil) {
     HLSL_Result res = {};
     H *h = (H *)mem_zalloc(sizeof(H));
     h->c = c;
     h->p = p;
     h->stage = c->stage;
+    h->dxil = dxil;
     h->meta.param_gen = -1;
     h->model = exec_model(c, p);
     h->meta.model = h->model;
@@ -199,7 +200,7 @@ HLSL_Result translate_hlsl(Container *c, Program *p, bool opaque_variant) {
         res.text = hl_assemble(h);
         // Like Vulkan's SpecId 0. Keep guest kills, depth writes and memory exports on the original path.
         // Reuse the translated body so only the host's final alpha test can differ.
-        if (opaque_variant && h->model == Model_Fragment && (res.meta.color_outputs & 1) &&
+        if (dxil && h->model == Model_Fragment && (res.meta.color_outputs & 1) &&
             !res.meta.kills && !res.meta.depth_output && !res.meta.memexport) {
             h->body.b.len = before_outputs;
             hl_stage_outputs(h, false);
@@ -218,7 +219,7 @@ HLSL_Result translate_hlsl(Container *c, Program *p, bool opaque_variant) {
 
 // One-call entry, as translate_shader.
 HLSL_Result translate_shader_hlsl(Slice<u8> object, Slice<u8> physical, Stage stage, Guest_Grid guest_grid,
-                                  bool opaque_variant) {
+                                  bool dxil) {
     Container c;
     if (container_parse(object, physical, stage, &c) != Parse_None) {
         HLSL_Result r = {};
@@ -232,7 +233,7 @@ HLSL_Result translate_shader_hlsl(Slice<u8> object, Slice<u8> physical, Stage st
         r.error = p.error;
     } else {
         p.guest_grid = guest_grid;
-        r = translate_hlsl(&c, &p, opaque_variant);
+        r = translate_hlsl(&c, &p, dxil);
     }
     program_destroy(&p);
     container_destroy(&c);

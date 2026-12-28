@@ -15014,7 +15014,10 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
         e.offset_bytes = el->offset;
         e.format = el->type & 0x3fu;
         e.flags = xe_vertex_element_flags(el->type);
-        xe_vertex_unpack_fill(e.format, e.flags, &tpl.data.unpack[k], tpl.data.denominator[k]);
+        xe_vertex_unpack &un = tpl.data.unpack[k];
+        xe_vertex_unpack_fill(e.format, e.flags, &un, tpl.data.denominator[k]);
+        if (g_gpu->caps.kind == k_gpu_backend_d3d12)
+            un.mode_flags |= xe_vertex_word_count(&un) << XE_VF_DXIL_WORDS_SHIFT;
     }
     tpl.valid = 1;
     tpl.vs_index = meta.index;

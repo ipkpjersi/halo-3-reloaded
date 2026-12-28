@@ -169,6 +169,28 @@ void hl_emit_vfetch(H *h, Instr *in) {
     if (full->index_rounded) fi = hl_tmp(h, "float", tfmt("%s + 0.5", fi));
     Str idx = hl_tmp(h, "int", tfmt("int(floor(%s))", fi));
     Str byte_addr = hl_tmp(h, "int", tfmt("(%s * int(%s)) + int(%s)", idx, stride, offset));
+    if (h->dxil) {
+        hl_vfetch_decode_fn(h);
+        Str words = hl_tmp(h, "uint4", tfmt("xe_load_element(%s, %s, %s, %s, xe_unpack[%d])", stream, st, idx, byte_addr, k));
+        hl_open(h, "[branch] if (%s != 0u) {", endian);
+        hl_line(h, "%s = xe_endian_swap(%s, %s);", words, words, endian);
+        hl_close(h);
+        Str val = hl_tmp(h, "float4", tfmt("xe_vfetch_decode(%s, xe_unpack[%d], xe_denominator[%d])", words, k, k));
+        // Identity and the usual float2/float3 defaults need no dynamic component indexing.
+        Str swizzle = hl_tmp(h, "uint", tfmt("(%s >> %du) & 4095u", flags, VF_SWIZZLE_SHIFT));
+        hl_open(h, "[branch] if ((%s & %s) != 0u && %s != 0x688u) {", flags, hl_ulit(VF_HAS_SWIZZLE), swizzle);
+        hl_open(h, "if (%s == 0xa88u || %s == 0xb08u) {", swizzle, swizzle);
+        hl_line(h, "if (%s == 0xb08u) %s.z = 0.0;", swizzle, val);
+        hl_line(h, "%s.w = 1.0;", val);
+        hl_close(h);
+        hl_open(h, "else {");
+        Str mapped = hl_vfetch_declaration_swizzle(h, val, flags);
+        hl_line(h, "%s = %s;", val, mapped);
+        hl_close(h);
+        hl_close(h);
+        hl_store_fetch_result(h, f->dst_reg, f->dst_rel, f->dst_swz, val);
+        return;
+    }
     Str nonneg = hl_tmp(h, "bool", tfmt("%s >= 0", idx));
     Str ba = hl_tmp(h, "uint", tfmt("uint(%s)", byte_addr));
     // stream.x: the byte offset of vertex 0 in the stream's raw view (D3D12; the Vulkan address low half)
@@ -210,7 +232,36 @@ static void hl_vfetch_decode_fn(H *h) {
     if (h->fn_vdecode) return;
     h->fn_vdecode = true;
     Buf *s = &h->fns;
+    if (h->dxil) {
+        // The view may contain other allocations. Use the stream's logical end, including
+        // when the last vertex has only a prefix of the requested element left.
+        s->str(R"(uint4 xe_load_element(uint stream, uint4 st, int idx, int offset, uint4 un) {
+    uint words = (un.z >> 8u) & 7u;
+    [branch] if (words == 0u) {
+        if (un.y == 0u) return 0u;
+        // ABI 5 packs also run on hosts predating the optional count. Missing lanes have layout 0.
+        words = 1u + max(max((un.x >> 5u) & 3u, (un.x >> 13u) & 3u),
+                         max((un.x >> 21u) & 3u, (un.x >> 29u) & 3u));
+    }
+    uint ba = uint(offset);
+    uint n = idx < 0 ? 0u : min(words, (st.z - min(st.z, ba)) >> 2u);
+    uint at = st.x + (ba & ~3u);
+    [branch] if (n == 1u) return uint4(xe_vertex_streams[stream].Load(at), 0u, 0u, 0u);
+    [branch] if (n == 2u) return uint4(xe_vertex_streams[stream].Load2(at), 0u, 0u);
+    [branch] if (n == 3u) return uint4(xe_vertex_streams[stream].Load3(at), 0u);
+    [branch] if (n == 4u) return xe_vertex_streams[stream].Load4(at);
+    return 0u;
+}
+
+)");
+    }
     s->str("float4 xe_vfetch_decode(uint4 wv, uint4 un, float4 den) {\n");
+    if (h->dxil) {
+        // Float layouts are consecutive and the load zero-fills absent components.
+        sb_fmt(s, "\tuint mode = (un.z >> %du) & 3u;\n", VF_MODE_SHIFT);
+        sb_fmt(s, "\t[branch] if (mode == %du) return asfloat(wv) * asfloat(un.w);\n", VF_MODE_FLOAT);
+        sb_fmt(s, "\t[branch] if (mode == %du) return f16tof32(uint4(wv.x, wv.x >> 16u, wv.y, wv.y >> 16u)) * asfloat(un.w);\n", VF_MODE_HALF);
+    }
     s->str("\tuint layout = un.x;\n\tuint widths = un.y;\n\tuint mode_flags = un.z;\n\tuint4 raw;\n\tint4 sx;\n\tuint4 width;\n");
     for (u32 c = 0; c < 4; c++) {
         sb_fmt(s, "\t{\n\t\tuint at = (layout >> %du) & 0xFFu;\n\t\tuint bit = at & 31u;\n\t\tuint word = wv[(at >> 5u) & 3u];\n", 8 * c);
@@ -221,7 +272,7 @@ static void hl_vfetch_decode_fn(H *h) {
     sb_fmt(s, "\tbool is_signed = (mode_flags & %s) != 0u;\n", hl_ulit(VF_SIGNED));
     sb_fmt(s, "\tbool integer = (mode_flags & %s) != 0u;\n", hl_ulit(VF_INTEGER));
     sb_fmt(s, "\tbool no_zero = (mode_flags & %s) != 0u;\n", hl_ulit(VF_NO_ZERO));
-    sb_fmt(s, "\tuint mode = (mode_flags >> %du) & 3u;\n", (u32)VF_MODE_SHIFT);
+    if (!h->dxil) sb_fmt(s, "\tuint mode = (mode_flags >> %du) & 3u;\n", (u32)VF_MODE_SHIFT);
     // fixed point
     s->str("\tfloat4 x = is_signed ? float4(sx) : float4(raw);\n");
     s->str("\tfloat4 xn = no_zero ? ((x * 2.0) + 1.0) : x;\n");
@@ -230,6 +281,10 @@ static void hl_vfetch_decode_fn(H *h) {
     s->str("\tq = clamped ? max(q, (float4)-1.0) : q;\n");
     s->str("\tfloat4 fixed_point = integer ? x : q;\n");
     s->str("\tfixed_point = select(width != 0u, fixed_point, (float4)0.0);\n");
+    if (h->dxil) {
+        s->str("\treturn fixed_point * asfloat(un.w);\n}\n\n");
+        return;
+    }
     // floats
     s->str("\tfloat4 halves = float4(f16tof32(raw.x), f16tof32(raw.y), f16tof32(raw.z), f16tof32(raw.w));\n");
     sb_fmt(s, "\tfloat4 val = (mode == %du) ? halves : ((mode == %du) ? asfloat(raw) : fixed_point);\n", (u32)VF_MODE_HALF,

@@ -213,6 +213,7 @@ typedef struct xe_vertex_element {
 #define XE_VF_MODE_HALF 2u    /* 16-bit floats */
 #define XE_VF_MODE_FLOAT 3u   /* 32-bit floats */
 #define XE_VF_MODE_SHIFT 4u
+#define XE_VF_DXIL_WORDS_SHIFT 8u /* optional count in mode_flags bits 8..10, zero on older hosts */
 
 /* An element's layout (ABI 5), derived by the device from its format and flags (xe_vertex_unpack_fill), so the
  * shaders decode every format with the same code: component c is bits [offset, offset + width) of word `word`. */
@@ -233,6 +234,19 @@ typedef struct xe_vertex_fetch {
     xe_vertex_unpack unpack[32];
     float denominator[32][4]; /* per component the normalization divisor: 2^w - 1, signed 2^(w-1) - 1 (in float) */
 } xe_vertex_fetch;
+
+/* The highest word named by a present component. Computed once per declaration, independent of
+ * stream address, stride, endian and whether the shader computes its own index. */
+static inline uint32_t xe_vertex_word_count(const xe_vertex_unpack *un)
+{
+    uint32_t words = 0;
+    for (uint32_t c = 0; c < 4; ++c) {
+        const uint32_t word = (un->layout >> (8u * c + 5u)) & 3u;
+        if (((un->widths >> (8u * c)) & 255u) && word >= words)
+            words = word + 1u;
+    }
+    return words;
+}
 
 /* The layout of a Xenos vertex format with element flags (xe_vertex_element), as the translator's decoder used to
  * switch over them: fixed-point components low bits first, a 64-bit format's second dword its components 2-3. */
