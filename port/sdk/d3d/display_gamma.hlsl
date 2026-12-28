@@ -27,12 +27,20 @@
 #include "helper_binding.hlsli"
 
 XE_VK([[vk::binding(0, 0)]]) Texture2D<float4> source : register(t0);
+#ifdef COPY_PRESENT_GAMMA
+// The copy root signature already has two SRVs. The second one is the
+// frame upload ring, starting at the same byte offset as the compute CBV.
+ByteAddressBuffer gamma_ring : register(t1);
+#define GAMMA_ENTRY(i) gamma_ring.Load4(options.x + 16u * (1u + (i)))
+#else
 XE_VK([[vk::binding(1, 0)]] [[vk::image_format("rgba8")]]) RWTexture2D<float4> destination : register(u0);
 XE_VK([[vk::binding(2, 0)]]) cbuffer ramp : register(b0)
 {
     uint4 header;
     uint4 table[256];
 };
+#define GAMMA_ENTRY(i) table[i]
+#endif
 
 uint float_to_7e3(float value)
 {
@@ -65,22 +73,25 @@ float apply_table(uint word)
 
 float4 display_gamma(float3 raw)
 {
+#ifdef COPY_PRESENT_GAMMA
+    const uint4 header = gamma_ring.Load4(options.x);
+#endif
     float3 output;
     if (header.y != 0u)
     {
         const uint3 input = uint3(float_to_7e3(raw.r), float_to_7e3(raw.g), float_to_7e3(raw.b));
         if (header.x == 2u)
         {
-            output.r = apply_pwl(input.r, table[input.r >> 3].x);
-            output.g = apply_pwl(input.g, table[input.g >> 3].y);
-            output.b = apply_pwl(input.b, table[input.b >> 3].z);
+            output.r = apply_pwl(input.r, GAMMA_ENTRY(input.r >> 3).x);
+            output.g = apply_pwl(input.g, GAMMA_ENTRY(input.g >> 3).y);
+            output.b = apply_pwl(input.b, GAMMA_ENTRY(input.b >> 3).z);
         }
         else if (header.x == 1u)
         {
             const uint3 idx = uint3(float3(input) * (255.0f / 1023.0f) + 0.5f);
-            output.r = apply_table(table[idx.r].x);
-            output.g = apply_table(table[idx.g].y);
-            output.b = apply_table(table[idx.b].z);
+            output.r = apply_table(GAMMA_ENTRY(idx.r).x);
+            output.g = apply_table(GAMMA_ENTRY(idx.g).y);
+            output.b = apply_table(GAMMA_ENTRY(idx.b).z);
         }
         else
         {
@@ -94,16 +105,16 @@ float4 display_gamma(float3 raw)
         {
             // UNORM to integer as D3D10+ defines it
             const uint3 input = uint3(color * 1023.0f + 0.5f);
-            output.r = apply_pwl(input.r, table[input.r >> 3].x);
-            output.g = apply_pwl(input.g, table[input.g >> 3].y);
-            output.b = apply_pwl(input.b, table[input.b >> 3].z);
+            output.r = apply_pwl(input.r, GAMMA_ENTRY(input.r >> 3).x);
+            output.g = apply_pwl(input.g, GAMMA_ENTRY(input.g >> 3).y);
+            output.b = apply_pwl(input.b, GAMMA_ENTRY(input.b >> 3).z);
         }
         else if (header.x == 1u)
         {
             const uint3 input = uint3(color * 255.0f + 0.5f);
-            output.r = apply_table(table[input.r].x);
-            output.g = apply_table(table[input.g].y);
-            output.b = apply_table(table[input.b].z);
+            output.r = apply_table(GAMMA_ENTRY(input.r).x);
+            output.g = apply_table(GAMMA_ENTRY(input.g).y);
+            output.b = apply_table(GAMMA_ENTRY(input.b).z);
         }
         else
         {
@@ -113,6 +124,7 @@ float4 display_gamma(float3 raw)
     return float4(output, 1.0f);
 }
 
+#ifndef COPY_PRESENT_GAMMA
 [RootSignature(XE_HELPER_ROOT_SIGNATURE)]
 #ifdef __spirv__
 [numthreads(32, 4, 1)]
@@ -141,3 +153,4 @@ void main(uint3 id : SV_DispatchThreadID)
 #endif
     destination[id.xy] = display_gamma(first);
 }
+#endif

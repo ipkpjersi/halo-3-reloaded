@@ -32,6 +32,7 @@
 #include "../../shaders/xenos_spirv_abi.h"
 #include "d3d12_dispatch_timing.h"
 #include "d3d12_particles.h"
+#include "d3d12_present.h"
 #include "../kernel/win32_host.h"
 #include "../runtime/port_runtime.h"
 
@@ -3979,6 +3980,7 @@ enum e_copy_pass {
     k_copy_pwl_decode,
     k_copy_pwl_encode,
     k_copy_7e3,
+    k_copy_present_gamma,
     k_copy_depth,
     k_copy_stencil,
     k_copy_depth_stencil, // (options: stencil_reference)
@@ -4002,6 +4004,7 @@ s_pso_entry *copy_pass(s_d3d12 *d, uint32_t pass, DXGI_FORMAT format, uint32_t b
         { k_d3d12_copy_pwl_decode_dxil, sizeof(k_d3d12_copy_pwl_decode_dxil) },
         { k_d3d12_copy_pwl_encode_dxil, sizeof(k_d3d12_copy_pwl_encode_dxil) },
         { k_d3d12_copy_7e3_dxil, sizeof(k_d3d12_copy_7e3_dxil) },
+        { k_d3d12_copy_present_gamma_dxil, sizeof(k_d3d12_copy_present_gamma_dxil) },
         { k_d3d12_copy_depth_dxil, sizeof(k_d3d12_copy_depth_dxil) },
         { k_d3d12_copy_stencil_dxil, sizeof(k_d3d12_copy_stencil_dxil) },
         { k_d3d12_copy_depth_stencil_dxil, sizeof(k_d3d12_copy_depth_stencil_dxil) },
@@ -4680,29 +4683,29 @@ gpu_result swapchain_acquire(s_d3d12 *d, uint32_t *out_image_index)
     return k_gpu_ok;
 }
 
-void blit_to_swapchain(s_d3d12 *d, s_render_target *target)
+bool blit_to_swapchain(s_d3d12 *d, s_image *source, uint32_t tw, uint32_t th,
+                       const s_view *ramp = nullptr, uint32_t ramp_offset = 0)
 {
     ID3D12GraphicsCommandList *list = recording_list(d, "gpu_cmd_blit_to_swapchain");
-    if (list == 0 || target == 0)
-        return;
+    if (!list || !source || !tw || !th)
+        return false;
     const uint32_t image = d->frames[d->frame_index].acquired_image;
     if (image == k_none) {
         log_text(d, "d3d12: gpu_cmd_blit_to_swapchain before gpu_swapchain_acquire");
-        return;
+        return false;
     }
     if (d->rendering)
         end_rendering(d);
-    s_timed_pass timer{begin_timing(d, "present_blit", d->swapchain_width, d->swapchain_height,
-                                    target->color->desc.format)};
+    s_timed_pass timer{begin_timing(d, ramp ? "present_gamma" : "present_blit", d->swapchain_width,
+                                    d->swapchain_height, source->desc.format)};
     ID3D12Resource *back_buffer = d->back_buffers[image];
-    image_state(d, target->color, k_state_shader_read);
+    image_state(d, source, k_state_shader_read);
     if (d->back_buffer_states[image] != D3D12_RESOURCE_STATE_RENDER_TARGET) {
         barrier_transition(d, back_buffer, d->back_buffer_states[image], D3D12_RESOURCE_STATE_RENDER_TARGET);
         d->back_buffer_states[image] = D3D12_RESOURCE_STATE_RENDER_TARGET;
     }
     flush_barriers(d, list);
     const uint32_t sw = d->swapchain_width, sh = d->swapchain_height;
-    const uint32_t tw = target->width != 0 ? target->width : 1u, th = target->height != 0 ? target->height : 1u;
     // the display's aspect ratio kept in a resized window (vulkan_backend.cpp vulkan_cmd_blit_to_swapchain): 1:1 when
     // the window matches the target, else centred 16:9 (a 9:5 target, Halo 3's 1152x640) or the target's own aspect
     // with black bars
@@ -4729,13 +4732,14 @@ void blit_to_swapchain(s_d3d12 *d, s_render_target *target)
         list->lpVtbl->ClearRenderTargetView(list, rtv, k_black, 0, 0);
     }
     const int32_t constants[12] = { 0, 0, (int32_t)tw, (int32_t)th, (int32_t)dst_x, (int32_t)dst_y, (int32_t)dst_w,
-                                    (int32_t)dst_h };
+                                    (int32_t)dst_h, (int32_t)ramp_offset };
     const D3D12_RECT rect = { (int32_t)dst_x, (int32_t)dst_y, (int32_t)(dst_x + dst_w), (int32_t)(dst_y + dst_h) };
-    copy_draw(d, list, copy_pass(d, k_copy_present, k_back_buffer_format, 0), &target->color->raw_view, 0, constants,
-              rect);
+    auto *pass = copy_pass(d, ramp ? k_copy_present_gamma : k_copy_present, k_back_buffer_format, 0);
+    const bool drawn = copy_draw(d, list, pass, ramp ? &source->view : &source->raw_view, ramp, constants, rect);
     barrier_transition(d, back_buffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
     d->back_buffer_states[image] = D3D12_RESOURCE_STATE_PRESENT;
     flush_barriers(d, list);
+    return drawn;
 }
 
 gpu_result swapchain_present(s_d3d12 *d)
@@ -5918,7 +5922,8 @@ gpu_result op_swapchain_acquire(s_gpu_backend *gpu, uint32_t *out_image_index)
 
 void op_cmd_blit_to_swapchain(s_gpu_backend *gpu, s_gpu_render_target *target)
 {
-    blit_to_swapchain(self_of(gpu), target_of(target));
+    if (auto *t = target_of(target))
+        blit_to_swapchain(self_of(gpu), t->color, t->width, t->height);
 }
 
 gpu_result op_swapchain_present(s_gpu_backend *gpu) { return swapchain_present(self_of(gpu)); }
@@ -6640,6 +6645,22 @@ extern "C" void d3d12_gpu_dispatch_particles(s_gpu_backend *gpu)
         d->particle_source = source;
         d->particle_copy = read.copy;
     }
+}
+
+extern "C" uint32_t d3d12_gpu_present_gamma(s_gpu_backend *gpu, s_gpu_image *source,
+                                             s_gpu_buffer *ramp, uint32_t offset)
+{
+    s_d3d12 *d = self_of(gpu);
+    s_image *from = image_of(source);
+    s_buffer *buffer = buffer_of(ramp);
+    // Scaling must filter the already converted image. Filtering 7e3 code
+    // words or applying a nonlinear ramp after interpolation changes colour.
+    if (!from || !buffer || from->view.descriptor == k_none || buffer->srv == k_none ||
+        from->desc.width != d->swapchain_width || from->desc.height != d->swapchain_height ||
+        offset > buffer->size || buffer->size - offset < GPU_DISPLAY_GAMMA_RAMP_SIZE)
+        return 0;
+    const s_view table = {nullptr, buffer->srv};
+    return blit_to_swapchain(d, from, from->desc.width, from->desc.height, &table, offset);
 }
 
 extern "C" uint32_t d3d12_gpu_draw_overwrite(s_gpu_backend *gpu)

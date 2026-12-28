@@ -18,6 +18,7 @@
 #include "gpu_backend.h"
 #ifdef _WIN32
 #include "d3d12_particles.h"
+#include "d3d12_present.h"
 #endif
 #include "gpu_fastpath.h"
 #include "gpu_crt.h"
@@ -10931,14 +10932,24 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
         if (!gamma)
             *(uint32_t *)ramp = k_port_vk_display_gamma_none;
         ((uint32_t *)ramp)[1] = fused_7e3 ? 1u : 0u;
-        s_gpu_image *display_image = gpu_render_target_color_image(g_gpu, display);
-        s_gpu_buffer *ramp_buffer = ring_buffer();
-        xe_layout_call_once(g_vk_display_gamma_initialized, scanout != 0 && display_image != 0 && ramp_buffer != 0,
-                            gpu_cmd_apply_display_gamma, g_gpu, scanout, display_image, ramp_buffer, ramp_offset);
     } else {
         display = 0;
     }
     const bool capture = g_dump_directory != 0 && display != 0 && g_presented % g_dump_every == 0;
+    auto apply_gamma = [&] {
+        s_gpu_image *display_image = gpu_render_target_color_image(g_gpu, display);
+        s_gpu_buffer *ramp_buffer = ring_buffer();
+        xe_layout_call_once(g_vk_display_gamma_initialized, scanout != 0 && display_image != 0 && ramp_buffer != 0,
+                            gpu_cmd_apply_display_gamma, g_gpu, scanout, display_image, ramp_buffer, ramp_offset);
+    };
+    // A 1:1 DX12 presentation can convert straight into the back buffer.
+    // Captures still read the display image, including in headless runs.
+    bool defer_gamma = false;
+#if defined(_WIN32) && defined(HALO3_64BIT)
+    defer_gamma = display && !capture && g_window && !g_window_closed && g_gpu->caps.kind == k_gpu_backend_d3d12;
+#endif
+    if (display && !defer_gamma)
+        apply_gamma();
     if (capture)
         gpu_cmd_readback(g_gpu, display);
     bool acquired = false;
@@ -10977,7 +10988,14 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
             if (port_diag_enabled() && __atomic_load_n(&g_presented_extent, __ATOMIC_RELAXED) != ((h << 16) | w))
                 PD_EVENT(PD_DISPLAY, w, h, g_res_scale, g_swapchain_fifo);
             __atomic_store_n(&g_presented_extent, (h << 16) | w, __ATOMIC_RELAXED);
-            gpu_cmd_blit_to_swapchain(g_gpu, display != 0 ? display : g_back_buffer);
+#if defined(_WIN32) && defined(HALO3_64BIT)
+            if (defer_gamma && !d3d12_gpu_present_gamma(g_gpu, scanout, ring_buffer(), ramp_offset)) {
+                apply_gamma();
+                defer_gamma = false;
+            }
+#endif
+            if (!defer_gamma)
+                gpu_cmd_blit_to_swapchain(g_gpu, display != 0 ? display : g_back_buffer);
         }
     }
     const long long submit_start = g_frame_stats_window != 0 ? frame_stats_now() : 0;

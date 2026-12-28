@@ -9,6 +9,7 @@ SHADERS = (
     ("pwl_decode", "COPY_PWL", "PWL_ENCODE=0"),
     ("pwl_encode", "COPY_PWL", "PWL_ENCODE=1"),
     ("7e3", "COPY_7E3"),
+    ("present_gamma", "COPY_PRESENT_GAMMA"),
 )
 
 

@@ -71,7 +71,14 @@ float4 vs_main(uint id : SV_VertexID) : SV_Position
     return float4(corner * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f), 0.0f, 1.0f);
 }
 
-#if defined(COPY_PWL)
+#if defined(COPY_PRESENT_GAMMA)
+#include "display_gamma.hlsl"
+[RootSignature(XE_COPY_ROOT_SIGNATURE)]
+float4 ps_main(float4 position : SV_Position) : SV_Target0
+{
+    return display_gamma(source.Load(int3(position.xy, 0)).rgb);
+}
+#elif defined(COPY_PWL)
 #include "pwl_convert.hlsl"
 [RootSignature(XE_COPY_ROOT_SIGNATURE)]
 float4 ps_main(float4 position : SV_Position) : SV_Target0
