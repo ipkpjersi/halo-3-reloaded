@@ -499,6 +499,7 @@ struct s_d3d12 {
     s_buffer *index_buffer;
     uint32_t index_offset, index_type, index_valid;
     s_array<D3D12_RESOURCE_BARRIER> barriers;
+    bool uavs_ordered; // a global barrier with no subsequent UAV use on this list
     // rendering
     uint32_t rendering, rendering_width, rendering_height;
     s_image *colors[GPU_MAX_COLOR_ATTACHMENTS];
@@ -937,14 +938,15 @@ void barrier_transition(s_d3d12 *d, ID3D12Resource *resource, uint32_t before, u
     b->Transition.StateAfter = (D3D12_RESOURCE_STATES)after;
 }
 
-void barrier_uav(s_d3d12 *d, ID3D12Resource *resource)
+bool barrier_uav(s_d3d12 *d, ID3D12Resource *resource)
 {
     D3D12_RESOURCE_BARRIER *b = d->barriers.push();
     if (b == 0)
-        return;
+        return false;
     b->Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
     b->Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
     b->UAV.pResource = resource;
+    return true;
 }
 
 // Records the barriers queued from `mark` on into `list`. The frame's list takes them all (mark 0). An upload or
@@ -975,6 +977,8 @@ void touch(s_d3d12 *d, s_image *image)
 void image_state(s_d3d12 *d, s_image *image, uint32_t state)
 {
     touch(d, image);
+    if (state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+        d->uavs_ordered = false;
     if (is_read_state(state) && is_read_state(image->state))
         state |= image->state; // one command may read it two ways (sampled and depth-tested, say): both
     if (image->state == state) {
@@ -996,6 +1000,8 @@ void buffer_state(s_d3d12 *d, s_buffer *buffer, uint32_t kind, uint32_t state)
 {
     if (buffer == 0 || buffer->memory != k_gpu_memory_gpu)
         return;
+    if (state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+        d->uavs_ordered = false;
     if (buffer->serial[kind] != d->list_serial[kind]) {
         buffer->serial[kind] = d->list_serial[kind];
         buffer->state[kind] = state;
@@ -2587,6 +2593,7 @@ gpu_result frame_begin(s_d3d12 *d)
     frame.serial = ++d->frame_serial;
     d->recording = 1;
     d->list_serial[k_list_frame]++;
+    d->uavs_ordered = false;
     memset(d->bind, 0, sizeof(d->bind));
     for (uint32_t i = 0; i < 2; i++)
         d->bind[i].memory_base = k_none;
@@ -2797,6 +2804,14 @@ void end_rendering(s_d3d12 *d)
     d->rendering = 0;
 }
 
+// A Xenos render area is the intersection of its attachments. Only use a whole-view
+// clear when that particular view is fully covered, including on mixed-size passes.
+bool full_clear(const s_image *image, uint32_t count, const D3D12_RECT *areas)
+{
+    return count == 1 && areas[0].left == 0 && areas[0].top == 0 &&
+           areas[0].right == (int32_t)image->desc.width && areas[0].bottom == (int32_t)image->desc.height;
+}
+
 void begin_rendering(s_d3d12 *d, s_gpu_image *const *colors_in, uint32_t color_count, s_gpu_image *depth_in,
                      const s_gpu_clear *clear)
 {
@@ -2856,16 +2871,20 @@ void begin_rendering(s_d3d12 *d, s_gpu_image *const *colors_in, uint32_t color_c
     const D3D12_RECT area = { 0, 0, (int32_t)width, (int32_t)height };
     if ((flags & k_gpu_clear_color) != 0) {
         for (uint32_t i = 0; i < color_count; i++)
-            if (d->colors[i] != 0 && (clear->color_mask & (1u << i)) != 0)
-                list->lpVtbl->ClearRenderTargetView(list, targets[i], clear->color, 1, &area);
+            if (d->colors[i] != 0 && (clear->color_mask & (1u << i)) != 0) {
+                const bool full = full_clear(d->colors[i], 1, &area);
+                list->lpVtbl->ClearRenderTargetView(list, targets[i], clear->color, full ? 0 : 1, full ? nullptr : &area);
+            }
     }
     if (depth != 0) {
         uint32_t clears = (flags & k_gpu_clear_depth) != 0 ? (uint32_t)D3D12_CLEAR_FLAG_DEPTH : 0u;
         if ((flags & k_gpu_clear_stencil) != 0 && (depth->aspect & k_aspect_stencil) != 0)
             clears |= D3D12_CLEAR_FLAG_STENCIL;
-        if (clears != 0)
+        if (clears != 0) {
+            const bool full = full_clear(depth, 1, &area);
             list->lpVtbl->ClearDepthStencilView(list, dsv, (D3D12_CLEAR_FLAGS)clears, clear->depth,
-                                                (UINT8)clear->stencil, 1, &area);
+                                                (UINT8)clear->stencil, full ? 0 : 1, full ? nullptr : &area);
+        }
     }
     d->rendering = 1;
     occlusion_resume(d, list);
@@ -2907,18 +2926,22 @@ void clear_attachments(s_d3d12 *d, const s_gpu_clear *clear, const int32_t *rect
     if (count != 0) {
         if ((clear->flags & k_gpu_clear_color) != 0) {
             for (uint32_t i = 0; i < d->color_count; i++)
-                if (d->colors[i] != 0 && (clear->color_mask & (1u << i)) != 0)
+                if (d->colors[i] != 0 && (clear->color_mask & (1u << i)) != 0) {
+                    const bool full = full_clear(d->colors[i], count, areas);
                     list->lpVtbl->ClearRenderTargetView(list, pool_cpu(&d->rtvs, d->colors[i]->rtv), clear->color,
-                                                        count, areas);
+                                                        full ? 0 : count, full ? nullptr : areas);
+                }
         }
         uint32_t clears = 0;
         if ((clear->flags & k_gpu_clear_depth) != 0 && d->depth != 0)
             clears |= D3D12_CLEAR_FLAG_DEPTH;
         if ((clear->flags & k_gpu_clear_stencil) != 0 && d->depth != 0 && (d->depth->aspect & k_aspect_stencil) != 0)
             clears |= D3D12_CLEAR_FLAG_STENCIL;
-        if (clears != 0)
+        if (clears != 0) {
+            const bool full = full_clear(d->depth, count, areas);
             list->lpVtbl->ClearDepthStencilView(list, pool_cpu(&d->dsvs, d->depth->dsv), (D3D12_CLEAR_FLAGS)clears,
-                                                clear->depth, (UINT8)clear->stencil, count, areas);
+                                                clear->depth, (UINT8)clear->stencil, full ? 0 : count, full ? nullptr : areas);
+        }
     }
     if (areas != local)
         free(areas);
@@ -4951,7 +4974,10 @@ void op_cmd_memory_barrier(s_gpu_backend *gpu)
     ID3D12GraphicsCommandList *list = recording_list(d, "gpu_cmd_memory_barrier");
     if (list == 0)
         return;
-    barrier_uav(d, 0);
+    // Consecutive memexports ask for a barrier both after the first and before the
+    // next. Keep the first, and always flush any pending resource transitions.
+    if (!d->uavs_ordered)
+        d->uavs_ordered = barrier_uav(d, 0);
     flush_barriers(d, list);
 }
 

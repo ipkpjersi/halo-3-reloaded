@@ -2799,11 +2799,19 @@ void return_color_snapshot(s_texture_entry *texture)
     }
 }
 
-// The ordinary Vulkan copy leaves its destination shader-readable. Do the same for a
-// handoff, and for a sampled snapshot after a transfer has used it as a copy source.
-void color_snapshot_sampleable(s_gpu_image *image)
+constexpr uint32_t k_shadow_map_logical_target = 2;
+
+bool can_exchange_resolve_images()
 {
-    gpu_fp_snapshot_sampleable(g_vk, image);
+    return g_vk || g_gpu->caps.kind == k_gpu_backend_d3d12;
+}
+
+// Vulkan needs the same final layout as a copy. Direct3D 12 tracks state on the image itself
+// and transitions it on the first use (including cached texture groups in prepare).
+void snapshot_sampleable(s_gpu_image *image)
+{
+    if (g_vk)
+        gpu_fp_snapshot_sampleable(g_vk, image);
 }
 
 // The conversion passes leave attachment-capable storage images in GENERAL.
@@ -2811,7 +2819,7 @@ void finish_resolve_conversion(s_gpu_image *image)
 {
     if (g_vk && g_frame_open && gpu_fp_image_layout_is_general(image) &&
         !gpu_rendering(g_gpu, 0, 0))
-        color_snapshot_sampleable(image);
+        snapshot_sampleable(image);
 }
 
 // A partial write or load needs the original pixels in the RT's private backing.
@@ -2822,7 +2830,7 @@ void restore_color_snapshot(s_target_entry *target)
     s_gpu_image *snapshot = g_textures.items[target->snapshot_texture - 1u].image;
     gpu_cmd_copy_image(g_gpu, snapshot, 0, 0, target->host_width, target->host_height,
                        target->image, 0, 0, 0, 0, target->host_width, target->host_height);
-    color_snapshot_sampleable(snapshot);
+    snapshot_sampleable(snapshot);
     clear_pass_attachments();
     unlink_color_snapshot(target);
 }
@@ -3080,6 +3088,11 @@ s_target_entry *target_for(const s_port_vk_surface *surface)
                                              k_gpu_image_transfer_dst)
                                 : (uint32_t)(k_gpu_image_color_attachment | k_gpu_image_transfer_src |
                                              k_gpu_image_transfer_dst | k_gpu_image_sampled);
+    // Direct3D 12 already creates a shader resource view for every depth surface.
+    // Include that use in the shadow map description so both backings compare equal.
+    if (surface->depth && surface->logical_target == k_shadow_map_logical_target &&
+        g_gpu->caps.kind == k_gpu_backend_d3d12)
+        desc.usage |= k_gpu_image_sampled;
     if (host_format == k_gpu_format_a2b10g10r10_unorm) {
         // a 2_10_10_10 surface may read a 7e3 logical target (logical_sync)
         if (g_storage_a2b10g10r10 < 0)
@@ -3559,7 +3572,7 @@ void logical_sync_owner(s_target_entry *entry)
                "a logical target view between depth formats or texels of other sizes (not carried)");
     }
     if (!gpu_rendering(g_gpu, 0, 0)) {
-        if (owner->snapshot_texture) color_snapshot_sampleable(from);
+        if (owner->snapshot_texture) snapshot_sampleable(from);
         clear_pass_attachments();
     }
 }
@@ -9867,7 +9880,7 @@ static bool resolve_clamp_range(uint32_t source_host_format, uint32_t dest_d3d_f
 // identify the exact same pixels, including on another resolve to this texture.
 static bool handoff_color_snapshot(s_target_entry *source, s_texture_entry *entry, const s_gpu_image_desc &destination)
 {
-    if (!g_vk || !(destination.usage & k_gpu_image_color_attachment) || source->depth || source->msaa ||
+    if (!can_exchange_resolve_images() || !(destination.usage & k_gpu_image_color_attachment) || source->depth || source->msaa ||
         !has_logical_target(source) || !source->content || source->color_exp_bias ||
         source->pending_clear_flags || entry->cpu_read || g_present_resolve >= 0 || resolve_dumping() ||
         target_host_format(entry->d3d_format, 0) != source->host_format || logical_needs_sync(source))
@@ -9878,43 +9891,41 @@ static bool handoff_color_snapshot(s_target_entry *source, s_texture_entry *entr
     s_gpu_image_desc rt;
     gpu_image_get_desc(g_gpu, source->image, &rt);
     if (memcmp(&destination, &rt, sizeof(rt)) ||
-        (!source->snapshot_texture && gpu_fp_image_layout_is_undefined(source->image)))
+        (g_vk && !source->snapshot_texture && gpu_fp_image_layout_is_undefined(source->image)))
         return false;
     materialize_pending_7e3_for_owner(source);
     end_pass();
-    gpu_fp_flush_memexports(g_vk);
+    if (g_vk) gpu_fp_flush_memexports(g_vk);
     if (!source->snapshot_texture) {
         return_color_snapshot(entry); // its old target keeps the pixels we're about to replace
         exchange_resolve_images(source, entry);
         source->snapshot_texture = texture;
         entry->snapshot_target = uint32_t(source - g_targets.items) + 1u;
     }
-    color_snapshot_sampleable(entry->image);
+    snapshot_sampleable(entry->image);
     return true;
 }
 
 // The shadow map's logical target (g_surface_group_descriptions, surface 2). No other surface shares it, and
 // every use clears the depth of the area it draws and resolves (rasterizer_setup_targets_shadow_generate): what the
 // surface holds after a resolve is never read again.
-constexpr uint32_t k_shadow_map_logical_target = 2;
-
 // A resolve of the whole shadow map: the texture takes the depth just drawn, and the surface the texture's old image to
 // draw the next one into. The texture holds what a copy would have given it. NVIDIA cards before the RTX 50 series copy
 // D32_SFLOAT_S8_UINT at about 2.5 gigapixels a second whatever their size: 1.6 ms for 2048 x 2048, 0.4 for 1024.
 static bool hand_over_shadow_map(s_target_entry *source, s_texture_entry *entry, uint32_t width, uint32_t height)
 {
-    if (!g_vk || source->logical_target != k_shadow_map_logical_target || entry->cpu_read)
+    if (!can_exchange_resolve_images() || source->logical_target != k_shadow_map_logical_target || entry->cpu_read)
         return false;
     s_gpu_image_desc drawn, sampled;
     gpu_image_get_desc(g_gpu, source->image, &drawn);
     gpu_image_get_desc(g_gpu, entry->image, &sampled);
     if (memcmp(&drawn, &sampled, sizeof(drawn)) || drawn.width != width || drawn.height != height ||
-        gpu_fp_image_layout_is_undefined(source->image))
+        (g_vk ? gpu_fp_image_layout_is_undefined(source->image) : !source->content))
         return false;
     end_pass();
-    gpu_fp_flush_memexports(g_vk);
+    if (g_vk) gpu_fp_flush_memexports(g_vk);
     exchange_resolve_images(source, entry);
-    gpu_fp_snapshot_sampleable(g_vk, entry->image);
+    snapshot_sampleable(entry->image);
     return true;
 }
 
@@ -10038,7 +10049,7 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                 // Only recycle an image the RT can render into and the texture can
                 // sample with every usage it would ordinarily have (including storage).
                 current = image_desc;
-                if (g_vk && !depth && !source->back_buffer && !source->msaa && !entry->cpu_read &&
+                if (can_exchange_resolve_images() && !depth && !source->back_buffer && !source->msaa && !entry->cpu_read &&
                     desc.dimension == k_xenos_dimension_2d && levels == 1 && layers == 1 &&
                     source->host_width == image_w && source->host_height == image_h) {
                     s_gpu_image_desc rt;
@@ -10046,7 +10057,7 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                     if ((rt.usage & image_desc.usage) == image_desc.usage)
                         current.usage |= k_gpu_image_color_attachment;
                 }
-                if (g_vk && depth && source->logical_target == k_shadow_map_logical_target)
+                if (can_exchange_resolve_images() && depth && source->logical_target == k_shadow_map_logical_target)
                     current.usage |= k_gpu_image_depth_stencil_attachment; // hand_over_shadow_map draws into it
                 entry->image = gpu_image_create(g_gpu, &current);
                 if (!entry->image && current.usage != image_desc.usage) {
@@ -10224,7 +10235,7 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                                 gpu_cmd_copy_image(g_gpu, src, sx + f, sy + f, 1, 1, entry->image, dest_level, layer, dx,
                                                    dy, fill, fill);
                             }
-                            if (source->snapshot_texture) color_snapshot_sampleable(pixels);
+                            if (source->snapshot_texture) snapshot_sampleable(pixels);
                         }
                     }
                     note.index = g_resolve_dump_index;
