@@ -81,7 +81,7 @@ void hl_stage_inputs(H *h) {
     }
 }
 
-void hl_stage_outputs(H *h) {
+void hl_stage_outputs(H *h, bool alpha_test) {
     switch (h->model) {
     case Model_Vertex: case Model_Tess_Eval: {
         Str pos = hl_tmp(h, "float4", "oPos");
@@ -113,7 +113,7 @@ void hl_stage_outputs(H *h) {
         break;
     }
     case Model_Fragment: {
-        if (h->meta.color_outputs & 1) {
+        if (alpha_test && (h->meta.color_outputs & 1)) {
             // alpha test on oC0.a: Xenos CompareFunction bits (1 less, 2 equal, 4 greater), 7 = always
             Str fn = hl_tmp(h, "uint", "xe_alpha_test.x");
             Str ref = hl_tmp(h, "float", "asfloat(xe_alpha_test.y)");

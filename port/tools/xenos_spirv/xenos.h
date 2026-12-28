@@ -669,12 +669,14 @@ Array<u32> helper_rect_tess(u32 locations, u32 version = SPIRV_VERSION_1_6);
 // ds_6_0).
 struct HLSL_Result {
     Str text;
+    Str opaque_text; // optional DXIL variant with only the host alpha test omitted
     Str profile;
     Meta meta;
     Str error;
 };
-HLSL_Result translate_hlsl(Container *c, Program *p);
-HLSL_Result translate_shader_hlsl(Slice<u8> object, Slice<u8> physical, Stage stage, Guest_Grid guest_grid = {});
+HLSL_Result translate_hlsl(Container *c, Program *p, bool opaque_variant = false);
+HLSL_Result translate_shader_hlsl(Slice<u8> object, Slice<u8> physical, Stage stage, Guest_Grid guest_grid = {},
+                                  bool opaque_variant = false);
 Str hlsl_root_signature();
 Str hlsl_helper_tess_vs();
 Str hlsl_helper_tess_hs();

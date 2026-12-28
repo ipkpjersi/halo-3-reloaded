@@ -75,7 +75,7 @@ Str hl_profile(Exec_Model m);
 
 // hlsl_io.cpp
 void hl_stage_inputs(H *h);
-void hl_stage_outputs(H *h);
+void hl_stage_outputs(H *h, bool alpha_test);
 void hl_emit_vfetch(H *h, Instr *in);
 void hl_emit_tfetch(H *h, Instr *in);
 void hl_memexport_flush(H *h);

@@ -684,6 +684,11 @@ uint32_t shader_pack_module_format(const s_shader_pack *pack);
 uint32_t shader_pack_xenos_point_gs(const s_shader_pack *pack);
 uint32_t shader_pack_xenos_root_signature(const s_shader_pack *pack);
 
+/* DXIL only. An optional "OPA1" table between the v4 header and module_offset holds a uint32 count,
+ * then one module index per original translated module (SHADER_PACK_NOT_FOUND if absent). Specialized
+ * modules follow the root signature. Returns the original index for older packs and other formats. */
+uint32_t shader_pack_opaque_pixel_module(const s_shader_pack *pack, uint32_t module);
+
 #ifdef __cplusplus
 }
 #endif

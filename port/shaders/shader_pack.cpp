@@ -83,6 +83,8 @@ struct s_shader_pack {
     const uint32_t *xenos_streams;
     const s_shader_pack_file_xenos_rect_gs *xenos_rect_gs;
     const s_shader_pack_xenos_module_meta *module_meta;
+    const uint32_t *opaque_modules;
+    uint32_t opaque_count;
     const s_shader_pack_xenos_entry_overlay *entry_overlay;
     const uint32_t *image_keys, *sampler_keys;
     uint32_t *xenos_slots; // open addressing over the xenos table: entry index + 1, 0 = empty
@@ -281,6 +283,23 @@ bool validate_v3(s_shader_pack *pack, uint32_t version)
             (i > 0 && pack->xenos_rect_gs[i - 1].locations >= pack->xenos_rect_gs[i].locations))
             return fail("shader pack: bad rectangle-list shader table");
     }
+    if (pack->module_format == SHADER_PACK_MODULE_FORMAT_DXIL && h->module_offset >= header_size + 4 &&
+        !memcmp(pack->data + header_size, "OPA1", 4)) {
+        if (h->module_offset < header_size + 8 || h->module_offset > h->blob_offset)
+            return fail("shader pack: truncated opaque module table");
+        const uint32_t *table = (const uint32_t *)(pack->data + header_size + 4);
+        const uint32_t count = table[0];
+        if (count != (h->module_offset - header_size - 8) / 4 || count != h->tess_vs_module ||
+            pack->root_signature_module >= h->module_count || count >= pack->root_signature_module)
+            return fail("shader pack: bad opaque module table");
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t variant = table[i + 1];
+            if (variant != SHADER_PACK_NOT_FOUND && (variant <= pack->root_signature_module || variant >= h->module_count))
+                return fail("shader pack: bad opaque module index");
+        }
+        pack->opaque_modules = table + 1;
+        pack->opaque_count = count;
+    }
     pack->mask_grid = k_shader_pack_mask_grid_display;
     for (uint32_t i = 0; i < h->xenos_count; ++i) {
         const s_shader_pack_file_xenos &x = pack->xenos[i];
@@ -292,6 +311,10 @@ bool validate_v3(s_shader_pack *pack, uint32_t version)
             (x.model != k_shader_pack_xenos_vertex && x.model != k_shader_pack_xenos_tess_eval &&
              x.model != k_shader_pack_xenos_fragment && x.model != k_shader_pack_xenos_compute))
             return fail("shader pack: bad xenos entry");
+        if (x.module_index < pack->opaque_count && pack->opaque_modules[x.module_index] != SHADER_PACK_NOT_FOUND &&
+            (x.model != k_shader_pack_xenos_fragment || !(x.color_outputs & 1) ||
+             (x.flags & (k_shader_pack_xenos_kills | k_shader_pack_xenos_depth | k_shader_pack_xenos_memexport))))
+            return fail("shader pack: invalid opaque pixel specialization");
         if (x.stage == k_shader_pack_stage_pixel) {
             if (!(x.flags & k_shader_pack_xenos_guest_grid_masks))
                 pack->mask_grid = k_shader_pack_mask_grid_none;
@@ -1077,6 +1100,13 @@ uint32_t shader_pack_module_format(const s_shader_pack *pack) { return pack != 0
 uint32_t shader_pack_xenos_point_gs(const s_shader_pack *pack)
 {
     return pack != 0 ? pack->point_gs_module : SHADER_PACK_NOT_FOUND;
+}
+
+uint32_t shader_pack_opaque_pixel_module(const s_shader_pack *pack, uint32_t module)
+{
+    if (pack && module < pack->opaque_count && pack->opaque_modules[module] != SHADER_PACK_NOT_FOUND)
+        return pack->opaque_modules[module];
+    return module;
 }
 
 uint32_t shader_pack_xenos_root_signature(const s_shader_pack *pack)

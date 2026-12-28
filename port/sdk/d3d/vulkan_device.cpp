@@ -16873,8 +16873,15 @@ s_gpu_pipeline *xe_pipeline_monolithic(uint32_t kind, uint32_t vs, uint32_t ps, 
         if (xe_kind_has_extra_shader(kind))
             stages[n++] = { k_gpu_stage_geometry, xe_module(extra), 0 };
     }
-    if (ps != SHADER_PACK_NOT_FOUND)
-        stages[n++] = { k_gpu_stage_fragment, xe_module(ps), 0 };
+    if (ps != SHADER_PACK_NOT_FOUND) {
+        // xe_state includes the alpha-test bit in both live and replayed pipeline keys.
+        // Keep the original module for tests that can fail and packs without a specialization.
+        const uint32_t pixel = state.fragcoord_offset[0] == 0 ? shader_pack_opaque_pixel_module(g_pack, ps) : ps;
+        gpu_shader module = xe_module(pixel);
+        if (module == GPU_NULL_HANDLE && pixel != ps)
+            module = xe_module(ps);
+        stages[n++] = { k_gpu_stage_fragment, module, 0 };
+    }
     for (uint32_t i = 0; i < n; i++)
         if (stages[i].module == GPU_NULL_HANDLE)
             return 0;

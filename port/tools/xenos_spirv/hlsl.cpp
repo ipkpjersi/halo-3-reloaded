@@ -78,7 +78,7 @@ static void hlsl_emit_cf(H *h, Cf *cf, isize ci);
 
 // ---- entry ----
 
-HLSL_Result translate_hlsl(Container *c, Program *p) {
+HLSL_Result translate_hlsl(Container *c, Program *p, bool opaque_variant) {
     HLSL_Result res = {};
     H *h = (H *)mem_zalloc(sizeof(H));
     h->c = c;
@@ -184,7 +184,8 @@ HLSL_Result translate_hlsl(Container *c, Program *p) {
         hl_close(h, "} while (false);");
     }
     if (p->memexport) hl_memexport_flush(h);
-    hl_stage_outputs(h);
+    const isize before_outputs = h->body.b.len;
+    hl_stage_outputs(h, true);
     if (h->err.n != 0) {
         res.error = h->err;
         Meta &m = h->meta;
@@ -196,6 +197,14 @@ HLSL_Result translate_hlsl(Container *c, Program *p) {
         res.meta = h->meta;
         res.profile = hl_profile(h->model);
         res.text = hl_assemble(h);
+        // Like Vulkan's SpecId 0. Keep guest kills, depth writes and memory exports on the original path.
+        // Reuse the translated body so only the host's final alpha test can differ.
+        if (opaque_variant && h->model == Model_Fragment && (res.meta.color_outputs & 1) &&
+            !res.meta.kills && !res.meta.depth_output && !res.meta.memexport) {
+            h->body.b.len = before_outputs;
+            hl_stage_outputs(h, false);
+            res.opaque_text = hl_assemble(h);
+        }
     }
     h->decls.b.free_all();
     h->fns.b.free_all();
@@ -208,7 +217,8 @@ HLSL_Result translate_hlsl(Container *c, Program *p) {
 }
 
 // One-call entry, as translate_shader.
-HLSL_Result translate_shader_hlsl(Slice<u8> object, Slice<u8> physical, Stage stage, Guest_Grid guest_grid) {
+HLSL_Result translate_shader_hlsl(Slice<u8> object, Slice<u8> physical, Stage stage, Guest_Grid guest_grid,
+                                  bool opaque_variant) {
     Container c;
     if (container_parse(object, physical, stage, &c) != Parse_None) {
         HLSL_Result r = {};
@@ -222,7 +232,7 @@ HLSL_Result translate_shader_hlsl(Slice<u8> object, Slice<u8> physical, Stage st
         r.error = p.error;
     } else {
         p.guest_grid = guest_grid;
-        r = translate_hlsl(&c, &p);
+        r = translate_hlsl(&c, &p, opaque_variant);
     }
     program_destroy(&p);
     container_destroy(&c);
