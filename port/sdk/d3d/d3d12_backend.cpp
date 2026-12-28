@@ -24,6 +24,7 @@
 
 #include "gpu_backend.h"
 #include "../runtime/diagnostics.h"
+#include "../runtime/performance.h"
 #include "gpu_crt.h"
 #include "d3d12_mini.h"
 #include "../../shaders/shader_pack.h"
@@ -389,6 +390,9 @@ struct s_frame {
     ID3D12QueryHeap *timestamp_heap;
     s_buffer *timestamp_readback;
     uint32_t timestamps_written;
+    port_profile_pass passes[PORT_PROFILE_PASSES];
+    uint32_t pass_count, pass_capacity;
+    bool pass_attempted, pass_active, pass_overflow, full_profile;
     uint32_t acquired_image;
 };
 
@@ -481,6 +485,7 @@ struct s_d3d12 {
     s_buffer *zero_buffer;              // root CBVs nothing has set (zeros)
     // frames
     s_frame frames[GPU_FRAMES_MAX];
+    s_frame *pass_frame; // null outside a sampled command list
     uint32_t frame_count, frame_index, frame_serial;
     uint32_t recording;
     uint32_t list_serial[k_list_kinds];
@@ -2548,6 +2553,104 @@ uint64_t occlusion_sum(const s_frame &frame, const s_occlusion_record &record)
     return total;
 }
 
+// Queries 0/1 always measure the submission. Upgrade a slot only after its fence has
+// retired. A failed optional allocation leaves the original frame timer intact.
+void prepare_pass_timing(s_d3d12 *d, s_frame &f)
+{
+    f.pass_count = 0;
+    f.pass_overflow = false;
+    f.full_profile = port_profile_enabled() != 0;
+    const bool sample = f.full_profile || (f.serial % 300u == 0 && port_diag_enabled());
+    if (sample && f.timestamp_heap && !f.pass_attempted) {
+        f.pass_attempted = true;
+        D3D12_QUERY_HEAP_DESC desc = {};
+        desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+        desc.Count = 2 + 2 * PORT_PROFILE_PASSES;
+        ID3D12QueryHeap *heap = nullptr;
+        if (SUCCEEDED(d->device->lpVtbl->CreateQueryHeap(d->device, &desc, IID_ID3D12QueryHeap, (void **)&heap))) {
+            s_buffer *readback = buffer_make(d, desc.Count * 8u, k_gpu_buffer_transfer_dst, k_gpu_memory_readback);
+            if (readback) {
+                release(f.timestamp_heap);
+                buffer_release(d, f.timestamp_readback);
+                f.timestamp_heap = heap;
+                f.timestamp_readback = readback;
+                f.pass_capacity = PORT_PROFILE_PASSES;
+            } else {
+                release(heap);
+            }
+        }
+    }
+    d->pass_frame = sample && f.pass_capacity ? &f : nullptr;
+}
+
+// The renderer closes attachments before a transfer or compute helper. Only
+// completed pairs enter the contiguous range passed to ResolveQueryData.
+s_frame *begin_timing(s_d3d12 *d, const char *kind, uint32_t width, uint32_t height, uint32_t format)
+{
+    s_frame *f = d->pass_frame;
+    if (!f || f->pass_active)
+        return nullptr;
+    if (f->pass_count == f->pass_capacity) {
+        f->pass_overflow = true;
+        return nullptr;
+    }
+    f->passes[f->pass_count] = {kind, width, height, format, 0, 0};
+    f->pass_active = true;
+    f->list->lpVtbl->EndQuery(f->list, f->timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP, 2 + 2 * f->pass_count);
+    return f;
+}
+
+void end_timing(s_frame *f)
+{
+    if (!f || !f->pass_active)
+        return;
+    f->list->lpVtbl->EndQuery(f->list, f->timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP, 3 + 2 * f->pass_count);
+    ++f->pass_count;
+    f->pass_active = false;
+}
+
+struct s_timed_pass {
+    s_frame *frame;
+    ~s_timed_pass() { end_timing(frame); }
+};
+
+void count_draw(s_d3d12 *d)
+{
+    s_frame *f = d->pass_frame;
+    if (f && f->pass_active)
+        ++f->passes[f->pass_count].draws;
+}
+
+void read_pass_times(s_d3d12 *d, s_frame &f, const uint64_t *stamps)
+{
+    const double us = 1.0e6 / (double)d->timestamp_frequency;
+    for (uint32_t i = 0; i < f.pass_count; ++i) {
+        port_profile_pass &p = f.passes[i];
+        const uint64_t first = stamps[2 + 2 * i], last = stamps[3 + 2 * i];
+        if (last < first || first < stamps[0] || last > stamps[1]) {
+            f.pass_overflow = true;
+            continue;
+        }
+        const double elapsed = (double)(last - first) * us;
+        p.us = elapsed > 0xffffffffu ? 0xffffffffu : (uint32_t)(elapsed + 0.5);
+        if (p.us > d->stats.timed_pass_us) {
+            d->stats.timed_pass = p.kind;
+            d->stats.timed_pass_us = p.us;
+            d->stats.timed_pass_draws = p.draws;
+        }
+    }
+    if (f.full_profile && f.pass_count)
+        port_profile_gpu(f.serial, f.passes, f.pass_count, f.pass_overflow);
+    if (f.serial % 300u == 0 && port_diag_enabled() && d->stats.timed_pass) {
+        // Same fixed-label hash as the Vulkan diagnostic event.
+        unsigned id = 2166136261u;
+        for (const char *s = d->stats.timed_pass; *s; ++s) id = (id ^ (unsigned char)*s) * 16777619u;
+        PD_MAX(PM_GPU_PASS_WORST_US, d->stats.timed_pass_us);
+        PD_EVENT(PD_GPU_PASS, f.serial, id, d->stats.timed_pass_draws, d->stats.timed_pass_us);
+        (void)id;
+    }
+}
+
 gpu_result frame_begin(s_d3d12 *d)
 {
     if (d->recording) {
@@ -2570,6 +2673,10 @@ gpu_result frame_begin(s_d3d12 *d)
         if (stamps[1] >= stamps[0]) {
             d->stats.gpu_frame_ms = (float)((double)(stamps[1] - stamps[0]) * 1000.0 / (double)d->timestamp_frequency);
             d->stats.timed_serial = frame.serial;
+            d->stats.timed_pass = nullptr;
+            d->stats.timed_pass_us = d->stats.timed_pass_draws = 0;
+            if (frame.pass_count)
+                read_pass_times(d, frame, stamps);
         }
         if (port_diag_enabled() && d->stats.gpu_frame_ms >= 0 && d->stats.gpu_frame_ms < 1000000.0f)
             PD_MAX(PM_GPU_WORST_US, (unsigned)(d->stats.gpu_frame_ms * 1000.0f));
@@ -2591,6 +2698,7 @@ gpu_result frame_begin(s_d3d12 *d)
     }
     frame.upload_recording = 0;
     frame.serial = ++d->frame_serial;
+    prepare_pass_timing(d, frame);
     d->recording = 1;
     d->list_serial[k_list_frame]++;
     d->uavs_ordered = false;
@@ -2635,10 +2743,11 @@ gpu_result frame_end(s_d3d12 *d, uint32_t wait)
                                        frame.occlusion_queries, frame.occlusion_readback->resource, 0);
     if (frame.timestamp_heap != 0) {
         list->lpVtbl->EndQuery(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
-        list->lpVtbl->ResolveQueryData(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2,
+        list->lpVtbl->ResolveQueryData(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2 + 2 * frame.pass_count,
                                        frame.timestamp_readback->resource, 0);
         frame.timestamps_written = 1;
     }
+    d->pass_frame = nullptr;
     flush_barriers(d, list);
     d->recording = 0;
     // the upload list first, in a submission of its own (buffers decay to COMMON between them)
@@ -2801,6 +2910,8 @@ void end_rendering(s_d3d12 *d)
     // only recorded inside one. The open occlusion query ends here and the next rendering begins another (Vulkan's
     // rule), so the backend's own copy and present passes, drawn between renderings, are never counted
     occlusion_suspend(d, d->frames[d->frame_index].list);
+    if (d->rendering)
+        end_timing(d->pass_frame);
     d->rendering = 0;
 }
 
@@ -2865,6 +2976,15 @@ void begin_rendering(s_d3d12 *d, s_gpu_image *const *colors_in, uint32_t color_c
     if (!sized) {
         log_text(d, "d3d12: begin rendering without attachments");
         return;
+    }
+    if (d->pass_frame) {
+        uint32_t format = depth ? depth->desc.format : 0;
+        for (uint32_t i = 0; i < color_count; ++i)
+            if (d->colors[i]) {
+                format = d->colors[i]->desc.format;
+                break;
+            }
+        begin_timing(d, color_count ? "render_pass" : "depth_pass", width, height, format);
     }
     const D3D12_CPU_DESCRIPTOR_HANDLE dsv = depth != 0 ? pool_cpu(&d->dsvs, depth->dsv) : D3D12_CPU_DESCRIPTOR_HANDLE();
     list->lpVtbl->OMSetRenderTargets(list, color_count, color_count != 0 ? targets : 0, 0, depth != 0 ? &dsv : 0);
@@ -3166,6 +3286,7 @@ void draw_indexed(s_d3d12 *d, uint32_t index_count, uint32_t instance_count, uin
         list->lpVtbl->IASetIndexBuffer(list, &view);
         d->index_valid = 1;
     }
+    count_draw(d);
     list->lpVtbl->DrawIndexedInstanced(list, index_count, instance_count, first_index, vertex_offset, first_instance);
 }
 
@@ -3175,12 +3296,15 @@ void draw(s_d3d12 *d, uint32_t vertex_count, uint32_t instance_count, uint32_t f
         log_text(d, "d3d12: gpu_cmd_draw outside rendering");
         return;
     }
-    if (ID3D12GraphicsCommandList *list = prepare(d, k_gpu_bind_graphics, "gpu_cmd_draw"))
+    if (ID3D12GraphicsCommandList *list = prepare(d, k_gpu_bind_graphics, "gpu_cmd_draw")) {
+        count_draw(d);
         list->lpVtbl->DrawInstanced(list, vertex_count, instance_count, first_vertex, first_instance);
+    }
 }
 
 void dispatch(s_d3d12 *d, uint32_t x, uint32_t y, uint32_t z)
 {
+    s_timed_pass timer{begin_timing(d, "dispatch", x, y, z)};
     if (ID3D12GraphicsCommandList *list = prepare(d, k_gpu_bind_compute, "gpu_cmd_dispatch"))
         list->lpVtbl->Dispatch(list, x, y, z);
 }
@@ -3568,6 +3692,7 @@ bool copy_draw(s_d3d12 *d, ID3D12GraphicsCommandList *list, s_pso_entry *pass, c
     D3D12_GPU_DESCRIPTOR_HANDLE table;
     table.ptr = view_heap_gpu(d, base);
     list->lpVtbl->SetGraphicsRootDescriptorTable(list, 1, table);
+    count_draw(d);
     list->lpVtbl->DrawInstanced(list, 3, 1, 0, 0);
     return true;
 }
@@ -3586,6 +3711,8 @@ void depth_copy_rects(s_d3d12 *d, ID3D12GraphicsCommandList *list, s_image *sour
                        source->desc.height == destination->desc.height &&
                        source->desc.mip_levels == destination->desc.mip_levels &&
                        source->desc.array_layers == destination->desc.array_layers;
+    s_timed_pass timer{begin_timing(d, gather ? "gather_depth" : whole ? "copy_depth" : "draw_depth_copy",
+                                    first.width, first.height, destination->desc.format)};
     if (whole) {
         image_state(d, source, D3D12_RESOURCE_STATE_COPY_SOURCE);
         image_state(d, destination, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -3667,7 +3794,9 @@ void copy_image(s_d3d12 *d, s_image *source, int32_t source_x, int32_t source_y,
         }
         return;
     }
-    if (same_size && source->internal_format == destination->internal_format && source != destination) {
+    const bool exact = same_size && source->internal_format == destination->internal_format && source != destination;
+    s_timed_pass timer{begin_timing(d, exact ? "copy_image" : "blit_image", out_width, out_height, destination->desc.format)};
+    if (exact) {
         // an exact copy (a blit of equal sizes and formats)
         image_state(d, source, D3D12_RESOURCE_STATE_COPY_SOURCE);
         image_state(d, destination, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -3749,6 +3878,8 @@ void copy_rects(s_d3d12 *d, s_image *source, s_image *destination, const s_gpu_c
     if (source->aspect != k_aspect_color) {
         depth_copy_rects(d, list, source, destination, rects, count);
     } else {
+        s_timed_pass timer{begin_timing(d, "copy_rects", destination->desc.width, destination->desc.height,
+                                        destination->desc.format)};
         image_state(d, source, D3D12_RESOURCE_STATE_COPY_SOURCE);
         image_state(d, destination, D3D12_RESOURCE_STATE_COPY_DEST);
         flush_barriers(d, list);
@@ -3826,6 +3957,7 @@ bool helper_pass(s_d3d12 *d, uint32_t helper, const char *name, s_image *source,
     copy_view(d, base + 2u, destination->uav);
     if (d->rendering)
         end_rendering(d);
+    s_timed_pass timer{begin_timing(d, name, width, height, destination->desc.format)};
     image_state(d, source, k_state_shader_read);
     image_state(d, destination, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     flush_barriers(d, list);
@@ -4122,6 +4254,8 @@ void blit_to_swapchain(s_d3d12 *d, s_render_target *target)
     }
     if (d->rendering)
         end_rendering(d);
+    s_timed_pass timer{begin_timing(d, "present_blit", d->swapchain_width, d->swapchain_height,
+                                    target->color->desc.format)};
     ID3D12Resource *back_buffer = d->back_buffers[image];
     image_state(d, target->color, k_state_shader_read);
     if (d->back_buffer_states[image] != D3D12_RESOURCE_STATE_RENDER_TARGET) {
@@ -5162,6 +5296,7 @@ uint32_t op_cmd_draw_pcss_shadow(s_gpu_backend *gpu, const s_gpu_graphics_state 
     table.ptr = view_heap_gpu(d, base);
     list->lpVtbl->SetGraphicsRootDescriptorTable(list, 0, table);
     list->lpVtbl->SetGraphicsRootConstantBufferView(list, 1, buffer_of(parameters)->address + parameters_offset);
+    count_draw(d);
     list->lpVtbl->DrawInstanced(list, 3, 1, 0, 0);
     return 1u;
 }
@@ -5237,6 +5372,7 @@ uint32_t op_cmd_draw_ao_shadow(s_gpu_backend *gpu, const s_gpu_graphics_state *s
     table.ptr = view_heap_gpu(d, base);
     list->lpVtbl->SetGraphicsRootDescriptorTable(list, 0, table);
     list->lpVtbl->SetGraphicsRootConstantBufferView(list, 1, buffer_of(parameters)->address + parameters_offset);
+    count_draw(d);
     list->lpVtbl->DrawInstanced(list, 3, 1, 0, 0);
     return 1u;
 }
