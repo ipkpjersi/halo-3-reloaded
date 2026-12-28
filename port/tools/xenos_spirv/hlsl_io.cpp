@@ -219,7 +219,8 @@ static Str hl_vfetch_declaration_swizzle(H *h, Str val, Str flags) {
         // 0-3: that component, 5: one, 4 / 6 / 7: zero
         // DXC lowers dynamic vector subscripts to indexed stack arrays.
         Str picked = hl_tmp(h, "float", h->dxil ?
-            tfmt("%s == 0u ? %s.x : %s == 1u ? %s.y : %s == 2u ? %s.z : %s.w", s, val, s, val, s, val, val) :
+            tfmt("select(%s == 0u, %s.x, select(%s == 1u, %s.y, select(%s == 2u, %s.z, %s.w)))",
+                 s, val, s, val, s, val, val) :
             tfmt("%s[%s & 3u]", val, s));
         Str constant = hl_tmp(h, "float", tfmt("(%s == 5u) ? 1.0 : 0.0", s));
         Str c = hl_tmp(h, "float", tfmt("(%s < 4u) ? %s : %s", s, picked, constant));
@@ -266,16 +267,28 @@ static void hl_vfetch_decode_fn(H *h) {
         sb_fmt(s, "\t[branch] if (mode == %du) return f16tof32(uint4(wv.x, wv.x >> 16u, wv.y, wv.y >> 16u)) * asfloat(un.w);\n", VF_MODE_HALF);
         // xe_vertex_unpack_fill packs all short formats into word zero
         // except 16_16_16_16. A 32-bit component always owns its word.
-        s->str("\tuint4 packed = (un.y & 255u) == 32u ? wv : un.y == 0x10101010u ? wv.xxyy : wv.xxxx;\n");
+        s->str("\tuint4 packed = select((un.y & 255u) == 32u, wv, select(un.y == 0x10101010u, wv.xxyy, wv.xxxx));\n");
     }
-    s->str("\tuint layout = un.x;\n\tuint widths = un.y;\n\tuint mode_flags = un.z;\n\tuint4 raw;\n\tint4 sx;\n\tuint4 width;\n");
-    for (u32 c = 0; c < 4; c++) {
-        sb_fmt(s, "\t{\n\t\tuint at = (layout >> %du) & 0xFFu;\n\t\tuint bit = at & 31u;\n", 8 * c);
-        if (h->dxil) sb_fmt(s, "\t\tuint word = packed.%s;\n", XYZW_STR[c]);
-        else s->str("\t\tuint word = wv[(at >> 5u) & 3u];\n");
-        sb_fmt(s, "\t\twidth.%s = (widths >> %du) & 0xFFu;\n", XYZW_STR[c], 8 * c);
-        sb_fmt(s, "\t\traw.%s = xe_ubfe(word, bit, width.%s);\n", XYZW_STR[c], XYZW_STR[c]);
-        sb_fmt(s, "\t\tsx.%s = xe_sbfe(word, bit, width.%s);\n\t}\n", XYZW_STR[c], XYZW_STR[c]);
+    if (h->dxil) {
+        // Both interpretations share the left shift. Keep all shifts in range
+        // even for unused components, which the final width mask clears.
+        s->str(R"(    uint mode_flags = un.z;
+    uint4 lane = uint4(0u, 8u, 16u, 24u);
+    uint4 width = (un.y >> lane) & 255u;
+    uint4 bit = (un.x >> lane) & 31u;
+    uint4 shift = (32u - width) & 31u;
+    uint4 high = packed << ((shift - bit) & 31u);
+    uint4 raw = high >> shift;
+    int4 sx = asint(high) >> shift;
+)");
+    } else {
+        s->str("\tuint layout = un.x;\n\tuint widths = un.y;\n\tuint mode_flags = un.z;\n\tuint4 raw;\n\tint4 sx;\n\tuint4 width;\n");
+        for (u32 c = 0; c < 4; c++) {
+            sb_fmt(s, "\t{\n\t\tuint at = (layout >> %du) & 0xFFu;\n\t\tuint bit = at & 31u;\n\t\tuint word = wv[(at >> 5u) & 3u];\n", 8 * c);
+            sb_fmt(s, "\t\twidth.%s = (widths >> %du) & 0xFFu;\n", XYZW_STR[c], 8 * c);
+            sb_fmt(s, "\t\traw.%s = xe_ubfe(word, bit, width.%s);\n", XYZW_STR[c], XYZW_STR[c]);
+            sb_fmt(s, "\t\tsx.%s = xe_sbfe(word, bit, width.%s);\n\t}\n", XYZW_STR[c], XYZW_STR[c]);
+        }
     }
     sb_fmt(s, "\tbool is_signed = (mode_flags & %s) != 0u;\n", hl_ulit(VF_SIGNED));
     sb_fmt(s, "\tbool integer = (mode_flags & %s) != 0u;\n", hl_ulit(VF_INTEGER));

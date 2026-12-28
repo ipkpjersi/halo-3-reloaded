@@ -2,6 +2,7 @@
 #include "../../sdk/runtime/port_abi.h"
 #include "../../shaders/shader_pack.cpp"
 #include <assert.h>
+#include <initializer_list>
 
 // Reading the table must never decompress shader bytecode.
 extern "C" int PORT_MS_ABI z_inflateInit2_(z_streamp, int, const char *, int) { abort(); }
@@ -27,6 +28,15 @@ int main()
                 if (((u.mode_flags >> XE_VF_MODE_SHIFT) & 3) == XE_VF_MODE_PACKED) {
                     const unsigned lane = (u.widths & 255) == 32 ? c : u.widths == 0x10101010 ? c / 2 : 0;
                     assert(word == lane);
+                    const unsigned bits = (u.widths >> (8 * c)) & 255, shift = 32 - bits;
+                    const unsigned bit = (u.layout >> (8 * c)) & 31;
+                    for (uint32_t x : {0u, 1u, 0xffffffffu, 0x80008000u, 0xa55a5aa5u, 0x7ffffffeu}) {
+                        const uint32_t high = x << (shift - bit);
+                        const uint32_t field = (x >> bit) & (UINT32_MAX >> shift);
+                        const uint32_t sign = 1u << (bits - 1);
+                        assert((high >> shift) == field);
+                        assert((int32_t(high) >> shift) == int32_t((field ^ sign) - sign));
+                    }
                 }
             }
         }

@@ -33,6 +33,13 @@ int main() {
     assert(str_eq(normal.text, pair.text) && pair.opaque_text.n);
     assert(write_entire_file(S("tested.hlsl"), pair.text));
     assert(write_entire_file(S("opaque.hlsl"), pair.opaque_text));
+    p.instrs[0].alu.vec_op = Vec_Mul;
+    p.instrs[0].alu.vec_src[1].reg = 1;
+    auto product = translate_hlsl(&c, &p, true);
+    assert(!product.error.n && str_contains(product.text, "select(min(abs("));
+    assert(!str_contains(translate_hlsl(&c, &p).text, "select(min(abs("));
+    assert(write_entire_file(S("product.hlsl"), product.opaque_text));
+    p.instrs[0] = out;
     auto original_only = [&] {
         auto r = translate_hlsl(&c, &p, true);
         assert(!r.error.n && r.text.n && !r.opaque_text.n);
@@ -142,12 +149,14 @@ def main():
                         "-fno-rtti", "-I", src, "test.cpp", *sorted(src.glob("*.cpp")), "-o", exe],
                        cwd=tmp, check=True)
         subprocess.run([exe], cwd=tmp, check=True)
-        for name in ("tested", "opaque", "sample", "offset"):
+        for name in ("tested", "opaque", "sample", "offset", "product"):
             subprocess.run(["dxc", "-T", "ps_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
                             "-Fo", name + ".dxil", "-Fc", name + ".asm", name + ".hlsl"], cwd=tmp, check=True)
             asm = (tmp / (name + ".asm")).read_text()
             assert ("call void @dx.op.discard" in asm) == (name == "tested")
             assert "call void @dx.op.storeOutput" in asm
+            if name == "product":
+                assert "FMin" in asm and "fmul" in asm
             if name in ("sample", "offset"):
                 assert "xe_fetch_derived[0].zw" in (tmp / (name + ".hlsl")).read_text()
                 body = asm.split("define void @main()")[1]
@@ -160,6 +169,7 @@ def main():
         assert len(loads) == 5 and all("br " in block for block in loads[1:-1])
         assert "legacyF16ToF32" in asm and "dx.controlflow.hints" in asm
         assert "alloca " not in asm
+        assert "ashr i32" in asm and "lshr i32" in asm
         subprocess.run(["dxc", "-T", "vs_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
                         "-Fo", "fork.dxil", "-Fc", "fork.asm", "fork.hlsl"], cwd=tmp, check=True)
         assert "switch i32" not in (tmp / "fork.asm").read_text()

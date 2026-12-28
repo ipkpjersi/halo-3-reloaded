@@ -330,13 +330,14 @@ static Str hl_operand_scalar(H *h, Str raw, const Operand *o, int k) {
     return hl_tmp(h, "float", hl_modifiers(hl_comp(raw, (u32)o->swizzle[k]), o));
 }
 
-// Xenos multiplication: 0 * anything (including inf / NaN) = 0. The SPIR-V backend's test NMin(|a|, |x|) == 0 is
-// written `a == 0 || x == 0`, the same for every input (NMin returns the non-NaN operand; both NaN: false either
-// way) without depending on how a target treats NaN in min (DXIL FMin is minNum, DXC's SPIR-V FMin is undefined).
+// Xenos multiplication: 0 * anything (including inf / NaN) = +0. DXIL FMin, like SPIR-V NMin,
+// returns the non-NaN operand if only one input is NaN. Other HLSL targets keep both tests.
 static Str hl_xmul(H *h, int n, Str a, Str x, bool exact = true) {
     const char *ty = hl_vtype(n);
     Str prod = hl_tmp(h, ty, tfmt("%s * %s", a, x));
     if (!exact) return prod;
+    if (h->dxil)
+        return hl_tmp(h, ty, tfmt("select(min(abs(%s), abs(%s)) == 0.0, %s, %s)", a, x, hl_splat(n, 0), prod));
     if (n == 1) return hl_tmp(h, ty, tfmt("((%s == 0.0) || (%s == 0.0)) ? 0.0 : %s", a, x, prod));
     Str z = hl_tmp(h, str_cstr(tfmt("bool%d", n)), tfmt("or(%s == 0.0, %s == 0.0)", a, x));
     return hl_tmp(h, ty, tfmt("select(%s, %s, %s)", z, hl_splat(n, 0), prod));
