@@ -19337,7 +19337,9 @@ void PORT_MS_ABI port_vk_draw_ao_shadow(const s_port_vk_draw *draw, const float 
             return;
         const uint32_t half_w = (depth_desc.width + 1u) / 2u;
         const uint32_t half_h = (depth_desc.height + 1u) / 2u;
-        s_gpu_image *ao_buf = ensure_aa_image(&g_ao_scratch, half_w, half_h, k_gpu_format_r16g16b16a16_sfloat,
+        const bool compact = g_gpu->caps.kind == k_gpu_backend_d3d12 && gpu_format_storage(g_gpu, k_gpu_format_r16g16_sfloat);
+        s_gpu_image *ao_buf = ensure_aa_image(&g_ao_scratch, half_w, half_h,
+                                              compact ? k_gpu_format_r16g16_sfloat : k_gpu_format_r16g16b16a16_sfloat,
                                               k_gpu_image_sampled | k_gpu_image_storage);
         if (ao_buf == 0)
             return;

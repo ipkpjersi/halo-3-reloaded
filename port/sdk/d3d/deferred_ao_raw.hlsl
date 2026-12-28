@@ -3,7 +3,7 @@
 // Horizon-based ambient occlusion (GTAO: Jimenez et al., "Practical Real-Time Strategies for Accurate Indirect
 // Occlusion") from the scene depth alone. The surface normal is rebuilt from depth, not read from the game's bumped
 // normal buffer, so a flat normal-mapped wall is a flat wall here and stays unshaded. Writes
-// float4(visibility, 1, view distance, valid) into a half-resolution R16G16B16A16_SFLOAT image; pass 2
+// half-precision visibility and view distance into a half-resolution image. Pass 2
 // (deferred_ao_shadow.hlsl) upsamples it against the full-resolution depth and multiplies the lighting by it.
 //
 // Halo 3's lightmaps already hold the large-scale occlusion of the level, so this pass only looks for nearby
@@ -16,6 +16,14 @@
 
 XE_VK([[vk::binding(0, 0)]]) Texture2D<float> scene_depth : register(t0);
 XE_VK([[vk::binding(1, 0)]] [[vk::image_format("rgba16f")]]) RWTexture2D<float4> ao_out : register(u0);
+
+#ifdef __spirv__
+#define AO_VALUE(visibility, distance_z, valid) float4(visibility, 1.0f, distance_z, valid)
+#else
+// RG16F on DX12. Negative visibility marks invalid taps. Both channels
+// retain the same precision when the device requires the RGBA16F fallback.
+#define AO_VALUE(visibility, distance_z, valid) float4((valid) ? (visibility) : -1.0f, distance_z, 0.0f, 0.0f)
+#endif
 XE_VK([[vk::binding(2, 0)]]) cbuffer AoShadowParams : register(b0)
 {
     float4 window_guest;       // the player's window in guest pixels: x0, y0, x1, y1
@@ -100,6 +108,9 @@ float march_horizon(int2 centre, float2 direction, float radius_px, float noise,
 {
     static const uint k_steps = 4u;
     float horizon = start;
+#ifndef __spirv__
+    [unroll]
+#endif
     for (uint st = 0u; st < k_steps; ++st)
     {
         const float f = ((float)st + 0.2f + 0.8f * noise) / (float)k_steps;
@@ -135,13 +146,13 @@ void main(uint3 tid : SV_DispatchThreadID)
     const int2 px = int2(tid.xy * 2u);
     if (px.x < lo.x || px.x > hi.x || px.y < lo.y || px.y > hi.y)
     {
-        ao_out[tid.xy] = float4(1.0f, 1.0f, 1e5f, 0.0f);
+        ao_out[tid.xy] = AO_VALUE(1.0f, 1e5f, 0.0f);
         return;
     }
     const float z_ndc = scene_depth.Load(int3(px, 0));
     if (z_ndc <= 1e-5f || abs(z_ndc * proj_z_depth.z + proj_z_depth.w) <= 1e-7f)
     {
-        ao_out[tid.xy] = float4(1.0f, 1.0f, 1e5f, 0.0f); // sky
+        ao_out[tid.xy] = AO_VALUE(1.0f, 1e5f, 0.0f); // sky
         return;
     }
     const float3 P = view_position(px, z_ndc);
@@ -163,7 +174,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     const float weight = smoothstep(k_first_person_near, k_first_person_far, view_dist) * saturate((radius_px - 3.0f) / 5.0f);
     if (weight <= 0.001f)
     {
-        ao_out[tid.xy] = float4(1.0f, 1.0f, view_dist, 1.0f);
+        ao_out[tid.xy] = AO_VALUE(1.0f, view_dist, 1.0f);
         return;
     }
 
@@ -217,5 +228,5 @@ void main(uint3 tid : SV_DispatchThreadID)
     // Medium and High trace the same thing; High only shades more deeply.
     const bool high = mode_params.x > 1.5f;
     const float ao = lerp(1.0f, max(visibility, high ? 0.35f : 0.50f), (high ? 1.0f : 0.6f) * weight);
-    ao_out[tid.xy] = float4(ao, 1.0f, view_dist, 1.0f);
+    ao_out[tid.xy] = AO_VALUE(ao, view_dist, 1.0f);
 }

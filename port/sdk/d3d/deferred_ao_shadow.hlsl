@@ -1,6 +1,6 @@
 // port/sdk/d3d/deferred_ao_shadow.hlsl: pass 2 (full resolution) of the opt-in Ambient Occlusion setting.
 //
-// Upsamples pass 1's half-resolution visibility (deferred_ao_raw.hlsl; t1: visibility, 1, view distance, valid)
+// Upsamples pass 1's half-resolution visibility (deferred_ao_raw.hlsl)
 // against the full-resolution scene depth (t0) and multiplies the lighting already in the LDR and HDR accumulation
 // targets by it. Each of the 5x5 half-resolution taps is weighted by how close it lies to the plane through this
 // pixel (its depth and its depth slope), so the visibility neither bleeds across a silhouette nor breaks up on a
@@ -62,6 +62,12 @@ float view_distance(int2 px)
 
 PsOut plain(float v)
 {
+#ifndef __spirv__
+    // Multiplying by one leaves both colour targets untouched. There are
+    // no depth, alpha or stencil writes in this pass.
+    if (v == 1.0f)
+        discard;
+#endif
     PsOut o;
     o.ldr = float4(v, v, v, 1.0f);
     o.hdr = float4(v, v, v, 1.0f);
@@ -87,6 +93,16 @@ float plane_error(float z, float2 offset, AoTaps t)
     return abs(z - (t.view_dist + dot(t.slope, offset))) * t.inv_tolerance;
 }
 
+float4 load_ao(int2 tap)
+{
+    float4 s = ao_raw.Load(int3(tap, 0));
+#ifdef __spirv__
+    return s;
+#else
+    return float4(abs(s.x), 1.0f, s.y, s.x < 0.0f ? 0.0f : 1.0f);
+#endif
+}
+
 // x: the taps' weighted visibility, y: their weight, exp(-distance^2 / 18) * exp(-error^2). A tap pass 1 marked as not
 // valid (the sky) holds a view distance beyond every surface: its weight is 0 by itself.
 float2 weighted_taps(AoTaps t, bool at_edge)
@@ -101,7 +117,7 @@ float2 weighted_taps(AoTaps t, bool at_edge)
             const int2 tap = t.base_half + int2(tx, ty);
             if (at_edge && outside(tap, t))
                 continue;
-            const float4 s = ao_raw.Load(int3(tap, 0));
+            const float4 s = load_ao(tap);
             // half-resolution texel `tap` was traced at host pixel 2 * tap
             const float2 offset = float2(tap * 2 - t.px);
             const float error = plane_error(s.z, offset, t);
@@ -123,7 +139,7 @@ float nearest_tap(AoTaps t)
         const int2 tap = t.base_half + int2(i % 5 - 2, i / 5 - 2);
         if (outside(tap, t))
             continue;
-        const float4 s = ao_raw.Load(int3(tap, 0));
+        const float4 s = load_ao(tap);
         if (s.w < 0.5f)
             continue;
         const float error = plane_error(s.z, float2(tap * 2 - t.px), t);
