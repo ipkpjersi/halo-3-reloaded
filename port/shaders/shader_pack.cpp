@@ -312,7 +312,8 @@ bool validate_v3(s_shader_pack *pack, uint32_t version)
              x.model != k_shader_pack_xenos_fragment && x.model != k_shader_pack_xenos_compute))
             return fail("shader pack: bad xenos entry");
         if (x.module_index < pack->opaque_count && pack->opaque_modules[x.module_index] != SHADER_PACK_NOT_FOUND &&
-            (x.model != k_shader_pack_xenos_fragment || !(x.color_outputs & 1) ||
+            (x.stage != k_shader_pack_stage_pixel || x.model != k_shader_pack_xenos_fragment ||
+             !(x.color_outputs & 1) ||
              (x.flags & (k_shader_pack_xenos_kills | k_shader_pack_xenos_depth | k_shader_pack_xenos_memexport))))
             return fail("shader pack: invalid opaque pixel specialization");
         if (x.stage == k_shader_pack_stage_pixel) {

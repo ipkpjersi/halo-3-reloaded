@@ -54,6 +54,15 @@ int main()
     f.extension[1] = 1;
     f.extension[2] = 3;
     check(true, 3);
+    f.ps.stage = k_shader_pack_stage_vertex;
+    check(false);
+    f.ps.stage = k_shader_pack_stage_pixel;
+    f.ps.model = k_shader_pack_xenos_vertex;
+    check(false);
+    f.ps.model = k_shader_pack_xenos_fragment;
+    f.ps.color_outputs = 2;
+    check(false);
+    f.ps.color_outputs = 1;
     f.ps.flags = k_shader_pack_xenos_kills;
     check(false);
     f.ps.flags = 0;

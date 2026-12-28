@@ -22,6 +22,17 @@ Direct3D 12 measures work on the graphics list, including rendering, depth copie
 
 Compare the same camera and settings after the pipeline cache has warmed. Record startup hitches separately. Check frame rates with profiling off too, since extra timestamps can affect GPU scheduling.
 
+### Isolating Direct3D 12 changes
+
+For a developer comparison, use the same save, camera, display settings and GPU for each run. Disable the frame cap and VSync. Warm each configuration separately by repeating the route until pipeline creation settles. Keep the first pass as a separate cold sample.
+
+1. Record the original Direct3D 12 build with its original DXIL pack.
+2. Repeat with the updated renderer and the same pack. This isolates render target reuse, barriers and clears.
+3. Repeat with the updated renderer and a regenerated DXIL pack. This adds the pixel shaders that omit the host alpha test when it cannot reject a pixel.
+4. Run Vulkan on the same route as a reference. Check cutout foliage, shadows, scope edges, water and particles against the original image.
+
+Take baseline measurements with Performance Profiling off. Then repeat with it on and use **Save Last 30 Seconds** after each warm pass. Compare GPU times across several windows, then look at the busiest passes and their draw counts. Keep the separate upload queue in mind if the graphics passes do not explain a gap.
+
 ## Sampling and availability
 
 System readings are collected on a low-priority worker about once per second. A new baseline is needed at match start. Measurements that the platform cannot supply are marked unavailable. A missing GPU timing must never be treated as zero work. The report uses relative times and anonymous game-thread numbers. These additional sections stay local unless you share the report. The separate Game Diagnostics setting controls the existing automatic diagnostics.
