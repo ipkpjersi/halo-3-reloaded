@@ -2171,12 +2171,11 @@ void frame_trace_present(long long now)
     gpu_get_stats(g_gpu, &b);
     if (interval >= t.threshold) {
         const s_gpu_stats &a = t.base;
-        char text[512];
+        char text[400];
         snprintf(text, sizeof(text),
                  "ftrace: frame %u interval %.2f span %.2f begin %.2f gpu %.2f pso %u %.2f sync %u alloc %u "
                  "tex %u %.2f exports %u draws %u reused %u texparts %.2f %.2f cpu %.2f binds pipe %u %u dyn %u "
-                 "sets %u %u index %u %u barriers %u %u texsets %u readbacks %u atlas %u %u ring_splits %u "
-                 "bc5 %.2f ctx1 %.2f create %.2f\n",
+                 "sets %u %u index %u %u barriers %u %u texsets %u readbacks %u atlas %u %u ring_splits %u\n",
                  g_presented, interval, t.frame_begun != 0 ? frame_stats_ms(t.frame_begun, now) : 0.0, t.begin_ms,
                  (double)b.gpu_frame_ms, t.pipelines, t.pipeline_ms,
                  b.immediate_submits - a.immediate_submits, b.memory_allocations - a.memory_allocations,
@@ -2186,8 +2185,13 @@ void frame_trace_present(long long now)
                  b.sets - a.sets, b.sets_skipped - a.sets_skipped, b.index_buffers - a.index_buffers,
                  b.index_buffers_skipped - a.index_buffers_skipped, b.barriers - a.barriers,
                  b.transitions_skipped - a.transitions_skipped, t.texture_sets, t.readbacks, t.atlas_copies, t.atlas_bytes,
-                 t.ring_splits, t.texture_bc5_ms, t.texture_ctx1_ms, t.texture_create_ms);
+                 t.ring_splits);
         port_write_error(text);
+        if (t.textures) {
+            snprintf(text, sizeof(text), "ftrace-tex: frame %u bc5 %.2f ctx1 %.2f create %.2f\n",
+                     g_presented, t.texture_bc5_ms, t.texture_ctx1_ms, t.texture_create_ms);
+            port_write_error(text);
+        }
     }
     t.frame_begun = 0;
     t.begin_ms = t.pipeline_ms = t.texture_ms = t.texture_convert_ms = t.texture_upload_ms = 0.0;
