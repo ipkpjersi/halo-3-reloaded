@@ -883,9 +883,11 @@ gpu_result vulkan_gpu_backend_create(const struct s_gpu_backend_create_info *inf
 /* One non-indexed rectangle replacing a whole target. Only retire its snapshot if the draw was recorded. */
 uint32_t d3d12_gpu_draw_overwrite(s_gpu_backend *gpu);
 #endif
-/* Fast path for a 4x EDRAM depth view. Returns 0 when the caller should use rectangle copies. */
+/* Fast path for a 4x EDRAM depth view. Returns 0 when the caller should use rectangle copies.
+ * values contains width, height, scale and whether to gather rows. DX12 consumes it directly.
+ * Other backends also require the same values uploaded to parameters at offset. */
 uint32_t gpu_cmd_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination,
-                             s_gpu_buffer *parameters, uint32_t offset, uint32_t width, uint32_t height);
+                             s_gpu_buffer *parameters, uint32_t offset, const uint32_t values[4]);
 /* Direct3D 10 only (nothing on the others): the bytes the next gpu_cmd_dispatch, a memory export, may write or read
  * in the buffers it exports to, `ranges[i]` = memexport entry, first byte, end byte (of the entry's buffer), 1 when written.
  * Without it, or with more than 64, it may write any of its ranges and read all of them. */

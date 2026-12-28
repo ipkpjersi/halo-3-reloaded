@@ -3242,12 +3242,14 @@ bool gather_depth_samples(s_target_entry *owner, s_target_entry *entry)
     if (owner->depth && owner->host_format == k_gpu_format_d32_sfloat_s8_uint) {
         uint32_t offset = 0;
         const uint32_t parameters[4] = { w * n, h * n, n, rows_too ? 1u : 0u };
-        void *data = ring_alloc(sizeof(parameters), g_uniform_alignment, &offset);
-        if (data != 0) {
+        // DX12 sets root constants. Do not upload them just to read them back across PCIe.
+        const bool direct = g_gpu->caps.kind == k_gpu_backend_d3d12;
+        void *data = direct ? nullptr : ring_alloc(sizeof(parameters), g_uniform_alignment, &offset);
+        if (data)
             memcpy(data, parameters, sizeof(parameters));
-            if (xe_layout_call(gpu_cmd_gather_depth, g_gpu, owner->image, entry->image, ring_buffer(), offset, w * n, h * n))
-                return true;
-        }
+        if ((direct || data) && xe_layout_call(gpu_cmd_gather_depth, g_gpu, owner->image, entry->image,
+                                               direct ? nullptr : ring_buffer(), offset, parameters))
+            return true;
     }
 #endif
     const uint32_t span = rows_too ? depth_sample0(h - 1u) + 1u : h; // the surface's rows the view's rows come from

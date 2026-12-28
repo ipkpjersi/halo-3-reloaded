@@ -6174,20 +6174,15 @@ extern "C" uint32_t d3d12_gpu_draw_overwrite(s_gpu_backend *gpu)
 }
 
 extern "C" uint32_t d3d12_gpu_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination,
-                                           s_gpu_buffer *parameters, uint32_t offset, uint32_t width, uint32_t height)
+                                           const uint32_t values[4])
 {
     s_d3d12 *d = self_of(gpu);
     s_image *from = image_of(source), *to = image_of(destination);
-    const s_buffer *buffer = buffer_of(parameters);
+    const uint32_t width = values[0], height = values[1];
     ID3D12GraphicsCommandList *list = recording_list(d, "gpu_cmd_gather_depth");
-    if (list == 0 || from == 0 || to == 0 || from == to || buffer == 0 || buffer->mapped == 0 ||
-        offset > buffer->allocated || buffer->allocated - offset < 16u ||
+    if (list == 0 || from == 0 || to == 0 || from == to || values[2] == 0 ||
         (from->aspect & to->aspect & k_aspect_depth) == 0 || from->internal_format != to->internal_format ||
         to->dsv == k_none || from->raw_view.descriptor == k_none || width > to->desc.width || height > to->desc.height)
-        return 0;
-    uint32_t values[4];
-    memcpy(values, (const uint8_t *)buffer->mapped + offset, sizeof(values));
-    if (values[2] == 0)
         return 0;
     if (d->rendering)
         end_rendering(d);
