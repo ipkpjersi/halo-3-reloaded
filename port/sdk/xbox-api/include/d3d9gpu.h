@@ -3,7 +3,7 @@
 #ifndef _D3D9GPU_H_
 #define _D3D9GPU_H_
 
-#ifdef PORT_MACOS_ARM64
+#if defined(PORT_MACOS_ARM64) || defined(PORT_ANDROID)
 #include <port_xbox_address.h>
 #endif
 
@@ -37,7 +37,7 @@ static __forceinline DWORD GPU_CONVERT_CPU_TO_GPU_ADDRESS(CONST void* CpuAddress
 
 static __forceinline void* GPU_CONVERT_GPU_TO_CPU_CACHED_READONLY_ADDRESS(DWORD GpuAddress)
 {
-#ifdef PORT_MACOS_ARM64
+#if defined(PORT_MACOS_ARM64) || defined(PORT_ANDROID)
     return port_xbox_pointer(GpuAddress + GPU_CPU_CACHED_READONLY_VIRTUAL_ADDRESS);
 #else
     return (void*) (UINT_PTR) (GpuAddress + GPU_CPU_CACHED_READONLY_VIRTUAL_ADDRESS);

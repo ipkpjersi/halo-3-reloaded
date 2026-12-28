@@ -31,14 +31,14 @@ The `halo3` target links `libhalo3.so`. The `halo3_apk` target also compiles the
 
 For a signed release use the `halo3_release_apk` target with a dedicated keystore. Provide `HALO3_ANDROID_KEYSTORE`, `HALO3_ANDROID_KEY_ALIAS`, `HALO3_ANDROID_KEYSTORE_PASS` and `HALO3_ANDROID_KEY_PASS` through the build environment. Keep credentials outside the checkout. The output is `Halo3-Reloaded-Android-arm64.apk` and a SHA-256 sidecar.
 
-## Check the ARM64 compiler
+## Check the ARM64 port
 
-The game and SDK use the same floating-point conversion rules as the Apple Silicon port. Thanks to [John Bowling](https://github.com/johnbowling) for the [ARM64 fixes](https://github.com/madebyjordan/halo-3-reloaded/pull/18).
+The game and SDK share floating-point conversion rules and static object address handling with the Apple Silicon port. Thanks to [John Bowling](https://github.com/johnbowling) for the [ARM64 fixes](https://github.com/madebyjordan/halo-3-reloaded/pull/18).
 
-From the repository root, run the following with Clang and `llvm-objdump` on PATH. Set `HALO3_ANDROID_GAME_CLANG` to use a specific Clang binary. This checks the generated instructions and conversion edge cases without a device.
+From the repository root, run the following with Clang and `llvm-objdump` on PATH. Set `HALO3_ANDROID_GAME_CLANG` to use a specific Clang binary. This checks the generated instructions, conversion edge cases and 32-bit address storage for textures, tags and Bink audio without a device.
 
 ```bash
-python3 -I -B port/build/tests/test_arm64_fp.py
+python3 -I -B port/build/tests/test_arm64.py
 ```
 
 ## Check the installer

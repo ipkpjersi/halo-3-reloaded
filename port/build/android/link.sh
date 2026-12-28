@@ -30,3 +30,14 @@ printf '{ global: ANativeActivity_onCreate; local: *; };\n' > "$out/exports.ver"
   -o "$build/libhalo3.so" @"$out/objects.rsp" -landroid -llog -laaudio -lz -lm -ldl \
   -Wl,--allow-multiple-definition,--no-undefined,--no-dependent-libraries,-soname,libhalo3.so \
   -Wl,-z,max-page-size=16384,--build-id=sha1,--version-script="$out/exports.ver"
+
+# Reject an oversized image before packaging. Include the zero-filled storage
+# at the end of the library, which does not count towards its file size.
+read -r base end < <(llvm-nm --defined-only "$build/libhalo3.so" | awk '
+  $3 == "__ehdr_start" { base = $1 }
+  $3 == "_end" { end = $1 }
+  END { print base, end }')
+if [[ -z $base || -z $end ]] || (( 16#$end <= 16#$base || 16#$end - 16#$base > 0x10000000 )); then
+  echo "libhalo3.so does not fit the 256 MiB Xbox image window (0x$base to 0x$end)" >&2
+  exit 1
+fi

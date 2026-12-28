@@ -1,4 +1,4 @@
-"""Small CPU-only checks for the shared ARM64 pass and Android launcher."""
+"""CPU-only checks for the ARM64 compiler and Android game ABI."""
 
 import os
 from pathlib import Path
@@ -103,6 +103,22 @@ extern "C" float multiply(float x, float y, float z) {
             self.assertNotRegex(dump, r'\b(?:fmadd|fmla|[wx]18)\b')
             for opcode in ('fcvtzs', 'fcmp', 'fmul', 'fadd'):
                 self.assertRegex(dump, rf'\b{opcode}\b')
+
+
+class AndroidAddresses(unittest.TestCase):
+    def test_game_fields(self):
+        # Under the same LLP64 model as the game, Clang can evaluate the
+        # round trips through the real texture, tag and Bink headers.
+        repo = BUILD.parents[1]
+        ir = subprocess.check_output([
+            CLANG, '--target=aarch64-pc-windows-msvc-elf', '-std=c++17', '-O2',
+            '-nostdinc', '-Iinclude', '-Iport/sdk/include', '-Iport/sdk/xbox-api/include',
+            '-DPORT_ANDROID=1', '-DHALO3_64BIT=1', '-fno-exceptions', '-fno-rtti',
+            '-Wno-microsoft-enum-forward-reference', '-S', '-emit-llvm',
+            str(BUILD / 'tests/android_addresses.cpp'), '-o', '-',
+        ], cwd=repo, text=True)
+        self.assertRegex(ir, r'@check_addresses\(\)[^}]*ret i32 0')
+        self.assertNotIn('llvm.trap', ir)
 
 
 if __name__ == '__main__':
