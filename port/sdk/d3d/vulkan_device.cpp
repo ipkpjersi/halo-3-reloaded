@@ -16143,7 +16143,9 @@ bool xe_bind(const s_gpu_pipeline *pipeline, const s_port_vk_draw *draw, const x
 // run. On Vulkan, the saved graphics keys (installed and locally observed) are built by the workers once the game has
 // registered both their shaders (xe_replay_promote): the loading map's own, not every key of every map ever played
 // (thousands of pipelines no draw of this map uses: on AMD without ReBAR their code filled the driver's CPU-visible
-// VRAM until descriptor pools and pipelines failed). A draw that arrives early moves its exact key to the front.
+// VRAM until descriptor pools and pipelines failed). A draw that arrives before a worker has started its exact key
+// builds it at once, as it does a part. What the workers take first is prewarm_next's order (pipeline_prewarm.h): the
+// loading map's keys, then its other parts, then optimized links; the keys of other maps only when nothing else waits.
 enum e_xe_part {
     k_xe_part_vertex_input,
     k_xe_part_pre_rasterization,
@@ -16183,18 +16185,12 @@ struct s_xe_optimize {
 // thread's, under the prewarm monitor)
 t_list<s_xe_optimize> g_xe_optimize_later;
 
-enum e_xe_replay_status {
-    k_xe_replay_queued,
-    k_xe_replay_building,
-    k_xe_replay_done,
-};
-
 struct s_xe_replay {
     s_xe_pipeline_key key;
     s_xe_library *parts[4];
     uint32_t vertex_module, pixel_module;
     s_gpu_pipeline *pipeline;
-    uint32_t status; // e_xe_replay_status, under the monitor
+    uint32_t status; // e_xe_replay_status (pipeline_prewarm.h), under the monitor
     uint32_t next;   // hash collision chain, index + 1
     // without pipeline libraries: the next job with the same vertex / pixel shader (index + 1), and whether the
     // registration of both its shaders moved it to the front (s_prewarm::promoted)
@@ -16237,10 +16233,10 @@ s_map g_xe_async_index;                // hash -> head of collision chain (g_xe_
 void xe_key_cache_load();
 void xe_replay_promote(uint32_t xenos);
 void xe_key_cache_write(s_xe_key_file_header *file);
-s_gpu_pipeline *xe_replay_build(const s_xe_replay &job);
+s_gpu_pipeline *xe_replay_build(const s_xe_replay &job, bool worker = true);
 
 struct s_prewarm {
-    uint32_t replay_head, replay_built, replay_used;
+    uint32_t replay_head, replay_built, replay_used, replay_drawn; // drawn: built by the draw itself
     uint32_t seed_count;
     s_xe_replay *replay_urgent;
     s_xe_key_file_header *key_save;
@@ -16384,20 +16380,35 @@ void xe_library_finish(s_xe_library *library, gpu_pipeline_handle handle, bool w
     prewarm_unlock();
 }
 
+// What the workers could do now (under the monitor).
+s_prewarm_pending prewarm_pending()
+{
+    const s_prewarm &p = g_prewarm;
+    s_prewarm_pending work = {};
+    work.draw_key = p.replay_urgent != 0;
+    work.skipped_draw = p.async_head < p.async.count;
+    work.key_save = p.key_save != 0;
+    work.draw_part = p.urgent.count != 0;
+    work.map_key = p.promoted_head < p.promoted.count;
+    work.map_part = p.queue_head < p.queue.count;
+    work.cache_save = p.save_requested != 0;
+    work.optimize = p.optimize_head < p.optimize.count;
+    work.other_key = p.replay_head < g_xe_replay.count;
+    return work;
+}
+
 void prewarm_worker(void *)
 {
     port_gpu_thread_set_low_priority();
     s_prewarm &p = g_prewarm;
     port_gpu_monitor_lock(p.monitor);
     for (;;) {
-        while (!p.quit && p.urgent.count == 0 && p.queue_head == p.queue.count && !p.save_requested &&
-               p.replay_urgent == 0 && p.replay_head == g_xe_replay.count && p.key_save == 0 &&
-               p.promoted_head == p.promoted.count &&
-               p.optimize_head == p.optimize.count && p.async_head == p.async.count)
+        e_prewarm_work work = k_prewarm_idle;
+        while (!p.quit && (work = prewarm_next(prewarm_pending())) == k_prewarm_idle)
             port_gpu_monitor_wait(p.monitor);
         if (p.quit)
             break;
-        if (p.replay_urgent == 0 && p.async_head < p.async.count) { // a skipped draw's pipeline, before the prewarm
+        if (work == k_prewarm_skipped_draw) {
             s_xe_replay &job = *p.async.items[p.async_head++];
             if (p.async_head == p.async.count)
                 p.async_head = p.async.count = 0;
@@ -16409,7 +16420,7 @@ void prewarm_worker(void *)
             job.status = k_xe_replay_done;
             continue;
         }
-        if (p.key_save != 0 && p.replay_urgent == 0) {
+        if (work == k_prewarm_key_save) {
             s_xe_key_file_header *file = p.key_save;
             p.key_save = 0;
             p.key_saving = true;
@@ -16418,15 +16429,13 @@ void prewarm_worker(void *)
             port_gpu_monitor_lock(p.monitor);
             continue;
         }
-        if (p.replay_urgent != 0 ||
-            (p.urgent.count == 0 && (p.promoted_head < p.promoted.count || p.replay_head < g_xe_replay.count))) {
-            // a draw's key, then the loading map's keys, then the rest in file order
-            s_xe_replay &job = p.replay_urgent != 0                 ? *p.replay_urgent
-                               : p.promoted_head < p.promoted.count ? *p.promoted.items[p.promoted_head++]
-                                                                    : g_xe_replay.items[p.replay_head++];
+        if (work == k_prewarm_draw_key || work == k_prewarm_map_key || work == k_prewarm_other_key) {
+            s_xe_replay &job = work == k_prewarm_draw_key  ? *p.replay_urgent
+                               : work == k_prewarm_map_key ? *p.promoted.items[p.promoted_head++]
+                                                           : g_xe_replay.items[p.replay_head++];
             p.replay_urgent = 0;
             if (job.status != k_xe_replay_queued)
-                continue;
+                continue; // built already, or a draw took it
             job.status = k_xe_replay_building;
             port_gpu_monitor_unlock(p.monitor);
             s_gpu_pipeline *pipeline = xe_replay_build(job);
@@ -16439,9 +16448,10 @@ void prewarm_worker(void *)
             port_gpu_monitor_broadcast(p.monitor);
             continue;
         }
-        if (p.urgent.count != 0 || p.queue_head < p.queue.count) {
-            // what a draw is waiting for first (HALO3_PIPELINE_ASYNC: the newest), then in the order shaders came
-            s_xe_library *library = p.urgent.count != 0 ? p.urgent.items[--p.urgent.count] : p.queue.items[p.queue_head++];
+        if (work == k_prewarm_draw_part || work == k_prewarm_map_part) {
+            // (HALO3_PIPELINE_ASYNC: the newest first), then in the order shaders came
+            s_xe_library *library = work == k_prewarm_draw_part ? p.urgent.items[--p.urgent.count]
+                                                                : p.queue.items[p.queue_head++];
             library->urgent = 0;
             if (p.queue_head == p.queue.count)
                 p.queue_head = p.queue.count = 0;
@@ -16455,7 +16465,7 @@ void prewarm_worker(void *)
             port_gpu_monitor_lock(p.monitor);
             continue;
         }
-        if (p.save_requested) { // pipeline_cache_save, once no part is waiting
+        if (work == k_prewarm_cache_save) { // pipeline_cache_save, once nothing of the map is waiting
             p.save_requested = 0;
             p.saving = 1;
             port_gpu_monitor_unlock(p.monitor);
@@ -17314,30 +17324,62 @@ void xe_key_cache_save(bool wait)
         xe_key_cache_write(file);
 }
 
-s_gpu_pipeline *xe_replay_build(const s_xe_replay &job)
+s_gpu_pipeline *xe_replay_build(const s_xe_replay &job, bool worker)
 {
-    return g_xe_libraries_on ? xe_link_parts(job.parts, job.key.state, true)
+    return g_xe_libraries_on ? xe_link_parts(job.parts, job.key.state, worker)
                              : xe_pipeline_monolithic(job.key.kind, job.vertex_module, job.pixel_module,
                                                       job.key.extra, job.key.state);
 }
 
+// On Linux the drawing thread also owns the event pump: a frame that builds or waits for many pipelines keeps it going.
 void xe_replay_pump()
 {
     if (!g_record_worker && g_window && !__atomic_load_n(&g_window_closed, __ATOMIC_ACQUIRE) && !port_window_pump())
         window_close_and_exit("the window was closed; exiting\n");
-    Sleep(1);
 }
 
-// Prioritize the exact pipeline a draw needs. Other startup keys can keep compiling
+// A saved key no worker has started, built by the draw that needs it. The workers keep to the keys after it meanwhile.
+// Called with the monitor held; returns without it. 0: it could not be made.
+s_gpu_pipeline *xe_replay_draw(s_xe_replay *job, long long stats_started)
+{
+    job->status = k_xe_replay_building;
+    if (job->promoted)
+        g_prewarm.promoted_pending--; // a worker that comes to it passes over it
+    prewarm_unlock();
+    const long long started = g_frame_trace.on ? frame_stats_now() : 0;
+    s_gpu_pipeline *pipeline = xe_replay_build(*job, false);
+    prewarm_lock();
+    job->status = k_xe_replay_done; // job->pipeline stays 0: the runtime pipeline table owns it
+    if (pipeline != 0) {
+        g_prewarm.replay_used++;
+        g_prewarm.replay_drawn++;
+    }
+    prewarm_unlock();
+    if (pipeline != 0)
+        pipeline_stats_end(stats_started);
+    if (started != 0) {
+        char text[112];
+        snprintf(text, sizeof(text), "ftrace replay: frame %u built an observed link in %.2f ms on the draw thread\n",
+                 g_presented, frame_stats_ms(started, frame_stats_now()));
+        port_write_error(text);
+    }
+    xe_replay_pump();
+    return pipeline;
+}
+
+// The exact pipeline a draw needs, from its saved key. Other startup keys can keep compiling
 // independently, including when the first 3D scene becomes visible.
 s_gpu_pipeline *xe_replay_take(s_xe_replay *job, bool allow_defer, bool *pending, long long stats_started)
 {
     prewarm_lock();
-    if (job->status == k_xe_replay_queued) {
-        g_prewarm.replay_urgent = job;
-        port_gpu_monitor_broadcast(g_prewarm.monitor);
-    }
-    if (allow_defer && job->status != k_xe_replay_done) {
+    const e_prewarm_draw action = prewarm_draw((e_xe_replay_status)job->status, allow_defer);
+    if (action == k_prewarm_draw_build)
+        return xe_replay_draw(job, stats_started);
+    if (action == k_prewarm_draw_skip) {
+        if (job->status == k_xe_replay_queued) {
+            g_prewarm.replay_urgent = job;
+            port_gpu_monitor_broadcast(g_prewarm.monitor);
+        }
         g_prewarm.deferred++;
         *pending = true;
         prewarm_unlock();
@@ -17352,9 +17394,9 @@ s_gpu_pipeline *xe_replay_take(s_xe_replay *job, bool allow_defer, bool *pending
             port_gpu_monitor_wait(g_prewarm.monitor);
             continue;
         }
-        // On Linux the drawing thread also owns the event pump.
         prewarm_unlock();
         xe_replay_pump();
+        Sleep(1);
         prewarm_lock();
     }
     s_gpu_pipeline *pipeline = job->pipeline;
@@ -17466,9 +17508,10 @@ const char *pipeline_prewarm_status()
     if (g_xe_link_layout_monitor != 0) {
         const size_t length = strlen(text);
         snprintf(text + length, sizeof(text) - length,
-                 "; observed links %u queued, %u built, %u used; %u map keys promoted (%u pending); %u keys saved",
+                 "; observed links %u queued, %u built, %u used; %u map keys promoted (%u pending); %u keys saved; "
+                 "%u links built by the draw",
                  g_xe_replay.count - p.replay_head, p.replay_built, p.replay_used, p.promoted.count,
-                 p.promoted_pending, p.key_saved);
+                 p.promoted_pending, p.key_saved, p.replay_drawn);
     }
     prewarm_unlock();
     return text;
@@ -17607,7 +17650,7 @@ s_gpu_pipeline *xe_pipeline(uint32_t kind, const s_shader_pack_xenos *vs, const 
     // never a draw that exports memory: what it writes would be lost, not only late
     const bool defer = g_xe_async && g_prewarm.monitor != 0 && !exports;
     if (replay != 0) {
-        // a saved key the workers have not reached yet: they take it next either way
+        // a saved key: a worker built it, is building it (waited for), or has not reached it (built here)
         pipeline = xe_replay_take(replay, defer, &pending, started);
         if (pending)
             return 0;
