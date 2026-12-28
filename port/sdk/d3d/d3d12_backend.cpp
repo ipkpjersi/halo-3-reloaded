@@ -364,6 +364,16 @@ struct s_occlusion_record {
     uint32_t query_count;
 };
 
+// Optional probe only. The query tail is shared with compute detail, never both
+// in one run. Keep pairs separate from the normal pass timestamps.
+struct s_draw_trace {
+    struct s_draw {
+        uint32_t vs[4], ps[4], pass;
+    } draws[dx12_timing::query_limit / 2];
+    uint32_t count;
+    bool overflow;
+};
+
 struct s_frame {
     ID3D12CommandAllocator *allocator;
     ID3D12GraphicsCommandList *list;
@@ -396,6 +406,7 @@ struct s_frame {
     port_profile_pass passes[PORT_PROFILE_PASSES];
     uint32_t pass_count, pass_capacity;
     dx12_timing::trace *dispatch_detail;
+    s_draw_trace *draw_detail;
     bool pass_attempted, pass_active, pass_overflow, full_profile;
     uint32_t acquired_image;
 };
@@ -502,6 +513,7 @@ struct s_d3d12 {
     // frames
     s_frame frames[GPU_FRAMES_MAX];
     s_frame *pass_frame; // null outside a sampled command list
+    s_frame *draw_frame; // a sparse sample of Xenos draws in an offline probe
     uint32_t frame_count, frame_index, frame_serial;
     uint32_t recording;
     uint32_t list_serial[k_list_kinds];
@@ -2644,6 +2656,10 @@ void prepare_pass_timing(s_d3d12 *d, s_frame &f)
 {
     f.pass_count = 0;
     if (f.dispatch_detail) f.dispatch_detail->count = 0;
+    if (f.draw_detail) {
+        f.draw_detail->count = 0;
+        f.draw_detail->overflow = false;
+    }
     f.pass_overflow = false;
     f.full_profile = port_profile_enabled() != 0;
     const bool sample = f.full_profile || (f.serial % 300u == 0 && port_diag_enabled());
@@ -2653,7 +2669,9 @@ void prepare_pass_timing(s_d3d12 *d, s_frame &f)
         desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
         const char *option = getenv("HALO3_DX12_DISPATCH_TIMING");
         const bool detail = option && !strcmp(option, "1") && getenv("HALO3_BENCHMARK_PASSES");
-        desc.Count = dx12_timing::query_base + (detail ? dx12_timing::query_limit : 0);
+        const char *draw_option = getenv("HALO3_DX12_DRAW_TIMING");
+        const bool draws = !detail && draw_option && !strcmp(draw_option, "1") && getenv("HALO3_PROBE_MAP");
+        desc.Count = dx12_timing::query_base + (detail || draws ? dx12_timing::query_limit : 0);
         ID3D12QueryHeap *heap = nullptr;
         if (SUCCEEDED(d->device->lpVtbl->CreateQueryHeap(d->device, &desc, IID_ID3D12QueryHeap, (void **)&heap))) {
             s_buffer *readback = buffer_make(d, desc.Count * 8u, k_gpu_buffer_transfer_dst, k_gpu_memory_readback);
@@ -2663,6 +2681,8 @@ void prepare_pass_timing(s_d3d12 *d, s_frame &f)
                 f.timestamp_heap = heap;
                 f.timestamp_readback = readback;
                 f.pass_capacity = PORT_PROFILE_PASSES;
+                if (draws)
+                    f.draw_detail = (s_draw_trace *)calloc(1, sizeof(s_draw_trace));
                 if (detail) {
                     f.dispatch_detail = (dx12_timing::trace *)calloc(1, sizeof(dx12_timing::trace));
                     const char *shaders = getenv("HALO3_DX12_SHADER_TIMING");
@@ -2675,6 +2695,7 @@ void prepare_pass_timing(s_d3d12 *d, s_frame &f)
         }
     }
     d->pass_frame = sample && f.pass_capacity ? &f : nullptr;
+    d->draw_frame = f.draw_detail && f.full_profile && f.serial % 60u == 0 ? &f : nullptr;
 }
 
 // The renderer closes attachments before a transfer or compute helper. Only
@@ -2713,6 +2734,65 @@ void count_draw(s_d3d12 *d)
     s_frame *f = d->pass_frame;
     if (f && f->pass_active)
         ++f->passes[f->pass_count].draws;
+}
+
+// Timestamp only the draw itself. These diagnostic frames can run more
+// slowly, so their serials are logged for exclusion from throughput numbers.
+struct s_timed_draw {
+    s_frame *frame;
+    explicit s_timed_draw(s_d3d12 *d) : frame(d->draw_frame)
+    {
+        if (!frame) return;
+        auto &trace = *frame->draw_detail;
+        if (!frame->pass_active || trace.count >= dx12_timing::query_limit / 2) {
+            trace.overflow = true;
+            frame = nullptr;
+            return;
+        }
+        auto &draw = trace.draws[trace.count];
+        const auto &key = d->bind[k_gpu_bind_graphics].pipeline->entry->key;
+        memcpy(draw.vs, key.digests[0], sizeof(draw.vs));
+        memcpy(draw.ps, key.digests[1], sizeof(draw.ps));
+        draw.pass = frame->pass_count;
+        frame->list->lpVtbl->EndQuery(frame->list, frame->timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP,
+                                      dx12_timing::query_base + 2 * trace.count);
+    }
+    ~s_timed_draw()
+    {
+        if (!frame) return;
+        frame->list->lpVtbl->EndQuery(frame->list, frame->timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP,
+                                      dx12_timing::query_base + 2 * frame->draw_detail->count + 1);
+        ++frame->draw_detail->count;
+    }
+};
+
+static void report_draws(s_d3d12 *d, const s_frame &f, const uint64_t *stamps)
+{
+    const auto &trace = *f.draw_detail;
+    const uint64_t *pairs = stamps + dx12_timing::query_base;
+    bool valid = !trace.overflow && !f.pass_overflow;
+    for (uint32_t i = 0; valid && i < trace.count; ++i) {
+        const uint32_t pass = trace.draws[i].pass;
+        valid = pass < f.pass_count && pairs[2 * i] >= stamps[2 + 2 * pass] &&
+                pairs[2 * i + 1] >= pairs[2 * i] && pairs[2 * i + 1] <= stamps[3 + 2 * pass];
+    }
+    log_text(d, "dx12-draws %u %u %u", f.serial, trace.count, valid ? 1u : 0u);
+    if (!valid) return;
+    // Collapse adjacent draws of the same shader pair within a pass.
+    for (uint32_t i = 0; i < trace.count;) {
+        const auto &draw = trace.draws[i];
+        const auto &p = f.passes[draw.pass];
+        const uint32_t start = i;
+        uint64_t elapsed = 0;
+        do {
+            elapsed += pairs[2 * i + 1] - pairs[2 * i];
+            ++i;
+        } while (i < trace.count && !memcmp(&draw, &trace.draws[i], sizeof(draw)));
+        const auto *v = draw.vs, *s = draw.ps;
+        log_text(d, "dx12-draw %u %u %ux%u %u %llu %08x%08x%08x%08x %08x%08x%08x%08x", f.serial, draw.pass,
+                 p.width, p.height, i - start, (unsigned long long)(elapsed * 1.e9 / d->timestamp_frequency + 0.5),
+                 v[0], v[1], v[2], v[3], s[0], s[1], s[2], s[3]);
+    }
 }
 
 void read_pass_times(s_d3d12 *d, s_frame &f, const uint64_t *stamps)
@@ -2777,6 +2857,8 @@ gpu_result frame_begin(s_d3d12 *d)
             d->stats.timed_pass_us = d->stats.timed_pass_draws = 0;
             if (frame.pass_count)
                 read_pass_times(d, frame, stamps);
+            if (frame.draw_detail && frame.draw_detail->count)
+                report_draws(d, frame, stamps);
         }
         if (port_diag_enabled() && d->stats.gpu_frame_ms >= 0 && d->stats.gpu_frame_ms < 1000000.0f)
             PD_MAX(PM_GPU_WORST_US, (unsigned)(d->stats.gpu_frame_ms * 1000.0f));
@@ -2846,6 +2928,10 @@ gpu_result frame_end(s_d3d12 *d, uint32_t wait)
         list->lpVtbl->EndQuery(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
         list->lpVtbl->ResolveQueryData(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2 + 2 * frame.pass_count,
                                        frame.timestamp_readback->resource, 0);
+        if (frame.draw_detail && frame.draw_detail->count)
+            list->lpVtbl->ResolveQueryData(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP,
+                                           dx12_timing::query_base, 2 * frame.draw_detail->count,
+                                           frame.timestamp_readback->resource, 8u * dx12_timing::query_base);
         if (frame.dispatch_detail && frame.dispatch_detail->count)
             list->lpVtbl->ResolveQueryData(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP,
                                            dx12_timing::query_base, frame.dispatch_detail->count,
@@ -2853,6 +2939,7 @@ gpu_result frame_end(s_d3d12 *d, uint32_t wait)
         frame.timestamps_written = 1;
     }
     d->pass_frame = nullptr;
+    d->draw_frame = nullptr;
     flush_barriers(d, list);
     d->recording = 0;
     // the upload list first, in a submission of its own (buffers decay to COMMON between them)
@@ -3430,6 +3517,7 @@ void draw_indexed(s_d3d12 *d, uint32_t index_count, uint32_t instance_count, uin
         d->index_valid = 1;
     }
     count_draw(d);
+    s_timed_draw timer(d);
     list->lpVtbl->DrawIndexedInstanced(list, index_count, instance_count, first_index, vertex_offset, first_instance);
 }
 
@@ -3441,6 +3529,7 @@ bool draw(s_d3d12 *d, uint32_t vertex_count, uint32_t instance_count, uint32_t f
     }
     if (ID3D12GraphicsCommandList *list = prepare(d, k_gpu_bind_graphics, "gpu_cmd_draw")) {
         count_draw(d);
+        s_timed_draw timer(d);
         list->lpVtbl->DrawInstanced(list, vertex_count, instance_count, first_vertex, first_instance);
         return true;
     }
@@ -6193,6 +6282,7 @@ void backend_destroy(s_d3d12 *d)
         release(frame.occlusion_heap);
         release(frame.timestamp_heap);
         free(frame.dispatch_detail);
+        free(frame.draw_detail);
         buffer_release(d, frame.occlusion_readback);
         buffer_release(d, frame.timestamp_readback);
         buffer_release(d, frame.staging);
