@@ -22,10 +22,12 @@
 // The destination's format is the image's own (R16G16B16A16_UNORM, R8G8B8A8_UNORM or B8G8R8A8_UNORM): the storage
 // write is untyped (shaderStorageImageWriteWithoutFormat).
 
+#ifndef COPY_PWL
 #include "helper_binding.hlsli"
 
 XE_VK([[vk::binding(0, 0)]]) Texture2D<float4> source : register(t0);
 XE_VK([[vk::binding(1, 0)]] [[vk::image_format("unknown")]]) RWTexture2D<float4> destination : register(u0);
+#endif
 
 float pwl_to_linear(float gamma)
 {
@@ -67,6 +69,7 @@ float4 convert_pwl(float4 color)
     return color;
 }
 
+#ifndef COPY_PWL
 [RootSignature(XE_HELPER_ROOT_SIGNATURE)]
 #ifdef __spirv__
 [numthreads(16, 8, 1)]
@@ -88,3 +91,4 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     destination[id.xy] = convert_pwl(source.Load(int3(id.xy, 0)));
 }
+#endif

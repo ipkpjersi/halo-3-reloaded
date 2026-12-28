@@ -2834,6 +2834,22 @@ bool can_exchange_resolve_images()
     return g_vk || g_gpu->caps.kind == k_gpu_backend_d3d12;
 }
 
+// These DX12 surfaces only need storage for colour-space conversion.
+// The graphics copy path can write them through their render-target view.
+// Keep the compute usage on scratch images and floating-point scale targets.
+bool dx12_color_conversion(uint32_t format)
+{
+    return g_gpu->caps.kind == k_gpu_backend_d3d12 &&
+           (format == k_gpu_format_r16g16b16a16_unorm || format == k_gpu_format_b8g8r8a8_unorm ||
+            format == k_gpu_format_r8g8b8a8_unorm || format == k_gpu_format_a2b10g10r10_unorm);
+}
+
+bool color_conversion_destination(const s_gpu_image_desc &desc)
+{
+    return (desc.usage & k_gpu_image_storage) ||
+           ((desc.usage & k_gpu_image_color_attachment) && dx12_color_conversion(desc.format));
+}
+
 // Direct3D 11 creates both shader-resource and depth-stencil views for
 // every depth image. This does not grant it colour snapshot support.
 bool can_exchange_shadow_maps()
@@ -3156,11 +3172,11 @@ s_target_entry *target_for(const s_port_vk_surface *surface)
         // a 2_10_10_10 surface may read a 7e3 logical target (logical_sync)
         if (g_storage_a2b10g10r10 < 0)
             g_storage_a2b10g10r10 = gpu_format_storage(g_gpu, k_gpu_format_a2b10g10r10_unorm) ? 1 : 0;
-        if (g_storage_a2b10g10r10 > 0)
+        if (g_storage_a2b10g10r10 > 0 && !dx12_color_conversion(host_format))
             desc.usage |= k_gpu_image_storage;
     }
     if (!surface->depth && texel_layout(surface->d3d_format) == k_xenos_format_8_8_8_8 &&
-        gpu_format_storage(g_gpu, host_format)) {
+        !dx12_color_conversion(host_format) && gpu_format_storage(g_gpu, host_format)) {
         // an 8_8_8_8 surface may read a shared logical target of the other color space (logical_sync, gpu_cmd_convert_pwl)
         desc.usage |= k_gpu_image_storage;
     }
@@ -10136,8 +10152,15 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                     source->host_width == image_w && source->host_height == image_h) {
                     s_gpu_image_desc rt;
                     gpu_image_get_desc(g_gpu, source->image, &rt);
-                    if ((rt.usage & image_desc.usage) == image_desc.usage)
+                    // Match a graphics-only backing when the views can be exchanged.
+                    // image_desc retains the original compute-capable fallback.
+                    if (dx12_color_conversion(current.format) && !(rt.usage & k_gpu_image_storage) &&
+                        (rt.usage & k_gpu_image_color_attachment))
+                        current.usage &= ~k_gpu_image_storage;
+                    if ((rt.usage & current.usage) == current.usage)
                         current.usage |= k_gpu_image_color_attachment;
+                    else
+                        current = image_desc;
                 }
                 if (can_exchange_shadow_maps() && depth && source->logical_target == k_shadow_map_logical_target)
                     current.usage |= k_gpu_image_depth_stencil_attachment; // hand_over_shadow_map draws into it
@@ -10247,7 +10270,7 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                             const uint32_t os = owner_7e3->scale != 0 ? owner_7e3->scale : g_res_scale;
                             s_gpu_image_desc dst_desc = {};
                             gpu_image_get_desc(g_gpu, entry->image, &dst_desc);
-                            if ((dst_desc.usage & k_gpu_image_storage) != 0 &&
+                            if (color_conversion_destination(dst_desc) &&
                                 dst_desc.format == k_gpu_format_a2b10g10r10_unorm &&
                                 dst_desc.view_type == k_gpu_view_2d && dst_desc.mip_levels == 1 &&
                                 dst_desc.array_layers == 1 &&
@@ -10270,7 +10293,7 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                             const uint32_t os = owner_pwl->scale != 0 ? owner_pwl->scale : g_res_scale;
                             s_gpu_image_desc dst_desc = {};
                             gpu_image_get_desc(g_gpu, entry->image, &dst_desc);
-                            if ((dst_desc.usage & k_gpu_image_storage) != 0 &&
+                            if (color_conversion_destination(dst_desc) &&
                                 dst_desc.format == source->host_format &&
                                 dst_desc.view_type == k_gpu_view_2d && dst_desc.mip_levels == 1 &&
                                 dst_desc.array_layers == 1 &&

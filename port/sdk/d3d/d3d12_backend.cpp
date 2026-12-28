@@ -37,6 +37,7 @@
 
 #include "edram_7e3_dxil.h"
 #include "pwl_convert_dxil.h"
+#include "d3d12_color_dxil.h"
 #include "depth_pack_dxil.h"
 #include "display_gamma_dxil.h"
 #include "resolve_scale_dxil.h"
@@ -1765,11 +1766,19 @@ s_image *image_make(s_d3d12 *d, const s_gpu_image_desc *in)
         refresh_memory_budget(d);
     const D3D12_HEAP_PROPERTIES heap = heap_properties(D3D12_HEAP_TYPE_DEFAULT);
     HRESULT result = S_FALSE;
+    // Hint the common clears using the typed view format, including for
+    // typeless depth resources. The commands still supply the actual value.
+    D3D12_CLEAR_VALUE clear = {};
+    clear.Format = internal.format;
+    if (flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
+        clear.DepthStencil.Depth = 1.0f;
+    const bool attachment = (desc.usage & (k_gpu_image_color_attachment | k_gpu_image_depth_stencil_attachment)) != 0;
     if (!flags && desc.usage == (k_gpu_image_sampled | k_gpu_image_transfer_dst))
         result = place_resource(d, resource, image->placement, &image->resource);
     if (result == S_FALSE)
         result = d->device->lpVtbl->CreateCommittedResource(d->device, &heap, D3D12_HEAP_FLAG_NONE, &resource,
-                                                            D3D12_RESOURCE_STATE_COMMON, 0, IID_ID3D12Resource,
+                                                            D3D12_RESOURCE_STATE_COMMON, attachment ? &clear : nullptr,
+                                                            IID_ID3D12Resource,
                                                             (void **)&image->resource);
     if (FAILED(result)) {
         note_memory_failure(d, result);
@@ -3967,6 +3976,9 @@ void readback(s_d3d12 *d, s_render_target *target)
 enum e_copy_pass {
     k_copy_color = 0,
     k_copy_present,
+    k_copy_pwl_decode,
+    k_copy_pwl_encode,
+    k_copy_7e3,
     k_copy_depth,
     k_copy_stencil,
     k_copy_depth_stencil, // (options: stencil_reference)
@@ -3984,9 +3996,12 @@ s_pso_entry *copy_pass(s_d3d12 *d, uint32_t pass, DXGI_FORMAT format, uint32_t b
         const uint8_t *code;
         size_t size;
     };
-    static const s_code k_pixel[5] = {
+    static const s_code k_pixel[] = {
         { k_d3d12_copy_color_dxil, sizeof(k_d3d12_copy_color_dxil) },
         { k_d3d12_copy_present_dxil, sizeof(k_d3d12_copy_present_dxil) },
+        { k_d3d12_copy_pwl_decode_dxil, sizeof(k_d3d12_copy_pwl_decode_dxil) },
+        { k_d3d12_copy_pwl_encode_dxil, sizeof(k_d3d12_copy_pwl_encode_dxil) },
+        { k_d3d12_copy_7e3_dxil, sizeof(k_d3d12_copy_7e3_dxil) },
         { k_d3d12_copy_depth_dxil, sizeof(k_d3d12_copy_depth_dxil) },
         { k_d3d12_copy_stencil_dxil, sizeof(k_d3d12_copy_stencil_dxil) },
         { k_d3d12_copy_depth_stencil_dxil, sizeof(k_d3d12_copy_depth_stencil_dxil) },
@@ -4012,7 +4027,7 @@ s_pso_entry *copy_pass(s_d3d12 *d, uint32_t pass, DXGI_FORMAT format, uint32_t b
     desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
     desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     desc.SampleDesc.Count = 1;
-    if (pass == k_copy_color || pass == k_copy_present) {
+    if (pass < k_copy_depth) {
         desc.NumRenderTargets = 1;
         desc.RTVFormats[0] = format;
     } else {
@@ -4042,7 +4057,7 @@ s_pso_entry *copy_pass(s_d3d12 *d, uint32_t pass, DXGI_FORMAT format, uint32_t b
             }
         }
     }
-    if (pass == k_copy_color || pass == k_copy_present) {
+    if (pass < k_copy_depth) {
         D3D12_DEPTH_STENCILOP_DESC *faces[2] = { &desc.DepthStencilState.FrontFace, &desc.DepthStencilState.BackFace };
         for (uint32_t f = 0; f < 2; f++) {
             faces[f]->StencilFailOp = faces[f]->StencilDepthFailOp = faces[f]->StencilPassOp = D3D12_STENCIL_OP_KEEP;
@@ -5554,11 +5569,42 @@ void op_cmd_readback(s_gpu_backend *gpu, s_gpu_render_target *target) { readback
 // HALO3_D3D12_DEBUG, the debug layer's messages say what happened.
 void op_cmd_checkpoint(s_gpu_backend *, const void *) {}
 
+// The same transfer functions as the compute path, without making the
+// destination render target switch to unordered access for the conversion.
+bool draw_color_conversion(s_d3d12 *d, s_image *from, s_image *to, e_copy_pass kind)
+{
+    if (!from || from == to || to->rtv == k_none || from->view.descriptor == k_none)
+        return false;
+    const char *name = kind == k_copy_7e3 ? "draw_reinterpret_7e3" : "draw_convert_pwl";
+    ID3D12GraphicsCommandList *list = recording_list(d, name);
+    if (!list) return false;
+    s_pso_entry *pass = copy_pass(d, kind, format_of(to->internal_format).format, 0);
+    if (!pass) return false;
+    if (d->rendering) end_rendering(d);
+    // The PWL kernel clips against both extents. The 7e3 kernel covers the destination.
+    const uint32_t width = kind != k_copy_7e3 && from->desc.width < to->desc.width ? from->desc.width : to->desc.width;
+    const uint32_t height = kind != k_copy_7e3 && from->desc.height < to->desc.height ? from->desc.height : to->desc.height;
+    s_timed_pass timer{begin_timing(d, name, width, height, to->desc.format)};
+    image_state(d, from, k_state_shader_read);
+    image_state(d, to, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    flush_barriers(d, list);
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv = pool_cpu(&d->rtvs, to->rtv);
+    list->lpVtbl->OMSetRenderTargets(list, 1, &rtv, 0, nullptr);
+    const D3D12_RECT rect = {0, 0, (int32_t)width, (int32_t)height};
+    const int32_t constants[12] = {};
+    return copy_draw(d, list, pass, &from->view, nullptr, constants, rect);
+}
+
 void op_cmd_reinterpret_7e3(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination)
 {
     s_image *to = image_of(destination);
     if (to == 0 || source == 0)
         return;
+    if (to->uav == k_none && to->rtv != k_none) {
+        if (!draw_color_conversion(self_of(gpu), image_of(source), to, k_copy_7e3))
+            log_text(self_of(gpu), "d3d12: 7e3 conversion draw failed");
+        return;
+    }
     helper_pass(self_of(gpu), k_helper_7e3, "gpu_cmd_reinterpret_7e3", image_of(source), &image_of(source)->view, 0, to,
                 0, to->desc.width, to->desc.height);
 }
@@ -5566,8 +5612,10 @@ void op_cmd_reinterpret_7e3(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image
 uint32_t op_cmd_convert_pwl(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination, uint32_t encode)
 {
     s_image *to = image_of(destination);
-    if (to == 0 || source == 0 || to->uav == k_none)
+    if (to == 0 || source == 0)
         return 0;
+    if (to->uav == k_none)
+        return draw_color_conversion(self_of(gpu), image_of(source), to, encode ? k_copy_pwl_encode : k_copy_pwl_decode);
     return helper_pass(self_of(gpu), encode ? k_helper_pwl_encode : k_helper_pwl_decode, "gpu_cmd_convert_pwl",
                        image_of(source), &image_of(source)->view, 0, to, 0, to->desc.width, to->desc.height)
                ? 1u : 0u;
