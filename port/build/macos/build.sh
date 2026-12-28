@@ -52,6 +52,7 @@ stale_game() {
   local src=$1 o=$2
   stale "$src" "$o" ||
     [[ ! -f ${o%.o}.raw || $here/compile_unit.sh -nt $o || $here/ir2macho.py -nt $o ||
+       $here/../arm64_fp.py -nt $o ||
        $here/game-renames.txt -nt $o || port/sdk/runtime/ms_libc_linux64.map -nt $o ]]
 }
 

@@ -3,7 +3,11 @@ file(GLOB android_extras CONFIGURE_DEPENDS "${HALO3_PORT}/probe/extra/*.cpp")
 target_sources(halo3_sdk PRIVATE ${android_extras})
 target_compile_options(halo3_sdk PRIVATE -iquote "${HALO3_PORT}/sdk")
 
-set(halo3_game_launcher bash "${HALO3_PORT}/build/game-compiler.sh" "${HALO3_ANDROID_GAME_CLANG}")
+find_program(HALO3_ANDROID_PYTHON NAMES python3 python NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+set(halo3_game_compiler "${HALO3_PORT}/build/android/game_compiler.py")
+set(halo3_game_launcher "${HALO3_ANDROID_PYTHON}" -I -B "${halo3_game_compiler}" "${HALO3_ANDROID_GAME_CLANG}")
+set_property(SOURCE ${halo3_sources} ${halo3_sdk_sources} ${android_extras} APPEND PROPERTY
+  OBJECT_DEPENDS "${halo3_game_compiler}" "${HALO3_PORT}/build/arm64_fp.py")
 set_target_properties(halo3_game halo3_sdk PROPERTIES POSITION_INDEPENDENT_CODE OFF
   C_COMPILER_LAUNCHER "${halo3_game_launcher}" CXX_COMPILER_LAUNCHER "${halo3_game_launcher}")
 set(halo3_object_list "")

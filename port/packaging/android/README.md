@@ -15,7 +15,7 @@ The APK contains no disc data or game shader packs. Imported files live in the e
 
 ## Build an APK
 
-Use a case-sensitive Linux checkout with Bash, CMake 3.24 or newer, Ninja, Git, zip, JDK 17, LLVM 22 or newer, Android SDK platform 35, Build Tools 35.0.0 and NDK r28c. Make sure the LLVM tools are on PATH as `clang`, `llvm-nm` and `llvm-objcopy`. The host uses the NDK compiler. Game and SDK objects use a separate Clang with the Microsoft ARM64 ABI and ELF output. Configuration checks that combination.
+Use a case-sensitive Linux checkout with Bash, CMake 3.24 or newer, Ninja, Git, zip, Python 3.8 or newer, JDK 17, LLVM 22 or newer, Android SDK platform 35, Build Tools 35.0.0 and NDK r28c. Make sure the LLVM tools are on PATH as `clang`, `llvm-nm` and `llvm-objcopy`. The host uses the NDK compiler. Game and SDK objects use a separate Clang with the Microsoft ARM64 ABI and ELF output. Configuration checks that combination.
 
 From the repository root, set `ANDROID_HOME` and `JAVA_HOME` to the SDK and JDK installations. Then run
 
@@ -30,6 +30,16 @@ cmake --build build-pc/android --target halo3_apk -j 1
 The `halo3` target links `libhalo3.so`. The `halo3_apk` target also compiles the launcher, aligns the uncompressed library for 16 KiB pages, signs with a local debug key and verifies `build-pc/android/halo3-debug.apk`. The APK build uses Git release tags and history. For a shallow checkout set `HALO3_VERSION` and a positive integer `HALO3_ANDROID_VERSION_CODE` explicitly.
 
 For a signed release use the `halo3_release_apk` target with a dedicated keystore. Provide `HALO3_ANDROID_KEYSTORE`, `HALO3_ANDROID_KEY_ALIAS`, `HALO3_ANDROID_KEYSTORE_PASS` and `HALO3_ANDROID_KEY_PASS` through the build environment. Keep credentials outside the checkout. The output is `Halo3-Reloaded-Android-arm64.apk` and a SHA-256 sidecar.
+
+## Check the ARM64 compiler
+
+The game and SDK use the same floating-point conversion rules as the Apple Silicon port. Thanks to [John Bowling](https://github.com/johnbowling) for the [ARM64 fixes](https://github.com/madebyjordan/halo-3-reloaded/pull/18).
+
+From the repository root, run the following with Clang and `llvm-objdump` on PATH. Set `HALO3_ANDROID_GAME_CLANG` to use a specific Clang binary. This checks the generated instructions and conversion edge cases without a device.
+
+```bash
+python3 -I -B port/build/tests/test_arm64_fp.py
+```
 
 ## Check the installer
 

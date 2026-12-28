@@ -110,6 +110,10 @@ if(HALO3_PORT_ARCH MATCHES "^(x86_64|aarch64)$")
 endif()
 if(HALO3_PORT_TARGET STREQUAL "android")
   set(halo3_game_triple aarch64-pc-windows-msvc-elf)
+  # The game sees Microsoft headers and ABI. Do not expose the NDK's __ANDROID__ to it.
+  list(APPEND halo3_defines PORT_ANDROID=1)
+  # Match the Apple silicon game build. SSE2 packed narrowing differs from scalar casts.
+  list(APPEND halo3_flags -fno-vectorize -fno-slp-vectorize)
   # Uncapped simulation measures frame deltas with QPC. Exclude time spent in
   # the background from that clock while host I/O and GPU deadlines keep ticking.
   set_property(SOURCE "${HALO3_REPO}/tu/blamlibxbox/main_time.cpp" APPEND PROPERTY
