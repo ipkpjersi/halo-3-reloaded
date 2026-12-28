@@ -14,6 +14,8 @@ struct job {
 struct trace {
     uint32_t count;
     job jobs[PORT_PROFILE_PASSES];
+    bool by_shader;
+    uint32_t digests[PORT_PROFILE_PASSES][4];
 };
 struct costs {
     uint64_t setup, to_copy, copy, ready, run, bytes;
@@ -58,7 +60,11 @@ inline bool summarize(port_profile_pass *passes, uint32_t &n, const trace &detai
         {"range_setup", "range_to_copy", "range_copy", "range_ready", "range_run"},
         {"fallback_setup", "fallback_to_copy", "fallback_copy", "fallback_ready", "fallback_run"}
     };
-    costs totals[3] = {};
+    // Use a bounded per-submission table, with no allocation on the render thread.
+    // Ordinary dispatch timing keeps its original three categories and format.
+    struct bucket { uint32_t id[4]; costs totals[3]; };
+    bucket modules[16] = {};
+    uint32_t module_count = detail.by_shader ? 0u : 1u;
     uint32_t kept = 0, used = 0;
     if (detail.count > query_limit || n > PORT_PROFILE_PASSES) return false;
     for (uint32_t i = 0; i < n; ++i) {
@@ -68,16 +74,33 @@ inline bool summarize(port_profile_pass *passes, uint32_t &n, const trace &detai
             continue;
         }
         const job &j = detail.jobs[i];
-        costs &c = totals[j.fallback ? 2 : j.copies ? 1 : 0];
+        uint32_t slot = 0;
+        if (detail.by_shader) {
+            const auto &id = detail.digests[i];
+            if (!(id[0] | id[1] | id[2] | id[3])) return false;
+            while (slot < module_count && memcmp(modules[slot].id, id, sizeof(id))) ++slot;
+            if (slot == module_count) {
+                if (module_count == sizeof(modules)/sizeof(modules[0])) return false;
+                memcpy(modules[module_count++].id, id, sizeof(id));
+            }
+        }
+        costs &c = modules[slot].totals[j.fallback ? 2 : j.copies ? 1 : 0];
         if (used != j.start || !accumulate(c, j, stamps + query_base, detail.count,
                                           stamps[2 + 2 * i], stamps[3 + 2 * i])) return false;
         used += 3 * j.copies + 2;
     }
     if (used != detail.count) return false;
-    for (uint32_t i = 0; i < 3; ++i) {
-        const costs &c = totals[i];
+    for (uint32_t block = 0; block < module_count * 3; ++block) {
+        const uint32_t i = block % 3;
+        const bucket &module = modules[block / 3];
+        const costs &c = module.totals[i];
         if (!c.calls) continue;
-        if (kept + 5 > PORT_PROFILE_PASSES) return false;
+        if (kept + 5 + (detail.by_shader ? 1u : 0u) > PORT_PROFILE_PASSES) return false;
+        if (detail.by_shader) {
+            // Zero-duration metadata for exactly the following five phase rows.
+            const auto &id = module.id;
+            passes[kept++] = {"dx12_cs_id", id[0], id[1], id[2], id[3], 0};
+        }
         const uint64_t parts[] = {c.setup, c.to_copy, c.copy, c.ready, c.run};
         const uint32_t bytes = c.copies ? (uint32_t)((c.bytes + c.copies / 2) / c.copies) : 0;
         for (uint32_t k = 0; k < 5; ++k) {

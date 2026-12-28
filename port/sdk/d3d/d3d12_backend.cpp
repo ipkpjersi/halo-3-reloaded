@@ -2656,8 +2656,12 @@ void prepare_pass_timing(s_d3d12 *d, s_frame &f)
                 f.timestamp_heap = heap;
                 f.timestamp_readback = readback;
                 f.pass_capacity = PORT_PROFILE_PASSES;
-                if (detail)
+                if (detail) {
                     f.dispatch_detail = (dx12_timing::trace *)calloc(1, sizeof(dx12_timing::trace));
+                    const char *shaders = getenv("HALO3_DX12_SHADER_TIMING");
+                    if (f.dispatch_detail)
+                        f.dispatch_detail->by_shader = shaders && !strcmp(shaders, "1");
+                }
             } else {
                 release(heap);
             }
@@ -3441,9 +3445,16 @@ void dispatch(s_d3d12 *d, uint32_t x, uint32_t y, uint32_t z)
     } else {
         detail = nullptr;
     }
-    if (ID3D12GraphicsCommandList *list = prepare(d, k_gpu_bind_compute, "gpu_cmd_dispatch", detail))
+    if (ID3D12GraphicsCommandList *list = prepare(d, k_gpu_bind_compute, "gpu_cmd_dispatch", detail)) {
+        if (detail && detail->dispatch_detail->by_shader) {
+            // Capture the actual CS bytecode identity before this slot retires.
+            // A cached PSO can outlive the shader object that created it.
+            const auto &key = d->bind[k_gpu_bind_compute].pipeline->entry->key;
+            auto &id = detail->dispatch_detail->digests[detail->pass_count];
+            memcpy(id, key.digests[0], sizeof(id));
+        }
         list->lpVtbl->Dispatch(list, x, y, z);
-    else if (detail)
+    } else if (detail)
         detail->pass_overflow = true;
 }
 

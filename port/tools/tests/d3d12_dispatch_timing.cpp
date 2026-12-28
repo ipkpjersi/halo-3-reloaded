@@ -28,6 +28,8 @@ int main()
     detail.count = sizeof(markers)/sizeof(*markers);
     memcpy(stamps + query_base, markers, sizeof(markers));
     uint32_t n = 6;
+    port_profile_pass original[6];
+    memcpy(original, spans, sizeof(original));
     assert(summarize(spans, n, detail, stamps, 1.0));
     assert(n == 17 && spans[0].us == 405 && spans[1].us == 90);
     unsigned total = 0;
@@ -45,5 +47,27 @@ int main()
     uint64_t unordered[] = {101, 99, 103, 104, 105};
     assert(!accumulate(c, detail.jobs[1], unordered, 5, 100, 180));
     assert(!c.calls && !c.copy);
+
+    // Jobs 1 and 4 used different pipelines with identical low digest words.
+    // A shared pipeline may have copied on one job and not the next.
+    memcpy(spans, original, sizeof(original));
+    detail.by_shader = true;
+    for (uint32_t i = 1; i <= 4; ++i) {
+        detail.digests[i][0] = 9;
+        detail.digests[i][3] = i == 4 ? 2 : 1;
+    }
+    n = 6;
+    assert(summarize(spans, n, detail, stamps, 1.0) && n == 26);
+    total = 0;
+    for (unsigned i = 2; i < n; i += 6) {
+        assert(!strcmp(spans[i].kind, "dx12_cs_id") && spans[i].width == 9 && !spans[i].us);
+        assert(spans[i].draws == (i == 20 ? 2u : 1u));
+        for (unsigned k = 1; k <= 5; ++k) total += spans[i+k].us;
+    }
+    assert(total == 320 && spans[9].format == 144 && spans[21].format == 80);
+    memcpy(spans, original, sizeof(original));
+    memset(detail.digests[2], 0, sizeof(detail.digests[2]));
+    n = 6;
+    assert(!summarize(spans, n, detail, stamps, 1.0));
     return 0;
 }
