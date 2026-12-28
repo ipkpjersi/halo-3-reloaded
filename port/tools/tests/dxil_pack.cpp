@@ -78,6 +78,11 @@ int main()
         h.table_crc32 = crc32(pack.data + h.header_size, h.blob_offset - h.header_size);
         assert(validate(&pack) == valid);
         if (valid) {
+            assert(!shader_pack_module_matches(nullptr, 0, 4, 0));
+            assert(shader_pack_module_matches(&pack, 0, 4, 0));
+            assert(!shader_pack_module_matches(&pack, h.module_count, 4, 0));
+            assert(!shader_pack_module_matches(&pack, 0, 8, 0));
+            assert(!shader_pack_module_matches(&pack, 0, 4, 1));
             assert(shader_pack_opaque_pixel_module(&pack, 0) == expected);
             assert(shader_pack_opaque_pixel_module(&pack, 1) == 1);
             assert(shader_pack_opaque_pixel_module(&pack, SHADER_PACK_NOT_FOUND) == SHADER_PACK_NOT_FOUND);

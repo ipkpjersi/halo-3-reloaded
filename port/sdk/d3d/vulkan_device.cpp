@@ -737,7 +737,7 @@ struct s_frame_stats {
     uint32_t reuse_base;         // its buffers_reused
     double gpu_ms;               // the window's GPU frame times (timestamps; frames that had one)
     uint32_t gpu_frames;
-    uint32_t float_exchanges, float_restores, bloom_overwrites;
+    uint32_t float_exchanges, float_restores, bloom_overwrites, shadow_exchanges;
     float *intervals;            // [g_frame_stats_window] milliseconds
 };
 s_frame_stats g_frame_stats;
@@ -2270,12 +2270,19 @@ void frame_stats_present_begin(long long now)
              stats.buffers_reused - s.reuse_base, (double)g_ring_peak / 1048576.0, g_ring_size >> 20);
     g_ring_peak = 0;
     port_write_error(text);
-    if (g_gpu->caps.kind == k_gpu_backend_d3d12) {
+    if (g_vk || g_gpu->caps.kind == k_gpu_backend_d3d12) {
         snprintf(text, sizeof(text),
-                 "frame stats: DX12 float targets %u handoffs, %u copy-backs, %u full bloom overwrites\n",
-                 s.float_exchanges, s.float_restores, s.bloom_overwrites);
+                 "frame stats: %s float targets %u handoffs, %u copy-backs, %u full bloom overwrites\n",
+                 g_vk ? "Vulkan" : "DX12", s.float_exchanges, s.float_restores, s.bloom_overwrites);
         port_write_error(text);
         s.float_exchanges = s.float_restores = s.bloom_overwrites = 0;
+    }
+    if (s.shadow_exchanges) {
+        snprintf(text, sizeof(text), "frame stats: %u whole shadow maps handed to textures\n", s.shadow_exchanges);
+        port_write_error(text);
+        s.shadow_exchanges = 0;
+    }
+    if (g_gpu->caps.kind == k_gpu_backend_d3d12) {
         if (stats.local_budget_mib) {
             snprintf(text, sizeof(text),
                      "frame stats: DX12 local memory %u of %u MiB, retired buffers %u KiB, %u GPU upload rings\n",
@@ -2823,6 +2830,13 @@ bool can_exchange_resolve_images()
     return g_vk || g_gpu->caps.kind == k_gpu_backend_d3d12;
 }
 
+// Direct3D 11 creates both shader-resource and depth-stencil views for
+// every depth image. This does not grant it colour snapshot support.
+bool can_exchange_shadow_maps()
+{
+    return can_exchange_resolve_images() || g_gpu->caps.kind == k_gpu_backend_d3d11;
+}
+
 bool can_exchange_float_targets()
 {
     if (g_vk) return true;
@@ -3129,10 +3143,10 @@ s_target_entry *target_for(const s_port_vk_surface *surface)
                                              k_gpu_image_transfer_dst)
                                 : (uint32_t)(k_gpu_image_color_attachment | k_gpu_image_transfer_src |
                                              k_gpu_image_transfer_dst | k_gpu_image_sampled);
-    // Direct3D 12 already creates a shader resource view for every depth surface.
+    // Both Direct3D backends already create a shader resource view for every depth surface.
     // Include that use in the shadow map description so both backings compare equal.
     if (surface->depth && surface->logical_target == k_shadow_map_logical_target &&
-        g_gpu->caps.kind == k_gpu_backend_d3d12)
+        (g_gpu->caps.kind == k_gpu_backend_d3d12 || g_gpu->caps.kind == k_gpu_backend_d3d11))
         desc.usage |= k_gpu_image_sampled;
     if (host_format == k_gpu_format_a2b10g10r10_unorm) {
         // a 2_10_10_10 surface may read a 7e3 logical target (logical_sync)
@@ -9967,7 +9981,7 @@ static bool handoff_color_snapshot(s_target_entry *source, s_texture_entry *entr
 // D32_SFLOAT_S8_UINT at about 2.5 gigapixels a second whatever their size: 1.6 ms for 2048 x 2048, 0.4 for 1024.
 static bool hand_over_shadow_map(s_target_entry *source, s_texture_entry *entry, uint32_t width, uint32_t height)
 {
-    if (!can_exchange_resolve_images() || source->logical_target != k_shadow_map_logical_target || entry->cpu_read)
+    if (!can_exchange_shadow_maps() || source->logical_target != k_shadow_map_logical_target || entry->cpu_read)
         return false;
     s_gpu_image_desc drawn, sampled;
     gpu_image_get_desc(g_gpu, source->image, &drawn);
@@ -9978,6 +9992,7 @@ static bool hand_over_shadow_map(s_target_entry *source, s_texture_entry *entry,
     end_pass();
     if (g_vk) gpu_fp_flush_memexports(g_vk);
     exchange_resolve_images(source, entry);
+    if (g_frame_stats_window) ++g_frame_stats.shadow_exchanges;
     snapshot_sampleable(entry->image);
     return true;
 }
@@ -10110,7 +10125,7 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                     if ((rt.usage & image_desc.usage) == image_desc.usage)
                         current.usage |= k_gpu_image_color_attachment;
                 }
-                if (can_exchange_resolve_images() && depth && source->logical_target == k_shadow_map_logical_target)
+                if (can_exchange_shadow_maps() && depth && source->logical_target == k_shadow_map_logical_target)
                     current.usage |= k_gpu_image_depth_stencil_attachment; // hand_over_shadow_map draws into it
                 entry->image = gpu_image_create(g_gpu, &current);
                 if (!entry->image && current.usage != image_desc.usage) {
@@ -18372,6 +18387,25 @@ static void trace_bloom_draw(s_draw_geometry draw, s_shader_entry *vs, s_shader_
     port_write_error(line);
 }
 
+// The same translated pair may land at different indices in packs made from
+// different map sets. Check the actual module records for these variants.
+// They share one position shader. Their only demote is the disabled alpha
+// test (SpecId 0). An unfamiliar translation keeps the normal restore.
+static bool bloom_spirv_pair(uint32_t vertex, uint32_t pixel, const s_shader_entry &ps)
+{
+    if (!shader_pack_module_matches(g_pack, vertex, 15280, 0x6180d645)) return false;
+    switch (uint64_t(ps.hash_hi) << 32 | ps.hash_lo) {
+    case 0x66ed286eb1e6201full: return shader_pack_module_matches(g_pack, pixel, 16916, 0x7b9e24af);
+    case 0x59d9eb30815c4a5dull: return shader_pack_module_matches(g_pack, pixel, 15292, 0x466214a2);
+    case 0x7b6cbec2c1734e5dull: return shader_pack_module_matches(g_pack, pixel, 9364, 0xa188446c);
+    case 0x83ec0290ab022a49ull: return shader_pack_module_matches(g_pack, pixel, 15740, 0xcf77808f);
+    case 0xa945c48bb5adbdebull: return shader_pack_module_matches(g_pack, pixel, 17576, 0x7f134f8f);
+    case 0x7172237315bd1e7dull: return shader_pack_module_matches(g_pack, pixel, 8916, 0x6f27962e);
+    case 0x6e18e399ae6acb82ull: return shader_pack_module_matches(g_pack, pixel, 19512, 0xf69aa15c);
+    default: return false;
+    }
+}
+
 static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs, s_shader_entry *ps,
                                        uint32_t slots)
 {
@@ -18381,7 +18415,7 @@ static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs,
     }();
     auto *t = g_bound_color[0];
     if (!enabled || !can_exchange_float_targets() || !t || !t->snapshot_texture || slots != 1 || g_bound_depth ||
-        !xe_bloom_target(t->logical_target, !g_vk && g_gpu->caps.kind == k_gpu_backend_d3d12) ||
+        !xe_bloom_target(t->logical_target) ||
         t->scale != 1 || t->msaa || t->host_format != k_gpu_format_r16g16b16a16_sfloat ||
         t->pending_clear_flags || logical_needs_sync(t) || g_active_query || g_export.base ||
         tracing() || resolve_dumping() || g_present_resolve >= 0)
@@ -18395,16 +18429,17 @@ static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs,
     // Only enable known translated screen shaders. A different pack may use a
     // different vertex transform or discard a fragment before color export.
     const s_shader_pack_xenos *programs[] = {xe_meta_ptr(vs), xe_meta_ptr(ps)};
+    if (!programs[0] || !programs[1] || programs[1]->color_outputs != 1) return nullptr;
     if (g_vk) {
         const uint32_t pack = shader_pack_table_crc(g_pack);
-        if (pack != 0x337d2757 && pack != 0x84021b23 && pack != 0x9870c880)
+        if (pack != 0x337d2757 && pack != 0x84021b23 && pack != 0x9870c880 &&
+            !bloom_spirv_pair(programs[0]->module_index, programs[1]->module_index, *ps))
             return nullptr;
     } else {
         // DXIL packs vary with DXC and installed content. Require the exact guest pair above
         // and a validated opaque variant (colour 0, no kill, depth output or memory export).
         const auto *p = programs[1];
-        if (!programs[0] || !p || p->color_outputs != 1 ||
-            shader_pack_opaque_pixel_module(g_pack, p->module_index) == p->module_index)
+        if (shader_pack_opaque_pixel_module(g_pack, p->module_index) == p->module_index)
             return nullptr;
     }
     for (const auto *program : programs) {

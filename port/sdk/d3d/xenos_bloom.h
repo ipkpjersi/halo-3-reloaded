@@ -7,11 +7,11 @@
 
 // In the PC g_surface_group_descriptions each of aux_small (30), aux_tiny (34)
 // and aux_mini (38) has four consecutive layouts. The half-size layout alone
-// misses ordinary single-player views. Keep the original Vulkan allowlist.
-static inline bool xe_bloom_target(uint32_t target, bool d3d12)
+// misses ordinary single-player views. Both backends still require the exact
+// fullscreen rectangle, its shader pair and an unused destination.
+static inline bool xe_bloom_target(uint32_t target)
 {
-    if (d3d12) return target >= 30 && target <= 41;
-    return target == 32 || target == 36 || target == 40;
+    return target >= 30 && target <= 41;
 }
 
 // Only a DrawVerticesUP rectangle matching draw_fullscreen_quad can replace

@@ -323,6 +323,8 @@ void shader_pack_close(s_shader_pack *pack);
 const char *shader_pack_last_error(void);
 
 uint32_t shader_pack_module_count(const s_shader_pack *pack);
+/* Check the decompressed code's size and CRC in the validated table without loading a module. */
+int shader_pack_module_matches(const s_shader_pack *pack, uint32_t index, uint32_t size, uint32_t crc);
 uint32_t shader_pack_shader_count(const s_shader_pack *pack);
 uint32_t shader_pack_explicit_count(const s_shader_pack *pack);
 

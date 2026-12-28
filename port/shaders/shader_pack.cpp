@@ -704,6 +704,13 @@ void shader_pack_close(s_shader_pack *pack)
 }
 
 uint32_t shader_pack_module_count(const s_shader_pack *pack) { return pack ? pack->header->module_count : 0; }
+
+int shader_pack_module_matches(const s_shader_pack *pack, uint32_t index, uint32_t size, uint32_t crc)
+{
+    if (index >= shader_pack_module_count(pack)) return 0;
+    const auto &m = pack->modules[index];
+    return m.spirv_size == size && m.spirv_crc32 == crc;
+}
 uint32_t shader_pack_shader_count(const s_shader_pack *pack) { return pack ? pack->header->shader_count : 0; }
 uint32_t shader_pack_explicit_count(const s_shader_pack *pack) { return pack ? pack->header->explicit_count : 0; }
 

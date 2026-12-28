@@ -6,7 +6,7 @@
 
 static void check_level(uint32_t target, uint32_t width, uint32_t height)
 {
-    assert(xe_bloom_target(target, true));
+    assert(xe_bloom_target(target));
     s_port_vk_draw draw = {};
     draw.state.color_write_enable[0] = 15;
     draw.state.blend_control[0] = 0x10001;
@@ -51,11 +51,10 @@ int main()
     check_level(38, 15, 8);
     for (unsigned base : {30u, 34u, 38u}) {
         for (unsigned layout = 0; layout < 4; ++layout) {
-            assert(xe_bloom_target(base + layout, true));
-            assert(xe_bloom_target(base + layout, false) == (layout == 2));
+            assert(xe_bloom_target(base + layout));
         }
     }
-    assert(!xe_bloom_target(29, true)); // aux_star
-    assert(!xe_bloom_target(42, true)); // exposure
-    assert(!xe_bloom_target(~0u, true));
+    assert(!xe_bloom_target(29)); // aux_star
+    assert(!xe_bloom_target(42)); // exposure
+    assert(!xe_bloom_target(~0u));
 }
