@@ -115,7 +115,7 @@ static const port_setting_descriptor k_gameplay_rows[] = {
       "Bots match the mission difficulty. Halo 3 Online and System Link keep one slot open for a player. Changes apply in the lobby.",
       { "0", "1", "2", "3" }, { "Off", "1", "2", "3" } },
     { PORT_SETTING_BOT_DIFFICULTY, "Bot Difficulty",
-      "How well bots play in Custom Games you host. Auto gives each bot its own level. Mythic is harder than Legendary. Mixed draws Easy to Legendary for each bot every match. Matchmaking always uses Auto.",
+      "How well bots play in Custom Games you host. Auto gives each bot its own level. Mythic is harder than Legendary. Mixed draws Easy to Mythic for each bot every match. Matchmaking always uses Auto.",
       { "auto", "easy", "normal", "heroic", "legendary", "mythic", "mixed" },
       { "Auto", "Easy", "Normal", "Heroic", "Legendary", "Mythic", "Mixed" } },
 };

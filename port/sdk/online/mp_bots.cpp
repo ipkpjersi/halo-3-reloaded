@@ -22,7 +22,7 @@
 //      - Baked-in per-bot skill profiles: four tiers close together, all at experienced-player level (tightening
 //        further in Ranked playlists). In Custom Games you host, Bot Difficulty (Edit Game Options, or Start Menu >
 //        Settings > Gameplay / HUD) can instead set every bot to Easy, Normal, Heroic, Legendary or Mythic, or
-//        Mixed (each bot draws one of Easy to Legendary for the match); Auto, the default, keeps the baked-in
+//        Mixed (each bot draws one of Easy to Mythic for the match); Auto, the default, keeps the baked-in
 //        tiers, and matchmaking always does. Aim is human rather than perfect: a reaction time before responding
 //        to a new enemy, and tracking from a slightly old read of the target
 //        so strafe reversals cause misses. Plus weapon-aware shot leading, shield-break headshot shift,
@@ -5210,7 +5210,7 @@ static int resolve_bot_skill_tier(long player_abs_index, const s_player_identifi
 //   Heroic     the Ace tier as it is (the best of the baked-in tiers)
 //   Legendary  the Ace tier, sharpened past it: quicker aim and reactions, a steadier hand, more shots landed
 //   Mythic     the Ace tier, sharpened further than Legendary, for players who want to be punished
-//   Mixed      each bot draws one of Easy to Legendary for the match, so a lobby has some of each (never Mythic)
+//   Mixed      each bot draws one of Easy to Mythic for the match, so a lobby has some of each
 // Everything here only changes how the bot aims and how quickly it answers: it still plays through its inputs.
 // (0 is Auto, so a brain that has not been through a tick yet, all zeros, keeps its own tier.)
 enum { _bot_difficulty_auto = 0, _bot_difficulty_easy, _bot_difficulty_normal, _bot_difficulty_heroic,
@@ -5247,7 +5247,7 @@ static int resolve_bot_difficulty(long player_abs_index, const s_player_identifi
     h ^= h >> 15;
     h *= 0x2C1B3C6Du;
     h ^= h >> 12;
-    return _bot_difficulty_easy + (int)(h % 4u);
+    return _bot_difficulty_easy + (int)(h % (unsigned int)(_bot_difficulty_mythic - _bot_difficulty_easy + 1));
 }
 
 // How old its read of a moving target is, in ticks (track_delay_ticks, and on foot the hand's own track_delay):
