@@ -781,6 +781,7 @@ struct s_frame_trace {
     uint32_t pipelines, textures, exports, draws;
     double pipeline_ms;
     double texture_ms, texture_convert_ms, texture_upload_ms; // conversions: all, source extent + convert, upload
+    double texture_bc5_ms, texture_ctx1_ms, texture_create_ms;
     s_gpu_stats base;               // the backend's counters when the frame began (submits, allocations, binds)
     uint32_t texture_sets;          // texture descriptor sets written (xe_texture_set: made, not found cached)
     uint32_t atlas_copies, atlas_bytes, ring_splits;
@@ -2170,11 +2171,12 @@ void frame_trace_present(long long now)
     gpu_get_stats(g_gpu, &b);
     if (interval >= t.threshold) {
         const s_gpu_stats &a = t.base;
-        char text[400];
+        char text[512];
         snprintf(text, sizeof(text),
                  "ftrace: frame %u interval %.2f span %.2f begin %.2f gpu %.2f pso %u %.2f sync %u alloc %u "
                  "tex %u %.2f exports %u draws %u reused %u texparts %.2f %.2f cpu %.2f binds pipe %u %u dyn %u "
-                 "sets %u %u index %u %u barriers %u %u texsets %u readbacks %u atlas %u %u ring_splits %u\n",
+                 "sets %u %u index %u %u barriers %u %u texsets %u readbacks %u atlas %u %u ring_splits %u "
+                 "bc5 %.2f ctx1 %.2f create %.2f\n",
                  g_presented, interval, t.frame_begun != 0 ? frame_stats_ms(t.frame_begun, now) : 0.0, t.begin_ms,
                  (double)b.gpu_frame_ms, t.pipelines, t.pipeline_ms,
                  b.immediate_submits - a.immediate_submits, b.memory_allocations - a.memory_allocations,
@@ -2184,11 +2186,12 @@ void frame_trace_present(long long now)
                  b.sets - a.sets, b.sets_skipped - a.sets_skipped, b.index_buffers - a.index_buffers,
                  b.index_buffers_skipped - a.index_buffers_skipped, b.barriers - a.barriers,
                  b.transitions_skipped - a.transitions_skipped, t.texture_sets, t.readbacks, t.atlas_copies, t.atlas_bytes,
-                 t.ring_splits);
+                 t.ring_splits, t.texture_bc5_ms, t.texture_ctx1_ms, t.texture_create_ms);
         port_write_error(text);
     }
     t.frame_begun = 0;
     t.begin_ms = t.pipeline_ms = t.texture_ms = t.texture_convert_ms = t.texture_upload_ms = 0.0;
+    t.texture_bc5_ms = t.texture_ctx1_ms = t.texture_create_ms = 0.0;
     t.pipelines = t.textures = t.exports = t.draws = 0;
     t.texture_sets = t.readbacks = t.atlas_copies = t.atlas_bytes = t.ring_splits = 0;
     t.base = b;
@@ -4592,6 +4595,7 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
     if (desc.dimension == k_xenos_dimension_2d && (info.pc_format == k_pc_format_bc5_snorm || detail_ctx1) &&
         info.layers == 1 && desc.levels >= 3 && desc.width >= 128 && desc.height >= 128 &&
         port_config_material_detail()) {
+        const long long detail_started = g_frame_trace.on ? frame_stats_now() : 0;
         static bool reported[2] = {};
         if (!reported[detail_ctx1]) {
             reported[detail_ctx1] = true;
@@ -4605,6 +4609,10 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
                 material_detail_ctx1(base, level.width, level.height, level.row_pitch, first_level + l);
             else
                 material_detail_bc5(base, level.width, level.height, level.row_pitch, first_level + l);
+        }
+        if (detail_started != 0) {
+            double &elapsed = detail_ctx1 ? g_frame_trace.texture_ctx1_ms : g_frame_trace.texture_bc5_ms;
+            elapsed += frame_stats_ms(detail_started, frame_stats_now());
         }
     }
     s_gpu_image_desc image_desc = {};
@@ -4624,7 +4632,10 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
         image_desc.width = image_desc.height = reflection->size;
         image_desc.mip_levels = reflection_layout(*reflection, reflection_offset, &reflection_bytes);
     }
+    const long long create_started = g_frame_trace.on ? frame_stats_now() : 0;
     entry->image = gpu_image_create(g_gpu, &image_desc);
+    if (create_started != 0)
+        g_frame_trace.texture_create_ms += frame_stats_ms(create_started, frame_stats_now());
     entry->host_format = image_desc.format;
     entry->reflection = reflection != 0 ? (uint32_t)(reflection - g_reflections) + 1u : 0u;
     if (entry->image != 0) {

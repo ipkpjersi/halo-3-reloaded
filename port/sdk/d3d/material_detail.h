@@ -3,37 +3,51 @@
 // BC5_SNORM stores two independent signed BC4 blocks. Strengthen small
 // slopes, tapering the gain to zero at the extremes. Never change the
 // endpoint ordering that selects the decoder's interpolation mode.
-static inline int material_detail_endpoint(int v, unsigned mip)
+static constexpr int material_detail_endpoint(int v, unsigned mip)
 {
     const int a = v < 0 ? -v : v;
     if (a >= 127 || mip >= 4)
         return v;
     // A smooth shoulder leaves steep slopes alone. Round to nearest so
     // small normal variations survive quantisation at the closest mip.
-    static const int strength[] = { 85, 55, 28, 10 };
+    constexpr int strength[] = { 85, 55, 28, 10 };
     const int base = (a * (127 - a) * strength[mip] + 6350) / 12700;
     // Give shallow relief more contrast without further boosting steep
     // normals. With t = a / 127 the curve t + k*t*(1-t)^2 stays increasing
     // for k < 3. Keep the previous response where the curves cross.
-    static const int shallow[] = { 240, 170, 100, 35 };
+    constexpr int shallow[] = { 240, 170, 100, 35 };
     const int fine = (a * (127 - a) * (127 - a) * shallow[mip] + 806450) / 1612900;
     const int gain = fine > base ? fine : base;
     return v < 0 ? v - gain : v + gain;
 }
+
+// A burst of new normal maps can contain millions of endpoints. The
+// per-mip curve has only 256 inputs and fits in a single cache page.
+struct material_detail_endpoints {
+    signed char curve[4][256];
+    constexpr material_detail_endpoints() : curve{}
+    {
+        for (unsigned mip = 0; mip < 4; ++mip)
+            for (int a = -128; a < 128; ++a)
+                curve[mip][static_cast<unsigned char>(a)] = static_cast<signed char>(material_detail_endpoint(a, mip));
+    }
+};
 
 static inline void material_detail_bc5(unsigned char *data, unsigned width, unsigned height,
                                        unsigned pitch, unsigned mip)
 {
     if (mip >= 4)
         return;
+    static constexpr material_detail_endpoints endpoints;
+    const auto &curve = endpoints.curve[mip];
     for (unsigned y = 0; y < height; y += 4) {
         unsigned char *block = data + (y / 4) * pitch;
         for (unsigned x = 0; x < width; x += 4, block += 16) {
             for (unsigned c = 0; c < 16; c += 8) {
                 const int a = static_cast<signed char>(block[c]);
                 const int b = static_cast<signed char>(block[c + 1]);
-                int u = material_detail_endpoint(a, mip);
-                int v = material_detail_endpoint(b, mip);
+                int u = curve[block[c]];
+                int v = curve[block[c + 1]];
                 // Rounding can merge adjacent endpoints. Keep their order
                 // with a one-code adjustment instead of dropping the gain
                 // for the entire block (visible seams on smooth slopes).

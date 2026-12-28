@@ -15,6 +15,13 @@ int main()
                 material_detail_bc5(bytes, 4, 4, 16, mip);
                 const int u = static_cast<signed char>(bytes[0]);
                 const int v = static_cast<signed char>(bytes[1]);
+                int expected_u = material_detail_endpoint(a, mip);
+                int expected_v = material_detail_endpoint(b, mip);
+                if (a > b && expected_u == expected_v) {
+                    if (expected_u > 0) --expected_v;
+                    else ++expected_u;
+                }
+                assert(u == expected_u && v == expected_v);
                 assert((a > b) == (u > v));
                 assert(mip < 4 || (u == a && v == b));
                 unsigned char pair[4] = {static_cast<unsigned char>(a), static_cast<unsigned char>(b), 77, 88};
