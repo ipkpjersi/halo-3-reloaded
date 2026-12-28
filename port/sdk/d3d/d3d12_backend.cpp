@@ -3290,16 +3290,18 @@ void draw_indexed(s_d3d12 *d, uint32_t index_count, uint32_t instance_count, uin
     list->lpVtbl->DrawIndexedInstanced(list, index_count, instance_count, first_index, vertex_offset, first_instance);
 }
 
-void draw(s_d3d12 *d, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance)
+bool draw(s_d3d12 *d, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance)
 {
     if (!d->rendering) {
         log_text(d, "d3d12: gpu_cmd_draw outside rendering");
-        return;
+        return false;
     }
     if (ID3D12GraphicsCommandList *list = prepare(d, k_gpu_bind_graphics, "gpu_cmd_draw")) {
         count_draw(d);
         list->lpVtbl->DrawInstanced(list, vertex_count, instance_count, first_vertex, first_instance);
+        return true;
     }
+    return false;
 }
 
 void dispatch(s_d3d12 *d, uint32_t x, uint32_t y, uint32_t z)
@@ -6072,6 +6074,11 @@ extern "C" int d3d12_runtime_installed(void)
             host_FreeLibrary(dll);
     }
     return known;
+}
+
+extern "C" uint32_t d3d12_gpu_draw_overwrite(s_gpu_backend *gpu)
+{
+    return draw(self_of(gpu), 3, 1, 0, 0);
 }
 
 extern "C" uint32_t d3d12_gpu_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination,

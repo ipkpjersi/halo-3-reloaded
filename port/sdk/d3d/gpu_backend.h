@@ -877,6 +877,10 @@ gpu_result gpu_backend_create(uint32_t kind, const struct s_gpu_backend_create_i
 /* The backends' own creators (gpu_backend.cpp's registry). */
 gpu_result vulkan_gpu_backend_create(const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
 #ifdef HALO3_64BIT
+#ifdef _WIN32
+/* One non-indexed rectangle replacing a whole target. Only retire its snapshot if the draw was recorded. */
+uint32_t d3d12_gpu_draw_overwrite(s_gpu_backend *gpu);
+#endif
 /* Fast path for a 4x EDRAM depth view. Returns 0 when the caller should use rectangle copies. */
 uint32_t gpu_cmd_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination,
                              s_gpu_buffer *parameters, uint32_t offset, uint32_t width, uint32_t height);

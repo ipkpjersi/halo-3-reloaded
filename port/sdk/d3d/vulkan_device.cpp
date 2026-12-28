@@ -734,6 +734,7 @@ struct s_frame_stats {
     uint32_t reuse_base;         // its buffers_reused
     double gpu_ms;               // the window's GPU frame times (timestamps; frames that had one)
     uint32_t gpu_frames;
+    uint32_t float_exchanges, float_restores, bloom_overwrites;
     float *intervals;            // [g_frame_stats_window] milliseconds
 };
 s_frame_stats g_frame_stats;
@@ -2266,6 +2267,13 @@ void frame_stats_present_begin(long long now)
              stats.buffers_reused - s.reuse_base, (double)g_ring_peak / 1048576.0, g_ring_size >> 20);
     g_ring_peak = 0;
     port_write_error(text);
+    if (g_gpu->caps.kind == k_gpu_backend_d3d12) {
+        snprintf(text, sizeof(text),
+                 "frame stats: DX12 float targets %u handoffs, %u copy-backs, %u full bloom overwrites\n",
+                 s.float_exchanges, s.float_restores, s.bloom_overwrites);
+        port_write_error(text);
+        s.float_exchanges = s.float_restores = s.bloom_overwrites = 0;
+    }
     s_pipeline_stats &p = g_pipeline_stats;
     snprintf(text, sizeof(text),
              "frame stats: pipeline creations and waits on the draw thread: %u (%.1f ms, worst %.2f ms) in these frames; %u "
@@ -2806,6 +2814,18 @@ bool can_exchange_resolve_images()
     return g_vk || g_gpu->caps.kind == k_gpu_backend_d3d12;
 }
 
+bool can_exchange_float_targets()
+{
+    if (g_vk) return true;
+    if (g_gpu->caps.kind != k_gpu_backend_d3d12) return false;
+    // For measuring the cost of adding storage views separately from the saved copies.
+    static const bool enabled = [] {
+        const char *setting = getenv("HALO3_D3D12_FLOAT_REUSE");
+        return !setting || strcmp(setting, "0") != 0;
+    }();
+    return enabled;
+}
+
 // Vulkan needs the same final layout as a copy. Direct3D 12 tracks state on the image itself
 // and transitions it on the first use (including cached texture groups in prepare).
 void snapshot_sampleable(s_gpu_image *image)
@@ -2827,6 +2847,8 @@ void restore_color_snapshot(s_target_entry *target)
 {
     if (!target || !target->snapshot_texture)
         return;
+    if (g_frame_stats_window && target->host_format == k_gpu_format_r16g16b16a16_sfloat)
+        ++g_frame_stats.float_restores;
     s_gpu_image *snapshot = g_textures.items[target->snapshot_texture - 1u].image;
     gpu_cmd_copy_image(g_gpu, snapshot, 0, 0, target->host_width, target->host_height,
                        target->image, 0, 0, 0, 0, target->host_width, target->host_height);
@@ -3110,7 +3132,8 @@ s_target_entry *target_for(const s_port_vk_surface *surface)
     // The float bloom targets and their single-level resolve textures can exchange
     // backings if both support storage. Keep the original RT allocation as fallback.
     const uint32_t rt_usage = desc.usage;
-    if (g_vk && !surface->depth && !surface->msaa_samples &&
+    if (!surface->depth && !surface->msaa_samples && can_exchange_float_targets() &&
+        (g_vk || host_format == k_gpu_format_r16g16b16a16_sfloat) &&
         (texel_layout(surface->d3d_format) == k_xenos_format_16_16_16_16_float ||
          texel_layout(surface->d3d_format) == k_xenos_format_2_10_10_10_float) &&
         gpu_format_storage(g_gpu, host_format))
@@ -9899,6 +9922,8 @@ static bool handoff_color_snapshot(s_target_entry *source, s_texture_entry *entr
     if (!source->snapshot_texture) {
         return_color_snapshot(entry); // its old target keeps the pixels we're about to replace
         exchange_resolve_images(source, entry);
+        if (g_frame_stats_window && source->host_format == k_gpu_format_r16g16b16a16_sfloat)
+            ++g_frame_stats.float_exchanges;
         source->snapshot_texture = texture;
         entry->snapshot_target = uint32_t(source - g_targets.items) + 1u;
     }
@@ -18291,7 +18316,7 @@ static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs,
         return !setting || strcmp(setting, "0") != 0;
     }();
     auto *t = g_bound_color[0];
-    if (!enabled || !g_vk || !t || !t->snapshot_texture || slots != 1 || g_bound_depth ||
+    if (!enabled || !can_exchange_float_targets() || !t || !t->snapshot_texture || slots != 1 || g_bound_depth ||
         (t->logical_target != 32 && t->logical_target != 36 && t->logical_target != 40) ||
         t->scale != 1 || t->msaa || t->host_format != k_gpu_format_r16g16b16a16_sfloat ||
         t->pending_clear_flags || logical_needs_sync(t) || g_active_query || g_export.base ||
@@ -18322,10 +18347,19 @@ static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs,
         return nullptr;
     // Only enable known translated screen shaders. A different pack may use a
     // different vertex transform or discard a fragment before color export.
-    const uint32_t pack = shader_pack_table_crc(g_pack);
-    if (pack != 0x337d2757 && pack != 0x84021b23 && pack != 0x9870c880)
-        return nullptr;
     const s_shader_pack_xenos *programs[] = {xe_meta_ptr(vs), xe_meta_ptr(ps)};
+    if (g_vk) {
+        const uint32_t pack = shader_pack_table_crc(g_pack);
+        if (pack != 0x337d2757 && pack != 0x84021b23 && pack != 0x9870c880)
+            return nullptr;
+    } else {
+        // DXIL packs vary with DXC and installed content. Require the exact guest pair above
+        // and a validated opaque variant (colour 0, no kill, depth output or memory export).
+        const auto *p = programs[1];
+        if (!programs[0] || !p || p->color_outputs != 1 ||
+            shader_pack_opaque_pixel_module(g_pack, p->module_index) == p->module_index)
+            return nullptr;
+    }
     for (const auto *program : programs) {
         for (unsigned i = 0; i < program->texture_count; ++i) {
             const unsigned fetch = program->textures[i].fetch;
@@ -18627,8 +18661,15 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
     if (indexed || quads || fan) {
         draw_indexed_from(index_binding, index_count, indexed ? base_vertex : 0, 1, 0);
     } else {
-        record_draw(count, 1, start, 0);
+#ifdef _WIN32
+        if (bloom.target && g_gpu->caps.kind == k_gpu_backend_d3d12) {
+            if (!d3d12_gpu_draw_overwrite(g_gpu))
+                return; // descriptor allocation or binding failed, retain the previous pixels
+        } else
+#endif
+            record_draw(count, 1, start, 0);
         if (bloom.target) {
+            if (g_frame_stats_window) ++g_frame_stats.bloom_overwrites;
             unlink_color_snapshot(bloom.target);
             logical_written(bloom.target);
             bloom.target = nullptr;
