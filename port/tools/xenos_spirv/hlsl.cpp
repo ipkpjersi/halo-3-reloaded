@@ -137,7 +137,8 @@ HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil) {
     h->n_regs = register_count(c, p);
     h->reg_array = p->temp_rel;
     h->meta.registers = (int)h->n_regs;
-    h->structured = p->has_labels && structure_walk(h, 0, p->cf.len, false);
+    const bool shared_joins = dxil && h->model == Model_Compute;
+    h->structured = p->has_labels && structure_walk(h, 0, p->cf.len, false, shared_joins);
     const bool fork = dxil && h->model == Model_Vertex && p->has_labels && !h->structured &&
                       hl_terminal_fork(h, false);
     h->structured |= fork;
@@ -190,7 +191,7 @@ HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil) {
         hl_open(h, "do {");
     }
     if (h->structured) {
-        if (!(fork ? hl_terminal_fork(h, true) : structure_walk(h, 0, p->cf.len, true)) && h->err.n == 0)
+        if (!(fork ? hl_terminal_fork(h, true) : structure_walk(h, 0, p->cf.len, true, shared_joins)) && h->err.n == 0)
             h->err = S("internal: the structured control flow did not translate");
     } else {
         for (isize ci = 0; ci < p->cf.len; ci++) {

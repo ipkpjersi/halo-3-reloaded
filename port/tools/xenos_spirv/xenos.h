@@ -715,7 +715,7 @@ struct Sw_Token {
 bool structure_no_entry(Program *p, isize owner_lo, isize owner_hi, isize lo, isize hi, isize except = -1);
 bool structure_tail_empty(Program *p, isize i);
 
-template <typename E> bool structure_walk(E *t, isize a, isize b, bool emit) {
+template <typename E> bool structure_walk(E *t, isize a, isize b, bool emit, bool shared_joins = false) {
     Program *p = t->p;
     isize i = a;
     while (i < b) {
@@ -737,17 +737,23 @@ template <typename E> bool structure_walk(E *t, isize a, isize b, bool emit) {
             // if / else: the taken branch (the else part) starts at target, and the fall-through part ends with an
             // unconditional jump over it
             Cf *last = &p->cf[target - 1];
-            if (target - 1 > i && last->op == Cf_Cond_Jmp && last->unconditional && (isize)last->address > target &&
-                (isize)last->address <= b) {
-                isize join = (isize)last->address;
+            isize join = (isize)last->address;
+            // Nested conditionals in update loops often jump to the same
+            // continuation as their enclosing arm. Landing on its final,
+            // unconditional jump has exactly the same effect. Never fold
+            // through an executable instruction, predicate or loop end.
+            if (shared_joins && join > b && b < p->cf.len && p->cf[b].op == Cf_Cond_Jmp &&
+                p->cf[b].unconditional && (isize)p->cf[b].address == join)
+                join = b;
+            if (target - 1 > i && last->op == Cf_Cond_Jmp && last->unconditional && join > target && join <= b) {
                 // nothing but this jump enters the else part (its first cf included), nothing enters the then part
                 if (!structure_no_entry(p, target, join - 1, target, join, i)) return false;
                 if (!structure_no_entry(p, i + 1, target - 2, i + 1, target - 1)) return false;
                 Sw_Token f = {};
                 if (emit) f = t->sw_if_not_else_begin(cf);
-                if (!structure_walk(t, i + 1, target - 1, emit)) return false;
+                if (!structure_walk(t, i + 1, target - 1, emit, shared_joins)) return false;
                 if (emit) t->sw_if_else_middle(f);
-                if (!structure_walk(t, target, join, emit)) return false;
+                if (!structure_walk(t, target, join, emit, shared_joins)) return false;
                 if (emit) t->sw_if_else_end(f);
                 i = join;
                 continue;
@@ -755,7 +761,7 @@ template <typename E> bool structure_walk(E *t, isize a, isize b, bool emit) {
             if (!structure_no_entry(p, i + 1, target - 1, i + 1, target)) return false;
             Sw_Token f = {};
             if (emit) f = t->sw_if_not_begin(cf);
-            if (!structure_walk(t, i + 1, target, emit)) return false;
+            if (!structure_walk(t, i + 1, target, emit, shared_joins)) return false;
             if (emit) t->sw_if_end(f);
             i = target;
             continue;
@@ -780,7 +786,7 @@ template <typename E> bool structure_walk(E *t, isize a, isize b, bool emit) {
             if (!structure_no_entry(p, i, e, i + 1, e + 1)) return false;
             Sw_Token f = {};
             if (emit) f = t->sw_loop_begin(cf);
-            if (!structure_walk(t, i + 1, e, emit)) return false;
+            if (!structure_walk(t, i + 1, e, emit, shared_joins)) return false;
             if (emit) t->sw_loop_end(end, f);
             i = e + 1;
             continue;

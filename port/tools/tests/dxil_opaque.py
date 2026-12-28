@@ -10,7 +10,74 @@ DRIVER = r"""
 #include <assert.h>
 using namespace xenos;
 
+// Compare which arm executes with the original jump program. One loop
+// iteration suffices because every arm must reach the same loop end.
+struct Path {
+    Program *p;
+    Str err;
+    unsigned inputs, visited;
+    bool active;
+    Sw_Token sw_if_not_begin(Cf *cf) {
+        Sw_Token saved = {};
+        saved.v[0] = active;
+        active = active && !(inputs & (1u << cf->bool_index));
+        return saved;
+    }
+    void sw_if_end(Sw_Token s) { active = s.v[0]; }
+    Sw_Token sw_if_not_else_begin(Cf *cf) { return sw_if_not_begin(cf); }
+    void sw_if_else_middle(Sw_Token s) { active = s.v[0] && !active; }
+    void sw_if_else_end(Sw_Token s) { sw_if_end(s); }
+    Sw_Token sw_loop_begin(Cf *) { return {}; }
+    void sw_loop_end(Cf *, Sw_Token) { assert(active); }
+    void sw_emit_cf(Cf *, isize i) { if (active) visited |= 1u << i; }
+};
+
+static void shared_loop_exit() {
+    Container c = {};
+    Program p = {};
+    c.stage = p.stage = Stage_Vertex;
+    p.has_labels = p.memexport = true;
+    for (unsigned i = 0; i <= 10; ++i) {
+        Cf f = {};
+        f.op = Cf_Nop;
+        if (i == 0) { f.op = Cf_Loop_Start; f.address = 10; }
+        if (i == 1 || i == 2 || i == 5 || i == 7) {
+            f.op = Cf_Cond_Jmp;
+            f.address = i == 1 ? 8 : i == 2 ? 6 : 9;
+            f.bool_index = i == 2;
+            f.condition = true;
+            f.unconditional = i >= 5;
+        }
+        if (i == 9) { f.op = Cf_Loop_End; f.address = 1; }
+        if (i == 10) f.op = Cf_Exec_End;
+        p.cf.push(f);
+        p.exec_first.push(0);
+        p.labels.push(i == 1 || i == 6 || i == 8 || i == 9 || i == 10);
+    }
+    for (unsigned inputs = 0; inputs < 4; ++inputs) {
+        Path path = {&p, {}, inputs, 0, true};
+        unsigned expected = 1u << 10;
+        for (unsigned pc = 1; pc < 9;) {
+            const auto &f = p.cf[pc];
+            if (f.op != Cf_Cond_Jmp) expected |= 1u << pc;
+            if (f.op == Cf_Cond_Jmp && (f.unconditional || (inputs & (1u << f.bool_index)))) pc = f.address;
+            else ++pc;
+        }
+        assert(!structure_walk(&path, 0, p.cf.len, false));
+        assert(structure_walk(&path, 0, p.cf.len, true, true) && path.visited == expected);
+    }
+    auto loop = translate_hlsl(&c, &p, true);
+    assert(!loop.error.n && !str_contains(loop.text, "xe_pc") && str_contains(loop.text, "[loop]"));
+    assert(str_contains(translate_hlsl(&c, &p).text, "switch (xe_pc)"));
+    p.cf[5].address = 10; // exits the loop
+    assert(str_contains(translate_hlsl(&c, &p, true).text, "switch (xe_pc)"));
+    p.cf[5].address = 9;
+    p.cf[7].unconditional = false;
+    assert(str_contains(translate_hlsl(&c, &p, true).text, "switch (xe_pc)"));
+}
+
 int main() {
+    shared_loop_exit();
     Container c = {};
     Program p = {};
     c.stage = p.stage = Stage_Pixel;
