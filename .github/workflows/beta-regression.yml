@@ -21,6 +21,13 @@ jobs:
             & ".\$test.exe"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
+      - name: Check shared Vulkan and DirectX shader translation
+        shell: pwsh
+        run: |
+          $sources = (Get-ChildItem -Path port/tools/xenos_spirv -Filter '*.cpp').FullName
+          clang++ -std=c++17 -D_CRT_SECURE_NO_WARNINGS -fno-exceptions -fno-rtti -ffp-contract=off -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter -Iport/tools/xenos_spirv port/tools/tests/xenos_shared_opt.cpp $sources -o xenos_shared_opt.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\xenos_shared_opt.exe
       - name: Check campaign and multiplayer event lookup
         run: python -B port/tools/tests/campaign_events.py
       - name: Check bot navigation, decision making and local recording

@@ -18,12 +18,6 @@ using namespace xenos;
         }                                                                                \
     } while (0)
 
-static u32 f32_bits(float v) {
-    u32 b = 0;
-    memcpy(&b, &v, 4);
-    return b;
-}
-
 static u32 make_dst_swz(u32 x, u32 y, u32 z, u32 w) {
     return (x & 7u) | ((y & 7u) << 3) | ((z & 7u) << 6) | ((w & 7u) << 9);
 }
@@ -150,6 +144,37 @@ static Spv_Stats inspect_spv(const Array<u32> &words) {
     return st;
 }
 
+// The pixel entry point always generates position, facing and point coordinates.
+// Measure its overhead with no guest operations, independent of the optimisations.
+static Spv_Stats pixel_io;
+static int pixel_ternaries;
+
+static void measure_pixel_io() {
+    Container c = {};
+    Program p = {};
+    c.stage = p.stage = Stage_Pixel;
+    add_single_exec(&p);
+    Result spv = translate(&c, &p, ABI_VERSION);
+    HLSL_Result hl = translate_hlsl(&c, &p);
+    CHECK(!spv.error.n && !hl.error.n && spv.meta.param_gen == 0);
+    pixel_io = inspect_spv(spv.words);
+    pixel_ternaries = count_substr(hl.text, " ? ");
+    program_destroy(&p);
+    container_destroy(&c);
+}
+
+static Spv_Stats inspect_guest_ops(const Array<u32> &words, Stage stage) {
+    Spv_Stats st = inspect_spv(words);
+    if (stage == Stage_Pixel) {
+        st.op_select -= pixel_io.op_select;
+        st.op_ge -= pixel_io.op_ge;
+        st.op_fadd -= pixel_io.op_fadd;
+        st.op_fmul -= pixel_io.op_fmul;
+        st.ext_nclamp -= pixel_io.ext_nclamp;
+    }
+    return st;
+}
+
 static void assert_meta_parity(const Meta &a, const Meta &b) {
     CHECK(a.model == b.model);
     CHECK(a.registers == b.registers);
@@ -175,12 +200,12 @@ static void translate_both(Container *c, Program *p, Spv_Stats *out_spv, Str *ou
     HLSL_Result hl = translate_hlsl(c, p);
     CHECK(hl.error.n == 0 && hl.text.n > 0);
     assert_meta_parity(spv.meta, hl.meta);
-    *out_spv = inspect_spv(spv.words);
+    *out_spv = inspect_guest_ops(spv.words, c->stage);
     *out_hlsl = hl.text;
     if (out_spv6) {
         Result spv6 = translate(c, p, ABI_VERSION_BINDLESS);
         CHECK(spv6.error.n == 0);
-        *out_spv6 = inspect_spv(spv6.words);
+        *out_spv6 = inspect_guest_ops(spv6.words, c->stage);
     }
 }
 
@@ -425,7 +450,7 @@ static void test_self_product_and_signed_zero() {
         Str hl = {};
         translate_both(&c, &p, &st, &hl);
         CHECK(st.ext_nmin == 0 && st.op_select == 0 && st.op_fmul == 6);
-        CHECK(!str_contains(hl, "or(") && !str_contains(hl, "select(") && !str_contains(hl, "== 0.0"));
+        CHECK(!str_contains(hl, " = or(") && !str_contains(hl, "select(") && !str_contains(hl, "== 0.0"));
         program_destroy(&p);
         container_destroy(&c);
     }
@@ -446,7 +471,7 @@ static void test_self_product_and_signed_zero() {
         Str hl = {};
         translate_both(&c, &p, &st, &hl);
         CHECK(st.ext_nmin == 1 && st.op_select == 1);
-        CHECK(str_contains(hl, "or(") && str_contains(hl, "select("));
+        CHECK(str_contains(hl, " = or(") && str_contains(hl, "select("));
         program_destroy(&p);
         container_destroy(&c);
     }
@@ -492,7 +517,7 @@ static void test_self_product_and_signed_zero() {
         Str hl = {};
         translate_both(&c, &p, &st, &hl);
         CHECK(st.ext_nmin == 1 && st.op_select == 1);
-        CHECK(str_contains(hl, "or(") && str_contains(hl, "select("));
+        CHECK(str_contains(hl, " = or(") && str_contains(hl, "select("));
         program_destroy(&p);
         container_destroy(&c);
     }
@@ -556,7 +581,7 @@ static void test_dead_ps_and_side_effect_results() {
         CHECK(st.op_demote == 3); // 1 alpha test + Vec_Kill_Gt + Sca_Kills_Gt
         CHECK(!str_contains(hl, "xe_ps"));
         CHECK(!str_contains(hl, "select("));
-        CHECK(!str_contains(hl, " ? "));
+        CHECK(count_substr(hl, " ? ") == pixel_ternaries);
         CHECK(count_substr(hl, "\txe_p0 =") == 2);
         CHECK(count_substr(hl, "discard;") == 3);
         program_destroy(&p);
@@ -597,7 +622,7 @@ static void test_dead_ps_and_side_effect_results() {
         Str hl = {};
         translate_both(&c, &p, &st, &hl);
         CHECK(!st.has_name_ps && st.op_select == 0 && st.op_ftos == 4);
-        CHECK(!str_contains(hl, "xe_ps") && !str_contains(hl, "select(") && !str_contains(hl, " ? "));
+        CHECK(!str_contains(hl, "xe_ps") && !str_contains(hl, "select(") && count_substr(hl, " ? ") == pixel_ternaries);
         CHECK(!str_contains(hl, "xe_c[9]"));
         CHECK(count_substr(hl, "\txe_a0 =") == 4);
         program_destroy(&p);
@@ -634,7 +659,7 @@ static void test_dead_ps_and_side_effect_results() {
         translate_both(&c, &p, &st, &hl);
         CHECK(program_reads_ps(&p));
         CHECK(st.has_name_ps && st.op_select == 1);
-        CHECK(str_contains(hl, "\tfloat xe_ps = 0.0;") && str_contains(hl, "\txe_ps =") && str_contains(hl, " ? "));
+        CHECK(str_contains(hl, "\tfloat xe_ps = 0.0;") && str_contains(hl, "\txe_ps =") && count_substr(hl, " ? ") > pixel_ternaries);
         program_destroy(&p);
         container_destroy(&c);
     }
@@ -783,7 +808,7 @@ static void test_loop_relative_and_control_flow() {
     translate_both(&c, &p, &st5, &hl, &st6);
     Result spv7 = translate(&c, &p, ABI_VERSION_VIEWS);
     CHECK(spv7.error.n == 0);
-    Spv_Stats st7 = inspect_spv(spv7.words);
+    Spv_Stats st7 = inspect_guest_ops(spv7.words, c.stage);
 
     CHECK(st5.op_loop_merge == 1 && st6.op_loop_merge == 1 && st7.op_loop_merge == 1);
     CHECK(st5.op_select == 0 && st5.ext_nmin == 0 && !st5.has_name_ps);
@@ -797,6 +822,8 @@ static void test_loop_relative_and_control_flow() {
 }
 
 int main() {
+    measure_pixel_io();
+    temp_reset();
     test_unit_helpers();
     temp_reset();
     test_mov_and_cnd_elision();
