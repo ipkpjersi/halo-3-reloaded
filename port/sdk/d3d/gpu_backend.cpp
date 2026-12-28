@@ -145,7 +145,7 @@ void d3d12_gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*ranges)[4],
 void gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*ranges)[4], uint32_t count)
 {
 #ifdef _WIN32
-    if (gpu->caps.kind == k_gpu_backend_d3d10)
+    if (gpu->caps.kind == k_gpu_backend_d3d10 || gpu->caps.kind == k_gpu_backend_d3d11)
         d3d11_gpu_memexport_ranges(gpu, ranges, count);
     else if (gpu->caps.kind == k_gpu_backend_d3d12)
         d3d12_gpu_memexport_ranges(gpu, ranges, count);

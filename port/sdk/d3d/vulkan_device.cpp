@@ -4,6 +4,7 @@
 // fetch, memexport, pipelines from the shader pack, presentation) and owns the frontend caches. The GPU seam selects
 // Vulkan or Direct3D 12. Vulkan supplies the native graphics bind and cropped depth resolve paths.
 #include "vulkan_device.h"
+#include "particle_strips.h"
 #include "../runtime/diagnostics.h"
 #include "../runtime/performance.h"
 #include "../online/lan_host.h"
@@ -9123,6 +9124,16 @@ void PORT_MS_ABI port_vk_draw(const s_port_vk_draw *packet, uint64_t dirty_mask,
     }
     if (g_started <= 0 || packet == 0 || count == 0)
         return;
+    if (primitive_type == particle_strips::packet) {
+        if (indexed || !particle_strips::valid(start, count, (uint32_t)base_vertex))
+            return;
+        if (!g_xenos) {
+            const uint32_t width = (uint32_t)base_vertex;
+            for (uint32_t i = 0; i < count; i += width)
+                port_vk_draw(packet, dirty_mask, PORT_VK_PT_TRIANGLESTRIP, start + i, width, 0, 0, geometry);
+            return;
+        }
+    }
     const s_draw_geometry draw = { packet, geometry };
     xe_apply_placements();
     g_frame_trace.draws++;
@@ -18100,7 +18111,7 @@ void xe_memexport_views_ranges(const s_shader_pack_xenos &cs, const s_shader_ent
         vulkan_gpu_memexport_ranges(g_gpu, sync.ranges, sync.count);
         return;
     }
-    // DX10 limits its writes and DX12 limits the bytes copied from a stream that is also an export.
+    // DX10 limits its writes. DX11 and DX12 limit copies from a stream that is also an export.
     uint32_t ranges[64][4], count = 0;
     for (uint32_t i = 0; i < sync.count; i++) {
         const auto &range = sync.ranges[i];
@@ -18217,8 +18228,9 @@ void xenos_memexport_draw(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     end_pass();
     // Only the known row update can defer its trailing DX12 ordering barrier.
     // The backend checks the actual buffers and byte ranges after xe_bind.
-    const bool particle_row = !g_vk && g_gpu->caps.kind == k_gpu_backend_d3d12 && export_slots && count && count <= 16 &&
-                              ((uint64_t)cs_entry->hash_hi << 32 | cs_entry->hash_lo) == k_particle_update;
+    const bool particle_update = !g_vk && export_slots && count && count <= 64 &&
+                                 ((uint64_t)cs_entry->hash_hi << 32 | cs_entry->hash_lo) == k_particle_update;
+    const bool particle_row = particle_update && g_gpu->caps.kind == k_gpu_backend_d3d12;
     if (!g_vk && !particle_row)
         gpu_cmd_memory_barrier(g_gpu);
     if (!xe_bind(pipeline, draw.packet, &sys, &cs, 0, vf_ptr, g_vk ? 0 : stream_views, textures, *live, vf_gen, 0,
@@ -18232,6 +18244,7 @@ void xenos_memexport_draw(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
         gpu_fp_dispatch_memexport(g_vk, (count + 63u) / 64u, sync.ranges, sync.count);
     } else {
         if (g_gpu->caps.kind == k_gpu_backend_vulkan || g_gpu->caps.kind == k_gpu_backend_d3d10 ||
+            (g_gpu->caps.kind == k_gpu_backend_d3d11 && particle_update) ||
             (g_gpu->caps.kind == k_gpu_backend_d3d12 && export_slots))
             xe_memexport_views_ranges(cs, cs_entry, sys, *vf_ptr, export_slots & live->rows[k_xe_block_vertex_fetch].bits[0],
                                       stream_views);
@@ -18487,9 +18500,32 @@ static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs,
     return t;
 }
 
+// Reuse one relative index pattern within this upload ring only. A ring
+// split begins a new frame serial even when it happens mid-presentation.
+bool particle_strip_indices(uint32_t width, s_data_binding *binding)
+{
+    static s_data_binding cached = {};
+    static uint32_t serial = 0, cached_width = 0;
+    if (serial != g_frame_serial || cached_width != width || cached.buffer != ring_buffer()) {
+        const uint32_t n = particle_strips::index_count(width * particle_strips::max_strips, width);
+        uint32_t offset;
+        auto *indices = (uint32_t *)ring_alloc(n * 4u + 4u, 16, &offset);
+        if (!indices) return false;
+        particle_strips::fill(indices, width);
+        cached = {ring_buffer(), offset};
+        cached_width = width;
+        serial = g_frame_serial;
+    }
+    *binding = cached;
+    return true;
+}
+
 void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_type, uint32_t start, uint32_t count, int base_vertex,
                 uint32_t indexed, s_shader_entry *vs_entry)
 {
+    const uint32_t strip_width = primitive_type == particle_strips::packet ? (uint32_t)base_vertex : 0u;
+    if (strip_width)
+        primitive_type = PORT_VK_PT_TRIANGLESTRIP;
     if (draw->vertex_shader == 0) {
         report(0x6e6f7673u, "a draw without a vertex shader (skipped)");
         return;
@@ -18672,7 +18708,7 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
         return;
     const bool strip = topology == k_gpu_topology_triangle_strip || topology == k_gpu_topology_line_strip ||
                        topology == k_gpu_topology_triangle_fan;
-    const bool restart = indexed && strip && draw->state.primitive_reset_enable;
+    const bool restart = strip_width || (indexed && strip && draw->state.primitive_reset_enable);
     // the vertices the draw reads, for streams copied into the ring (dynamic and user-pointer data)
     s_vertex_range range = {};
     if (indexed) {
@@ -18701,7 +18737,14 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
         return;
     s_data_binding index_binding = {};
     uint32_t index_count = 0;
-    if (fan) {
+    if (strip_width) {
+        if (!particle_strip_indices(strip_width, &index_binding)) {
+            for (uint32_t i = 0; i < count; i += strip_width)
+                xenos_draw(draw, dirty_mask, primitive_type, start + i, strip_width, 0, 0, vs_entry);
+            return;
+        }
+        index_count = particle_strips::index_count(count, strip_width);
+    } else if (fan) {
         if (!fan_indices(draw.indices(), indexed, start, count, indexed && draw->state.primitive_reset_enable,
                          &index_binding, &index_count))
             return;
@@ -18774,7 +18817,11 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
                  linear_gamma_mask, &graphics))
         return;
     set_viewport_scissor(draw.packet);
-    if (indexed || quads || fan) {
+    if (strip_width) {
+        // Relative indices + start match the original unindexed vertex IDs.
+        // On Direct3D the system constants above already supply that bias.
+        draw_indexed_from(index_binding, index_count, (int32_t)start, 1, 0);
+    } else if (indexed || quads || fan) {
         draw_indexed_from(index_binding, index_count, indexed ? base_vertex : 0, 1, 0);
     } else {
 #ifdef _WIN32
