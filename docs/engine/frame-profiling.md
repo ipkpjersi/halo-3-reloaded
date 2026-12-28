@@ -18,6 +18,12 @@ Join the frame times and **Profiled presents** tables by `age_us` within the sam
 
 CPU spans are charged when they finish. Threads and nested spans can overlap. GPU results are matched by submission number, even if the CPU has moved on. Only compare sampled pass totals when `sampled_submissions` equals `submissions` and `truncated` is zero. Even then the backend can overlap passes, omit uploads or place a wait inside a later pass. Adding pass times cannot reconstruct the whole frame. A missing sample says nothing about how much work the GPU did.
 
+## Comparing capped and uncapped play
+
+Start each recording from the same checkpoint. Keep the game build, actual renderer, graphics settings, party and input route fixed. Record a capped pass and a separate uncapped pass with VSync off for both. Check the renderer and cap in each saved report. A renderer fallback invalidates that pair.
+
+Use the same simulation tick range for both passes. Each profiled present includes the latest simulation tick, allocated objects, actors and active physics bodies, plus a render-thread particle count. Missing observations are -1. Several presents can share a tick. Keep them all when computing frame rates, and check for pauses, checkpoint reverts and differences in scene activity before comparing timings. Report frame-time percentiles and late frames for the capped pass, then throughput and GPU time for the uncapped pass.
+
 ## Developer trace
 
 With frame statistics enabled, `HALO3_FRAME_TRACE` sets the minimum frame interval to log in milliseconds. Use zero for all frames. The CPU line starts with `ftrace: frame` and now carries a submission serial. Look for the later `ftrace-gpu: frame` line with the same frame and serial. A split frame uses serial zero. If the GPU result is missing, leave the frame unmeasured. Never pair lines by proximity or a fixed offset.

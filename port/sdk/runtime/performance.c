@@ -358,7 +358,7 @@ static void summary(char *out, size_t size, history *h)
 
 static const char *save(history *h, const char *head, const profile_snapshot *profile)
 {
-    const size_t capacity_bytes = 2048 + h->count * 224u + (profile ? pp_report_bytes + profile->count * 288u : 0);
+    const size_t capacity_bytes = 2048 + h->count * 224u + (profile ? pp_report_bytes + profile->count * 352u : 0);
     char *file = (char *)malloc(capacity_bytes);
     if (!file) return "Not enough memory to save. Try Copy Last 30 Seconds.";
     size_t len = (size_t)snprintf(file, capacity_bytes,

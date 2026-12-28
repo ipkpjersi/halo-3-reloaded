@@ -100,6 +100,7 @@ typedef struct {
     pass_totals passes;
     unsigned draws, pipelines, fence, acquire, pacing, record_wait, textures;
     unsigned pipeline_wait, interpolation, visibility, submit_visibility, view_draw;
+    int tick, objects, actors, bodies, particles;
 } profile_row;
 typedef struct {
     profile_recent_log log;
@@ -708,11 +709,14 @@ static int snapshot_recent(profile_snapshot *snapshot, history *h)
     for (unsigned age = 0; age < snapshot->count; ++age) {
         const recorded_work *entry = work_at_age(age);
         const profile_work *w = &entry->work;
+        const scene_load *scene = &w->scene;
         snapshot->rows[age] = (profile_row){entry->passes, w->draws, w->pipeline_events,
             (unsigned)w->zones[pp_wait_gpu].wall, (unsigned)w->zones[pp_acquire].wall,
             (unsigned)w->zones[pp_pacing].wall, (unsigned)w->zones[pp_wait_record].wall, (unsigned)w->zones[pp_textures].wall,
             (unsigned)w->zones[pp_pipeline_wait].wall, (unsigned)w->zones[pp_interpolation].wall,
-            (unsigned)w->zones[pp_visibility].wall, (unsigned)w->zones[pp_submit_visibility].wall, (unsigned)w->zones[pp_view_draw].wall};
+            (unsigned)w->zones[pp_visibility].wall, (unsigned)w->zones[pp_submit_visibility].wall, (unsigned)w->zones[pp_view_draw].wall,
+            scene->observed ? scene->tick : -1, scene->observed ? scene->objects : -1,
+            scene->observed ? scene->actors : -1, scene->observed ? scene->bodies : -1, scene->particles};
     }
     if (!h->count) return 1;
     const prof_time first = recent(h, h->count - 1)->end / 1000000;
@@ -739,18 +743,19 @@ static int append_rows(char *report, size_t bytes, size_t *len, history *h, cons
         "Missing or pending submissions and truncated samples leave partial sums. A zero then does not prove zero cost.\n"
         "age_us,first_serial,last_serial,draws,pipeline_events,gpu_fence_us,acquire_us,pacing_us,command_wait_us,textures_us,"
         "sampled_submissions,submissions,truncated,passes,dispatches,gpu_render_us,gpu_depth_us,gpu_dispatch_us,gpu_copy_us,gpu_other_us,"
-        "pipeline_wait_us,interpolation_us,visibility_us,submit_visibility_us,view_draw_us\n");
+        "pipeline_wait_us,interpolation_us,visibility_us,submit_visibility_us,view_draw_us,tick,objects,actors,active_bodies,particles\n");
     if (n < 0 || (size_t)n >= bytes - *len) return 0;
     *len += (size_t)n;
     for (unsigned i = profile->count; i; --i) {
         const profile_row *r = &profile->rows[i - 1];
         const pass_totals *t = &r->passes;
         n = snprintf(report + *len, bytes - *len,
-            "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+            "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%d,%d,%d\n",
             (unsigned)(recent(h, 0)->end - recent(h, i - 1)->end), t->first, t->last, r->draws, r->pipelines,
             r->fence, r->acquire, r->pacing, r->record_wait, r->textures, t->retired, t->last - t->first + 1,
             t->truncated, t->count, t->dispatches, t->render, t->depth, t->dispatch, t->copy, t->other,
-            r->pipeline_wait, r->interpolation, r->visibility, r->submit_visibility, r->view_draw);
+            r->pipeline_wait, r->interpolation, r->visibility, r->submit_visibility, r->view_draw,
+            r->tick, r->objects, r->actors, r->bodies, r->particles);
         if (n < 0 || (size_t)n >= bytes - *len) return 0;
         *len += (size_t)n;
     }

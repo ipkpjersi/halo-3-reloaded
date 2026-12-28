@@ -328,9 +328,10 @@ int main(void)
             CHECK(strstr(port_perf_export(1), "Saved") && strstr(file, "light_test,1280,800,2,36,4500"));
             CHECK(strstr(file, "system_gpu_pct") && strstr(file, "command_wait,90000,0,"));
             CHECK(strstr(file, "age_us,first_serial,last_serial,draws,pipeline_events"));
-            CHECK(strstr(file, "\n2875400,5,5,2,3,0,0,0,90000,0,1,1,0,2,0,0,0,0,0,8000,0,0,0,0,0\n"));
-            CHECK(strstr(file, "\n2750000,10,10,2,3,0,0,0,0,0,1,1,1,5,2,710,180,115,70,0,150,50,75,25,100\n"));
-            CHECK(strstr(file, "\n0,120,120,2,3,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0\n"));
+            CHECK(strstr(file, "view_draw_us,tick,objects,actors,active_bodies,particles\n"));
+            CHECK(strstr(file, "\n2875400,5,5,2,3,0,0,0,90000,0,1,1,0,2,0,0,0,0,0,8000,0,0,0,0,0,5,140,9,28,236\n"));
+            CHECK(strstr(file, "\n2750000,10,10,2,3,0,0,0,0,0,1,1,1,5,2,710,180,115,70,0,150,50,75,25,100,10,140,9,28,236\n"));
+            CHECK(strstr(file, "\n0,120,120,2,3,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,120,140,9,28,236\n"));
         }
     }
     port_perf_match_end();
@@ -357,6 +358,7 @@ int main(void)
     // The first submission retires before present, the second after it.
     // Keep both lists and reject a duplicate even though a single GPU time
     // for the entire interval cannot be established.
+    port_perf_map(340, 2); // old scene counts must not leak into the new map
     port_perf_match_begin(340);
     present(1603, 25000, 0, -1);
     const port_profile_pass first = {"first_buffer", 64, 32, 1, 80, 1440};
@@ -367,7 +369,7 @@ int main(void)
     port_profile_gpu(1605, &second, 1, 0);
     present(1606, 20000, 1605, 4.0f);
     CHECK(strstr(port_perf_export(1), "Saved"));
-    CHECK(strstr(file, "\n20000,1604,1605,2,3,0,0,0,0,0,2,2,0,2,0,0,0,0,0,3740,0,0,0,0,0\n"));
+    CHECK(strstr(file, "\n20000,1604,1605,2,3,0,0,0,0,0,2,2,0,2,0,0,0,0,0,3740,0,0,0,0,0,-1,-1,-1,-1,-1\n"));
     port_perf_match_flush();
     CHECK(strstr(recorded, "GPU passes 2, submissions 2/2"));
     CHECK(strstr(recorded, "first_buffer,64,32,1,80,1440,1") && strstr(recorded, "second_buffer,128,64,2,40,2300,2"));
