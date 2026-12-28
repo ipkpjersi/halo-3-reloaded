@@ -139,6 +139,7 @@ uint32_t gpu_cmd_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_ima
 
 #ifdef _WIN32
 void d3d11_gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*ranges)[4], uint32_t count);
+void d3d12_gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*ranges)[4], uint32_t count);
 #endif
 
 void gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*ranges)[4], uint32_t count)
@@ -146,6 +147,8 @@ void gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*ranges)[4], uint3
 #ifdef _WIN32
     if (gpu->caps.kind == k_gpu_backend_d3d10)
         d3d11_gpu_memexport_ranges(gpu, ranges, count);
+    else if (gpu->caps.kind == k_gpu_backend_d3d12)
+        d3d12_gpu_memexport_ranges(gpu, ranges, count);
 #else
     (void)gpu, (void)ranges, (void)count;
 #endif

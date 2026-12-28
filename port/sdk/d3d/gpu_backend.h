@@ -888,7 +888,7 @@ uint32_t d3d12_gpu_draw_overwrite(s_gpu_backend *gpu);
  * Other backends also require the same values uploaded to parameters at offset. */
 uint32_t gpu_cmd_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination,
                              s_gpu_buffer *parameters, uint32_t offset, const uint32_t values[4]);
-/* Direct3D 10 only (nothing on the others): the bytes the next gpu_cmd_dispatch, a memory export, may write or read
+/* Direct3D 10 and 12: the bytes the next gpu_cmd_dispatch, a memory export, may write or read
  * in the buffers it exports to, `ranges[i]` = memexport entry, first byte, end byte (of the entry's buffer), 1 when written.
  * Without it, or with more than 64, it may write any of its ranges and read all of them. */
 void gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*ranges)[4], uint32_t count);

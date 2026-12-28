@@ -18070,7 +18070,7 @@ void xe_memexport_views_ranges(const s_shader_pack_xenos &cs, const s_shader_ent
         vulkan_gpu_memexport_ranges(g_gpu, sync.ranges, sync.count);
         return;
     }
-    // Direct3D 10: the bytes written, and those read in the buffers the table has
+    // DX10 limits its writes and DX12 limits the bytes copied from a stream that is also an export.
     uint32_t ranges[64][4], count = 0;
     for (uint32_t i = 0; i < sync.count; i++) {
         const auto &range = sync.ranges[i];
@@ -18197,7 +18197,8 @@ void xenos_memexport_draw(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
         xe_memexport_sync_ranges(cs, (uint64_t)cs_entry->hash_hi << 32 | cs_entry->hash_lo, sys, *vf_ptr, read_slots, sync);
         gpu_fp_dispatch_memexport(g_vk, (count + 63u) / 64u, sync.ranges, sync.count);
     } else {
-        if (g_gpu->caps.kind == k_gpu_backend_vulkan || g_gpu->caps.kind == k_gpu_backend_d3d10)
+        if (g_gpu->caps.kind == k_gpu_backend_vulkan || g_gpu->caps.kind == k_gpu_backend_d3d10 ||
+            (g_gpu->caps.kind == k_gpu_backend_d3d12 && export_slots))
             xe_memexport_views_ranges(cs, cs_entry, sys, *vf_ptr, export_slots & live->rows[k_xe_block_vertex_fetch].bits[0],
                                       stream_views);
         gpu_cmd_dispatch(g_gpu, (count + 63u) / 64u, 1, 1);

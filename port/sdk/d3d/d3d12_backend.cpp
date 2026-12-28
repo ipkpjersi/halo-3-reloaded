@@ -408,6 +408,11 @@ struct s_bind_state {
     const s_group *textures;         // the texture group bound (images to check before draws)
     s_buffer *streams[XE_D3D12_VERTEX_STREAMS];
     s_buffer *exports[XE_D3D12_MEMEXPORT_BUFFERS];
+    // One snapshot per distinct export also used as a vertex stream. Empty ranges mean the whole buffer.
+    struct s_export_read {
+        s_buffer *copy;
+        uint32_t first, end;
+    } reads[XE_D3D12_MEMEXPORT_BUFFERS];
     uint32_t memory_base;            // the last memory table (view heap index), k_none
     uint32_t memory_frame;
 };
@@ -489,6 +494,7 @@ struct s_d3d12 {
     uint32_t rtv_ring_first, rtv_ring_next; // k_rtv_ring render target views made at record time (transient_rtv)
     uint32_t depth_format;              // e_gpu_format of depth / stencil targets (caps.depth_stencil_format)
     s_buffer *zero_buffer;              // root CBVs nothing has set (zeros)
+    s_buffer *export_reads[XE_D3D12_MEMEXPORT_BUFFERS]; // shared in command-list order, grown on demand
     // frames
     s_frame frames[GPU_FRAMES_MAX];
     s_frame *pass_frame; // null outside a sampled command list
@@ -3233,6 +3239,9 @@ ID3D12GraphicsCommandList *prepare(s_d3d12 *d, uint32_t bind_point, const char *
         tables[0] = view_heap_gpu(d, textures != 0 ? textures->srv_base : 0u);
         tables[1] = d->sampler_heap->gpu.ptr +
                     (uint64_t)(textures != 0 ? textures->sampler_base : 0u) * d->sampler_increment;
+        // A failed allocation must never execute an update with stale streams or null exports.
+        if (b.memory_frame == d->frame_serial && b.memory_base == k_none)
+            return 0;
         const uint32_t memory = b.memory_base != k_none && b.memory_frame == d->frame_serial ? b.memory_base : k_group_srvs;
         tables[2] = view_heap_gpu(d, memory);
         tables[3] = view_heap_gpu(d, memory + XE_D3D12_VERTEX_STREAMS);
@@ -3266,17 +3275,26 @@ ID3D12GraphicsCommandList *prepare(s_d3d12 *d, uint32_t bind_point, const char *
             }
         }
         if (b.memory_base != k_none && b.memory_frame == d->frame_serial) {
+            // An update can fetch the records it rewrites. DX12 cannot use one resource as
+            // both SRV and UAV. Refresh the copy on every dispatch, even on a descriptor hit.
+            for (uint32_t e = 0; e < XE_D3D12_MEMEXPORT_BUFFERS; ++e) {
+                auto &read = b.reads[e];
+                if (!read.copy) continue;
+                s_buffer *source = b.exports[e];
+                buffer_state(d, source, k_list_frame, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                buffer_state(d, read.copy, k_list_frame, D3D12_RESOURCE_STATE_COPY_DEST);
+                flush_barriers(d, list);
+                const uint32_t end = read.end ? read.end : source->allocated;
+                list->lpVtbl->CopyBufferRegion(list, read.copy->resource, read.first, source->resource,
+                                               read.first, end - read.first);
+                read.first = read.end = 0; // range hints apply to one dispatch
+            }
             for (uint32_t s = 0; s < XE_D3D12_VERTEX_STREAMS; s++)
                 buffer_state(d, b.streams[s], k_list_frame, k_state_shader_read);
             for (uint32_t e = 0; e < XE_D3D12_MEMEXPORT_BUFFERS; e++) {
                 s_buffer *exported = b.exports[e];
                 if (exported == 0)
                     continue;
-                for (uint32_t s = 0; s < XE_D3D12_VERTEX_STREAMS; s++) {
-                    if (b.streams[s] == exported && report_once(d, k_report_stream_export_alias))
-                        log_text(d, "d3d12: a draw reads a vertex stream from the buffer it exports to (bound for "
-                                    "the export: the stream reads are undefined)");
-                }
                 buffer_state(d, exported, k_list_frame, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             }
         }
@@ -3389,24 +3407,45 @@ void xenos_bind_memory(s_d3d12 *d, const s_pipeline *pipeline, s_buffer *const *
         return;
     s_bind_state &b = d->bind[pipeline->bind_point == k_gpu_bind_compute ? 1 : 0];
     uintptr_t key[k_memory_views];
+    b.memory_frame = d->frame_serial;
+    b.memory_base = k_none;
     for (uint32_t s = 0; s < XE_D3D12_VERTEX_STREAMS; s++) {
         b.streams[s] = streams != 0 ? streams[s] : 0;
         key[s] = (uintptr_t)b.streams[s];
     }
     for (uint32_t e = 0; e < XE_D3D12_MEMEXPORT_BUFFERS; e++) {
-        b.exports[e] = exports != 0 ? exports[e] : 0;
-        key[XE_D3D12_VERTEX_STREAMS + e] = (uintptr_t)b.exports[e];
+        s_buffer *out = exports != 0 ? exports[e] : 0;
+        b.exports[e] = out;
+        key[XE_D3D12_VERTEX_STREAMS + e] = (uintptr_t)out;
+        b.reads[e].copy = nullptr;
+        if (!out) continue;
+        for (uint32_t s = 0; s < XE_D3D12_VERTEX_STREAMS; ++s) {
+            if (b.streams[s] != out) continue;
+            s_buffer *&copy = d->export_reads[e];
+            if (!copy || copy->allocated < out->allocated) {
+                s_buffer *larger = buffer_make(d, out->allocated, k_gpu_buffer_storage, k_gpu_memory_gpu);
+                if (!larger || larger->srv == k_none) {
+                    buffer_release(d, larger);
+                    return;
+                }
+                if (copy) retire(d, k_retired_buffer, copy);
+                copy = larger;
+            }
+            if (report_once(d, k_report_stream_export_alias))
+                log_text(d, "d3d12: reading a vertex stream from a snapshot before updating the same buffer");
+            b.reads[e] = {copy, 0, 0};
+            b.streams[s] = copy;
+            key[s] = (uintptr_t)copy;
+        }
     }
     s_frame &frame = d->frames[d->frame_index];
     const uint32_t slot = gpu_hash_bytes(2166136261u, key, sizeof(key)) & 255u;
     if (frame.memory_bases[slot] != k_none && memcmp(frame.memory_keys[slot], key, sizeof(key)) == 0) {
         b.memory_base = frame.memory_bases[slot];
-        b.memory_frame = d->frame_serial;
         return;
     }
     const uint32_t base = frame_descriptors(d, k_memory_views);
     b.memory_base = base;
-    b.memory_frame = d->frame_serial;
     if (base == k_none)
         return;
     for (uint32_t s = 0; s < XE_D3D12_VERTEX_STREAMS; s++) {
@@ -6113,6 +6152,8 @@ void backend_destroy(s_d3d12 *d)
     release(d->xenos_layout.root);
     release(d->helper_layout.root);
     release(d->copy_layout.root);
+    for (auto *buffer : d->export_reads)
+        buffer_release(d, buffer);
     buffer_release(d, d->zero_buffer);
     for (uint32_t i = 0; i < d->sampler_heaps.count; i++) {
         release(d->sampler_heaps.items[i]->heap);
@@ -6166,6 +6207,25 @@ extern "C" int d3d12_runtime_installed(void)
             host_FreeLibrary(dll);
     }
     return known;
+}
+
+extern "C" void d3d12_gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*ranges)[4], uint32_t count)
+{
+    auto &b = self_of(gpu)->bind[k_gpu_bind_compute];
+    if (b.memory_base == k_none || !ranges || count > 64) return;
+    // The frontend includes the original stream offsets. Preserve them in the
+    // snapshot so the cached vertex fetch constants still address the same bytes.
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t e = ranges[i][0], first = ranges[i][1], end = ranges[i][2];
+        if (ranges[i][3] || e >= XE_D3D12_MEMEXPORT_BUFFERS || !b.reads[e].copy) continue;
+        if (first >= end || end > b.exports[e]->allocated) {
+            for (auto &r : b.reads) r.first = r.end = 0;
+            return;
+        }
+        auto &r = b.reads[e];
+        if (!r.end || first < r.first) r.first = first;
+        if (end > r.end) r.end = end;
+    }
 }
 
 extern "C" uint32_t d3d12_gpu_draw_overwrite(s_gpu_backend *gpu)
