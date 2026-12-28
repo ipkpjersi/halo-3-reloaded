@@ -27,11 +27,17 @@ Compare the same camera and settings after the pipeline cache has warmed. Record
 For a developer comparison, use the same save, camera, display settings and GPU for each run. Disable the frame cap and VSync. Warm each configuration separately by repeating the route until pipeline creation settles. Keep the first pass as a separate cold sample.
 
 1. Record the original Direct3D 12 build with its original DXIL pack.
-2. Repeat with the updated renderer and the same pack. This isolates render target reuse, barriers and clears.
-3. Repeat with the updated renderer and a regenerated DXIL pack. This adds the pixel shaders that omit the host alpha test when it cannot reject a pixel.
-4. Run Vulkan on the same route as a reference. Check cutout foliage, shadows, scope edges, water and particles against the original image.
+2. Repeat with the updated renderer and the same pack to measure the runtime changes, including image reuse, barriers, clears and memory management.
+3. Repeat with the updated renderer and a regenerated DXIL pack. This adds narrower vertex loads, cached 2D texture scales and opaque shader variants. The variants also let the renderer skip restoring the previous image for known full-screen bloom draws.
+4. Run Vulkan on the same route as a reference. Compare cutout foliage, moving geometry, shadows, scope edges, water, particles and bright bloom transitions against the original image. Include a non-power-of-two resolution.
 
-Take baseline measurements with Performance Profiling off. Then repeat with it on and use **Save Last 30 Seconds** after each warm pass. Compare GPU times across several windows, then look at the busiest passes and their draw counts. Keep the separate upload queue in mind if the graphics passes do not explain a gap.
+Take baseline measurements with Performance Profiling off. Then repeat with it on and use **Save Last 30 Seconds** after each warm pass. Compare GPU times across several windows, then look at the busiest passes and their draw counts. Upload work can fall outside the timed passes.
+
+For a separate diagnostic run, set `HALO3_FRAME_STATS=300`. Check how many floating-point images changed hands, how many needed a copy back and how many bloom draws replaced the entire image. When DXGI supplies a local memory budget, the log also shows usage, retired buffer space and the number of frame rings allocated in GPU upload memory. Zero GPU upload rings is expected on integrated GPUs. Leave frame tracing and resolve dumps off when measuring reuse because they can disable the optimisation.
+
+Restart the process for each comparison and change one variable at a time. Use `HALO3_BLOOM_DISCARD=0` to keep the restore before a bloom draw, `HALO3_D3D12_FLOAT_REUSE=0` to disable the floating-point handoff and its bloom shortcut, or `HALO3_D3D12_UPLOAD_VRAM=0` to keep frame uploads in the ordinary upload heap.
+
+The CPU-only checks in `python port/tools/tests/dxil_opaque.py` use Clang and DXC to exercise the memory policy, shader pack selection and generated shaders. They do not measure rendering time or verify the final image.
 
 ## Sampling and availability
 
