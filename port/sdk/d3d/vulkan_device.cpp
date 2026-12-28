@@ -661,6 +661,8 @@ uint32_t g_dump_resolves_first = 1, g_dump_resolves_last = 0; // HALO3_DUMP_RESO
 uint32_t g_dump_every = 1; // HALO3_DUMP_EVERY: with HALO3_DUMP_FRAMES, every Nth presented frame is written
 // HALO3_TRACE_FRAME=N: one line per draw, clear and resolve of presented frame N on stderr (which pass wrote what).
 uint32_t g_trace_frame = 0xffffffffu;
+// The normal draw trace disables snapshot exchange, so inspect bloom independently.
+uint32_t g_bloom_trace_frame = 0xffffffffu;
 // HALO3_TEXTURE_RECHECK=1: hash each texture's source texels on every bind and report (and convert again) when the
 // memory changed under an unchanged header, base and generation. Diagnostic only: it reads every bound texture.
 bool g_texture_recheck = false;
@@ -7045,6 +7047,12 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
         for (const char *c = trace; *c >= '0' && *c <= '9'; c++)
             n = n * 10u + (uint32_t)(*c - '0');
         g_trace_frame = n;
+    }
+    if (const char *trace = getenv("HALO3_BLOOM_TRACE_FRAME")) {
+        uint32_t n = 0;
+        for (const char *c = trace; *c >= '0' && *c <= '9'; c++)
+            n = n * 10u + (uint32_t)(*c - '0');
+        g_bloom_trace_frame = n;
     }
     if (const char *stats = getenv("HALO3_FRAME_STATS")) {
         uint32_t n = 0;
@@ -18316,6 +18324,40 @@ static bool bloom_shader_pair(const s_shader_entry &vs, const s_shader_entry &ps
     }
 }
 
+// Report only the selected frame. No resource reads, pass breaks or forced restores.
+static void trace_bloom_draw(s_draw_geometry draw, s_shader_entry *vs, s_shader_entry *ps, uint32_t slots,
+                             uint32_t primitive, uint32_t indexed, uint32_t start, uint32_t count, bool accepted)
+{
+    const auto *t = g_bound_color[0];
+    if (!t || t->host_format != k_gpu_format_r16g16b16a16_sfloat) return;
+    const auto &rs = draw->state;
+    const auto &v = draw.stream(0);
+    const auto *e = static_cast<const s_xenos_d3d_vertex_element *>(draw.declaration());
+    const auto *p = ps ? xe_meta_ptr(ps) : nullptr;
+    float pos[3][2] = {};
+    if (draw.override && v.data && !v.key && !v.big_endian && !v.offset && v.stride == 20 && v.size == 60)
+        for (unsigned i = 0; i < 3; ++i)
+            memcpy(pos[i], static_cast<const uint8_t *>(v.data) + i * v.stride, sizeof(pos[i]));
+    char line[768];
+    snprintf(line, sizeof(line),
+             "bloom: rt %u %ux%u scale %u msaa %u snapshot %u slots %u depth %d clear %u sync %d query %d export %d "
+             "vs %08x%08x ps %08x%08x known %d opaque %d primitive %u indexed %u start %u count %u "
+             "write %x blend %x alpha %u scissor %u z %u stencil %u cull %u clip %u fill %u "
+             "viewport %.2f %.2f %.2f %.2f center %.2f shift %d %d "
+             "override %d key %d endian %u stride %u offset %u bytes %u type %x xy %.8f %.8f %.8f %.8f %.8f %.8f overwrite %d\n",
+             t->logical_target, t->host_width, t->host_height, t->scale, t->msaa, t->snapshot_texture, slots,
+             !!g_bound_depth, t->pending_clear_flags, logical_needs_sync(t), !!g_active_query, !!g_export.base,
+             vs->hash_hi, vs->hash_lo, ps ? ps->hash_hi : 0, ps ? ps->hash_lo : 0, ps && bloom_shader_pair(*vs, *ps),
+             p && shader_pack_opaque_pixel_module(g_pack, p->module_index) != p->module_index,
+             primitive, indexed, start, count, rs.color_write_enable[0], rs.blend_control[0], rs.alpha_test_enable,
+             rs.scissor_test_enable, rs.z_enable, rs.stencil_enable, rs.cull_mode, draw->clip_plane_enable, rs.fill_mode,
+             draw->viewport[0], draw->viewport[1], draw->viewport[2], draw->viewport[3], draw->pixel_center_offset,
+             draw->fragment_offset[0], draw->fragment_offset[1], !!draw.override, !!v.key, v.big_endian,
+             v.stride, v.offset, v.size, e ? e->type : 0, pos[0][0], pos[0][1], pos[1][0], pos[1][1],
+             pos[2][0], pos[2][1], accepted);
+    port_write_error(line);
+}
+
 static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs, s_shader_entry *ps,
                                        uint32_t slots)
 {
@@ -18622,6 +18664,8 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
     } bloom;
     if (primitive_type == PORT_VK_PT_RECTLIST && !indexed && !start && count == 3)
         bloom.target = bloom_overwrite(draw, vs_entry, ps_entry, slots);
+    if (g_presented == g_bloom_trace_frame)
+        trace_bloom_draw(draw, vs_entry, ps_entry, slots, primitive_type, indexed, start, count, bloom.target != nullptr);
     if (bloom.target)
         end_pass();
     if (!ensure_pass(touches_depth(draw->state), slots, written, &slots, bloom.target))
