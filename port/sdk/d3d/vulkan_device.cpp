@@ -18393,17 +18393,34 @@ static void trace_bloom_draw(s_draw_geometry draw, s_shader_entry *vs, s_shader_
 // test (SpecId 0). An unfamiliar translation keeps the normal restore.
 static bool bloom_spirv_pair(uint32_t vertex, uint32_t pixel, const s_shader_entry &ps)
 {
-    if (!shader_pack_module_matches(g_pack, vertex, 15280, 0x6180d645)) return false;
-    switch (uint64_t(ps.hash_hi) << 32 | ps.hash_lo) {
-    case 0x66ed286eb1e6201full: return shader_pack_module_matches(g_pack, pixel, 16916, 0x7b9e24af);
-    case 0x59d9eb30815c4a5dull: return shader_pack_module_matches(g_pack, pixel, 15292, 0x466214a2);
-    case 0x7b6cbec2c1734e5dull: return shader_pack_module_matches(g_pack, pixel, 9364, 0xa188446c);
-    case 0x83ec0290ab022a49ull: return shader_pack_module_matches(g_pack, pixel, 15740, 0xcf77808f);
-    case 0xa945c48bb5adbdebull: return shader_pack_module_matches(g_pack, pixel, 17576, 0x7f134f8f);
-    case 0x7172237315bd1e7dull: return shader_pack_module_matches(g_pack, pixel, 8916, 0x6f27962e);
-    case 0x6e18e399ae6acb82ull: return shader_pack_module_matches(g_pack, pixel, 19512, 0xf69aa15c);
-    default: return false;
+    // Match both stages of one translation. Columns are the original and
+    // simplified translators, then the same two after spirv-opt -O.
+    struct s_module { uint32_t bytes, crc; };
+    struct s_pixel { uint64_t hash; s_module variants[4]; };
+    static constexpr s_module position[] = {
+        {15280, 0x6180d645}, {14988, 0x189dea11}, {14772, 0x3a6f5665}, {14704, 0xde1a0490},
+    };
+    static constexpr s_pixel pixels[] = {
+        {0x66ed286eb1e6201full, {{16916, 0x7b9e24af}, {16248, 0x35eefe33}, {11452, 0x23c5ebb9}, {11452, 0x2993a8c1}}},
+        {0x59d9eb30815c4a5dull, {{15292, 0x466214a2}, {14492, 0x4d72d3eb}, {9360, 0x716bea89}, {9360, 0x6cd20824}}},
+        {0x7b6cbec2c1734e5dull, {{9364, 0xa188446c}, {9060, 0x34f667a4}, {7028, 0x719a843b}, {6940, 0xc6fb78af}}},
+        {0x83ec0290ab022a49ull, {{15740, 0xcf77808f}, {15020, 0x185eed7a}, {10408, 0x2202d439}, {10056, 0x765dafe7}}},
+        {0xa945c48bb5adbdebull, {{17576, 0x7f134f8f}, {17060, 0xd96e6130}, {12804, 0xdc187161}, {12452, 0x643bf411}}},
+        {0x7172237315bd1e7dull, {{8916, 0x6f27962e}, {8708, 0x5262ba84}, {6844, 0xbd6b1578}, {6668, 0x7f060efd}}},
+        {0x6e18e399ae6acb82ull, {{19512, 0xf69aa15c}, {18508, 0x97955cba}, {11948, 0x89c450ca}, {11948, 0xb8d0d557}}},
+    };
+    const uint64_t hash = uint64_t(ps.hash_hi) << 32 | ps.hash_lo;
+    for (const auto &p : pixels) {
+        if (hash != p.hash) continue;
+        for (uint32_t i = 0; i < sizeof(position) / sizeof(position[0]); ++i) {
+            const auto &v = position[i];
+            const auto &f = p.variants[i];
+            if (shader_pack_module_matches(g_pack, vertex, v.bytes, v.crc))
+                return shader_pack_module_matches(g_pack, pixel, f.bytes, f.crc);
+        }
+        return false;
     }
+    return false;
 }
 
 static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs, s_shader_entry *ps,
