@@ -204,6 +204,8 @@ Choose **Repair game files** on Windows or **Repair Files** on Linux at the bott
 
 Repair checks the game maps, installed ODST maps, and generated game data. It asks for your own Halo 3 or ODST Disc 2 ISO if it needs to replace disc files. The first check on an older install can take a few minutes while it rebuilds shaders. Your saves, profiles and settings stay in place.
 
+If the playlist stays **(Not Available)** after signing in, try Repair. After a successful check, the launcher clears the online cache so the game can download fresh matchmaking data.
+
 On Windows, **Repair game files** also checks the launcher, updater and setup tools. It can restore the updater and version file offline when they match the launcher's built-in copies. Other damaged program files need a verified download of the same release. Repair checks the selected update channel separately. A failed update check won't stop the game data scan. You choose whether to install an offered update.
 
 If you still need help, select **Repair report** below the version number in the same window. Review the results and choose **Yes** to copy them for support. The report includes the build, update channel, folder permissions, available space and any signs of a second installation or interrupted update. It leaves out personal paths and profile names. Nothing is sent automatically.
