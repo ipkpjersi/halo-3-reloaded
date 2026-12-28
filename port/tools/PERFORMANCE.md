@@ -35,6 +35,8 @@ Take baseline measurements with Performance Profiling off. Then repeat with it o
 
 For a separate diagnostic run, set `HALO3_FRAME_STATS=300`. Check how many floating-point images changed hands, how many needed a copy back and how many bloom draws replaced the entire image. When DXGI supplies a local memory budget, the log also shows usage, retired buffer space and the number of frame rings allocated in GPU upload memory. Zero GPU upload rings is expected on integrated GPUs. Leave frame tracing and resolve dumps off when measuring reuse because they can disable the optimisation.
 
+A handoff can still cost a copy if the next draw needs the previous pixels. If copy-backs track handoffs, use `HALO3_BLOOM_TRACE_FRAME=120` to inspect floating-point draws in a single frame. The log includes the target, snapshot, shader pair, render state, rectangle and overwrite decision. Choose a frame inside gameplay and leave `HALO3_TRACE_FRAME` and resolve dumping off for that frame.
+
 Restart the process for each comparison and change one variable at a time. Use `HALO3_BLOOM_DISCARD=0` to keep the restore before a bloom draw, `HALO3_D3D12_FLOAT_REUSE=0` to disable the floating-point handoff and its bloom shortcut, or `HALO3_D3D12_UPLOAD_VRAM=0` to keep frame uploads in the ordinary upload heap.
 
 The CPU-only checks in `python port/tools/tests/dxil_opaque.py` use Clang and DXC to exercise the memory policy, shader pack selection and generated shaders. They do not measure rendering time or verify the final image.
