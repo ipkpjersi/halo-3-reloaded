@@ -11,8 +11,8 @@
 namespace xenos {
 
 static void emit_cf(T *t, Cf *cf, isize ci);
-static u32 vector_op(T *t, Alu *a, const u32 s[3]);
-static u32 scalar_op(T *t, Alu *a);
+static u32 vector_op(T *t, Alu *a, const u32 s[3], u32 vm);
+static u32 scalar_op(T *t, Alu *a, bool need_result);
 
 static const float FLT_MAX_F = 3.4028234663852886e38f;
 static inline float inf_f() { return bits_f32(0x7f800000); }
@@ -461,17 +461,42 @@ static void emit_alu(T *t, Alu *a) {
                      (a->vec_op >= Vec_Kill_Eq && a->vec_op <= Vec_Kill_Ne);
     u32 vres = 0;
     if (vm != 0 || vec_state) {
-        u32 src[3] = {0, 0, 0};
-        for (int i = 0; i < nv; i++) src[i] = operand(t, &a->vec_src[i]);
-        vres = vector_op(t, a, src);
+        int pass = alu_vec_passthrough(a, vm);
+        if (pass >= 0) {
+            vres = operand(t, &a->vec_src[pass]);
+        } else {
+            u32 src[3] = {0, 0, 0};
+            bool loaded[3] = {false, false, false};
+            for (int i = 0; i < nv; i++) {
+                u32 mi = alu_vec_src_mask(a, i, vm);
+                if (mi == 0) continue;
+                int reuse = -1;
+                for (int j = 0; j < i; j++) {
+                    if (loaded[j] && operand_eq_mask(a->vec_src[i], a->vec_src[j], mi)) {
+                        reuse = j;
+                        break;
+                    }
+                }
+                if (reuse >= 0) {
+                    src[i] = src[reuse];
+                } else {
+                    src[i] = operand(t, &a->vec_src[i]);
+                    loaded[i] = true;
+                }
+            }
+            vres = vector_op(t, a, src, vm);
+        }
         if (vres != 0 && a->vec_clamp) vres = saturate(t, vres);
     }
     u32 sres = 0; // scalar result (float)
     if (a->sca_op != Sca_Retain_Prev) {
-        sres = scalar_op(t, a);
-        if (sres != 0) {
-            store(b, t->v_ps, sres); // the previous scalar is the unclamped result (Xenia)
-            if (a->sca_clamp) sres = ext(b, t->t_f, GLSL_NClamp, {sres, const_f32(b, 0), const_f32(b, 1)});
+        bool sca_need = sm != 0 || t->reads_ps;
+        if (sca_need || sca_op_has_side_effect(a->sca_op)) {
+            sres = scalar_op(t, a, sca_need);
+            if (sres != 0) {
+                if (t->reads_ps) store(b, t->v_ps, sres); // the previous scalar is the unclamped result (Xenia)
+                if (sm != 0 && a->sca_clamp) sres = ext(b, t->t_f, GLSL_NClamp, {sres, const_f32(b, 0), const_f32(b, 1)});
+            }
         }
     } else if (sm != 0) {
         sres = load(b, t->t_f, t->v_ps);
@@ -508,7 +533,7 @@ static void emit_alu(T *t, Alu *a) {
     }
 }
 
-static u32 vector_op(T *t, Alu *a, const u32 s[3]) {
+static u32 vector_op(T *t, Alu *a, const u32 s[3], u32 vm) {
     Builder *b = &t->b;
     u32 v4 = t->t_v4;
     u32 one4 = const_splat(b, 4, 1);
@@ -516,8 +541,8 @@ static u32 vector_op(T *t, Alu *a, const u32 s[3]) {
     Slice<Float_Def> defs = t->meta.defs.slice();
     switch (a->vec_op) {
     case Vec_Add: return arith(b, OpFAdd, v4, s[0], s[1]);
-    case Vec_Mul: return xmul(t, 4, s[0], s[1], zero_rule(defs, &a->vec_src[0], &a->vec_src[1]));
-    case Vec_Mad: return arith(b, OpFAdd, v4, xmul(t, 4, s[0], s[1], zero_rule(defs, &a->vec_src[0], &a->vec_src[1])), s[2]);
+    case Vec_Mul: return xmul(t, 4, s[0], s[1], zero_rule(defs, &a->vec_src[0], &a->vec_src[1], vm));
+    case Vec_Mad: return arith(b, OpFAdd, v4, xmul(t, 4, s[0], s[1], zero_rule(defs, &a->vec_src[0], &a->vec_src[1], vm)), s[2]);
     case Vec_Max: return cmp_select(t, 4, OpFOrdGreaterThanEqual, s[0], s[1], s[0], s[1]);
     case Vec_Min: return cmp_select(t, 4, OpFOrdLessThan, s[0], s[1], s[0], s[1]);
     case Vec_Seq: return cmp_select(t, 4, OpFOrdEqual, s[0], s[1], one4, zero4);
@@ -532,7 +557,7 @@ static u32 vector_op(T *t, Alu *a, const u32 s[3]) {
     case Vec_Cnd_Gt: return cmp_select(t, 4, OpFOrdGreaterThan, s[0], zero4, s[1], s[2]);
     case Vec_Dp4: case Vec_Dp3: case Vec_Dp2_Add: {
         int n = a->vec_op == Vec_Dp4 ? 4 : (a->vec_op == Vec_Dp3 ? 3 : 2);
-        u32 prod = xmul(t, 4, s[0], s[1], zero_rule(defs, &a->vec_src[0], &a->vec_src[1]));
+        u32 prod = xmul(t, 4, s[0], s[1], zero_rule(defs, &a->vec_src[0], &a->vec_src[1], (1u << n) - 1u));
         u32 sum = extract(b, t->t_f, prod, 0);
         for (int k = 1; k < n; k++) sum = arith(b, OpFAdd, t->t_f, sum, extract(b, t->t_f, prod, (u32)k));
         if (a->vec_op == Vec_Dp2_Add) sum = arith(b, OpFAdd, t->t_f, sum, extract(b, t->t_f, s[2], 0));
@@ -600,6 +625,7 @@ static u32 vector_op(T *t, Alu *a, const u32 s[3]) {
         u32 aw = extract(b, t->t_f, s[0], 3);
         u32 bw = extract(b, t->t_f, s[1], 3);
         store(b, t->v_pred, op1(b, OpLogicalAnd, t->t_b, {op1(b, OpFOrdEqual, t->t_b, {aw, zf}), op1(b, op, t->t_b, {bw, zf})}));
+        if (vm == 0) return 0;
         u32 ax = extract(b, t->t_f, s[0], 0);
         u32 bx = extract(b, t->t_f, s[1], 0);
         u32 c = op1(b, OpLogicalAnd, t->t_b, {op1(b, OpFOrdEqual, t->t_b, {ax, zf}), op1(b, op, t->t_b, {bx, zf})});
@@ -612,6 +638,7 @@ static u32 vector_op(T *t, Alu *a, const u32 s[3]) {
         static const Op ops[4] = {OpFOrdEqual, OpFOrdGreaterThan, OpFOrdGreaterThanEqual, OpFUnordNotEqual};
         u32 c = op1(b, OpAny, t->t_b, {op1(b, ops[(int)a->vec_op - (int)Vec_Kill_Eq], b->t_bvec[4], {s[0], s[1]})});
         demote(t, c);
+        if (vm == 0) return 0;
         u32 c1 = const_f32(b, 1);
         u32 c0 = const_f32(b, 0);
         return splat4(t, select(b, t->t_f, c, c1, c0));
@@ -619,13 +646,15 @@ static u32 vector_op(T *t, Alu *a, const u32 s[3]) {
     case Vec_Dst: {
         u32 ya = extract(b, t->t_f, s[0], 1);
         u32 yb = extract(b, t->t_f, s[1], 1);
-        u32 y = xmul(t, 1, ya, yb);
+        u32 y = xmul(t, 1, ya, yb, !operand_eq_mask(a->vec_src[0], a->vec_src[1], 0x2));
         return op1(b, OpCompositeConstruct, v4, {const_f32(b, 1), y, extract(b, t->t_f, s[0], 2), extract(b, t->t_f, s[1], 3)});
     }
     case Vec_Max_A: {
         u32 w = extract(b, t->t_f, s[0], 3);
         u32 fl = ext(b, t->t_f, GLSL_Floor, {arith(b, OpFAdd, t->t_f, w, const_f32(b, 0.5f))});
         store(b, t->v_a0, op1(b, OpConvertFToS, t->t_i, {ext(b, t->t_f, GLSL_NClamp, {fl, const_f32(b, -256), const_f32(b, 255)})}));
+        if (vm == 0) return 0;
+        if (operand_eq_mask(a->vec_src[0], a->vec_src[1], vm)) return s[0];
         return cmp_select(t, 4, OpFOrdGreaterThanEqual, s[0], s[1], s[0], s[1]);
     }
     case Vec_Op30: case Vec_Op31:
@@ -642,14 +671,20 @@ static u32 finite(T *t, u32 x, u32 nmax) {
     return op1(&t->b, OpFOrdGreaterThanEqual, t->t_b, {op1(&t->b, OpFNegate, t->t_f, {ext(&t->b, t->t_f, GLSL_FAbs, {x})}), nmax});
 }
 
-static u32 scalar_op(T *t, Alu *a) {
+static u32 scalar_op(T *t, Alu *a, bool need_result) {
     Builder *b = &t->b;
     u32 f = t->t_f;
     u32 av = 0, bv = 0;
+    bool same_src = false;
     if (a->sca_src_count == 1) {
         u32 raw = load_operand_raw(t, &a->sca_src[0]);
         av = operand_scalar(t, raw, &a->sca_src[0], 0);
-        if (sca_op_operands[a->sca_op] == 2) bv = operand_scalar(t, raw, &a->sca_src[0], 1);
+        if (sca_op_operands[a->sca_op] == 2) {
+            same_src = a->sca_src[0].swizzle[0] == a->sca_src[0].swizzle[1];
+            bool need_b = need_result || (a->sca_op != Sca_Max_As && a->sca_op != Sca_Max_Asf);
+            if (same_src) bv = av;
+            else if (need_b) bv = operand_scalar(t, raw, &a->sca_src[0], 1);
+        }
     } else if (a->sca_src_count == 2) {
         av = operand_scalar(t, load_operand_raw(t, &a->sca_src[0]), &a->sca_src[0], 0);
         bv = operand_scalar(t, load_operand_raw(t, &a->sca_src[1]), &a->sca_src[1], 0);
@@ -660,7 +695,7 @@ static u32 scalar_op(T *t, Alu *a) {
     switch (a->sca_op) {
     case Sca_Adds: return arith(b, OpFAdd, f, av, bv);
     case Sca_Adds_Prev: return arith(b, OpFAdd, f, av, ps_load(t));
-    case Sca_Muls: return xmul(t, 1, av, bv);
+    case Sca_Muls: return xmul(t, 1, av, bv, !same_src);
     case Sca_Muls_Prev: return xmul(t, 1, av, ps_load(t));
     case Sca_Muls_Prev2: {
         // Xenia: -FLT_MAX unless ps != -FLT_MAX, ps and b finite, and b > 0; then a * ps
@@ -669,11 +704,11 @@ static u32 scalar_op(T *t, Alu *a) {
         u32 c = op1(b, OpLogicalAnd, t->t_b, {op1(b, OpFUnordNotEqual, t->t_b, {pv, nmax}), finite(t, pv, nmax)});
         c = op1(b, OpLogicalAnd, t->t_b,
                 {c, op1(b, OpLogicalAnd, t->t_b, {finite(t, bv, nmax), op1(b, OpFOrdGreaterThan, t->t_b, {bv, zf})})});
-        u32 x = a->sca_src[0].swizzle[0] == a->sca_src[0].swizzle[1] ? bv : av;
+        u32 x = same_src ? bv : av;
         return select(b, f, c, xmul(t, 1, x, pv), nmax);
     }
-    case Sca_Maxs: return sel(t, OpFOrdGreaterThanEqual, av, bv, av, bv);
-    case Sca_Mins: return sel(t, OpFOrdLessThan, av, bv, av, bv);
+    case Sca_Maxs: return same_src ? av : sel(t, OpFOrdGreaterThanEqual, av, bv, av, bv);
+    case Sca_Mins: return same_src ? av : sel(t, OpFOrdLessThan, av, bv, av, bv);
     case Sca_Seqs: return sel(t, OpFOrdEqual, av, zf, onef, zf);
     case Sca_Sgts: return sel(t, OpFOrdGreaterThan, av, zf, onef, zf);
     case Sca_Sges: return sel(t, OpFOrdGreaterThanEqual, av, zf, onef, zf);
@@ -711,7 +746,8 @@ static u32 scalar_op(T *t, Alu *a) {
         u32 addr = a->sca_op == Sca_Max_As ? arith(b, OpFAdd, f, av, const_f32(b, 0.5f)) : av;
         store(b, t->v_a0,
               op1(b, OpConvertFToS, t->t_i, {ext(b, f, GLSL_NClamp, {ext(b, f, GLSL_Floor, {addr}), const_f32(b, 0), const_f32(b, 255)})}));
-        return sel(t, OpFOrdGreaterThanEqual, av, bv, av, bv);
+        if (!need_result) return 0;
+        return same_src ? av : sel(t, OpFOrdGreaterThanEqual, av, bv, av, bv);
     }
     case Sca_Subs: return arith(b, OpFSub, f, av, bv);
     case Sca_Subs_Prev: return arith(b, OpFSub, f, av, ps_load(t));
@@ -719,31 +755,36 @@ static u32 scalar_op(T *t, Alu *a) {
         static const Op ops[4] = {OpFOrdEqual, OpFUnordNotEqual, OpFOrdGreaterThan, OpFOrdGreaterThanEqual};
         u32 p = op1(b, ops[(int)a->sca_op - (int)Sca_Setp_Eq], t->t_b, {av, zf});
         store(b, t->v_pred, p);
+        if (!need_result) return 0;
         return select(b, f, p, zf, onef);
     }
     case Sca_Setp_Inv: {
         u32 p = op1(b, OpFOrdEqual, t->t_b, {av, onef});
         store(b, t->v_pred, p);
+        if (!need_result) return 0;
         return select(b, f, p, zf, sel(t, OpFOrdEqual, av, zf, onef, av));
     }
     case Sca_Setp_Pop: {
         u32 m = arith(b, OpFSub, f, av, onef);
         u32 p = op1(b, OpFOrdLessThanEqual, t->t_b, {m, zf});
         store(b, t->v_pred, p);
+        if (!need_result) return 0;
         return select(b, f, p, zf, m);
     }
     case Sca_Setp_Clr:
         store(b, t->v_pred, const_bool(b, false));
-        return const_f32(b, FLT_MAX_F);
+        return need_result ? const_f32(b, FLT_MAX_F) : 0;
     case Sca_Setp_Rstr: {
         u32 p = op1(b, OpFOrdEqual, t->t_b, {av, zf});
         store(b, t->v_pred, p);
+        if (!need_result) return 0;
         return select(b, f, p, zf, av);
     }
     case Sca_Kills_Eq: case Sca_Kills_Gt: case Sca_Kills_Ge: case Sca_Kills_Ne: case Sca_Kills_One: {
         static const Op ops[5] = {OpFOrdEqual, OpFOrdGreaterThan, OpFOrdGreaterThanEqual, OpFUnordNotEqual, OpFOrdEqual};
         u32 c = op1(b, ops[(int)a->sca_op - (int)Sca_Kills_Eq], t->t_b, {av, a->sca_op == Sca_Kills_One ? onef : zf});
         demote(t, c);
+        if (!need_result) return 0;
         return select(b, f, c, onef, zf);
     }
     case Sca_Sqrt: return ext(b, f, GLSL_Sqrt, {av});
@@ -764,6 +805,10 @@ static u32 scalar_op(T *t, Alu *a) {
 void store_fetch_result(T *t, u32 dst, bool rel, u32 dst_swz, u32 value) {
     Builder *b = &t->b;
     u32 mask = 0;
+    if (fetch_dst_is_identity(dst_swz, &mask)) {
+        if (mask != 0) store_masked(t, reg_ptr(t, dst, rel), value, mask);
+        return;
+    }
     u32 comps[4];
     for (u32 k = 0; k < 4; k++) {
         u32 s = fetch_dst_component(dst_swz, k);
@@ -1099,7 +1144,11 @@ Result translate(Container *c, Program *p, u32 abi) {
             t->v_regs.push(v);
         }
     }
-    t->v_ps = local_var(b, t->t_f, const_f32(b, 0));
+    t->reads_ps = program_reads_ps(p);
+    if (t->reads_ps) {
+        t->v_ps = local_var(b, t->t_f, const_f32(b, 0));
+        name(b, t->v_ps, S("ps"));
+    }
     t->v_pred = local_var(b, t->t_b, const_bool(b, false));
     t->v_a0 = local_var(b, t->t_i, const_i32(b, 0));
     {
@@ -1111,7 +1160,6 @@ Result translate(Container *c, Program *p, u32 abi) {
     u32 zero3 = const_splat(b, 3, 0);
     t->v_grad_h = local_var(b, b->t_vec[3], zero3);
     t->v_grad_v = local_var(b, b->t_vec[3], zero3);
-    name(b, t->v_ps, S("ps"));
     name(b, t->v_pred, S("p0"));
     name(b, t->v_a0, S("a0"));
     name(b, t->v_al, S("aL"));
@@ -1342,25 +1390,109 @@ Result translate_shader(Slice<u8> object, Slice<u8> physical, Stage stage, u32 a
     return r;
 }
 
-// Whether a product of these operands needs the Xenos zero rule: not when both are the same value (x * x is 0 only
-// for x = 0, and inf * inf = inf either way), nor when one is a literal constant whose used components are finite
-// and non-zero (then IEEE and Xenos agree but for the sign of a zero result). Shared by both backends.
+// Whether a product of these operands needs the Xenos zero rule: not when both are the same value on every active
+// lane (x * x matches bit-for-bit including signed zero, NaNs and subnormals), nor when one is a literal constant
+// whose used components are finite and non-zero (then IEEE and Xenos agree but for the sign of a zero result).
+// Shared by both backends.
 static bool zero_rule_lit(Slice<Float_Def> defs, const Operand *o) {
     if (o->is_temp || o->rel != 0) return false;
-    for (const Float_Def &d : defs) {
-        if (d.reg != o->reg) continue;
-        for (int k = 0; k < 4; k++) {
-            u32 bits = d.value[o->swizzle[k]] & 0x7fffffff;
-            if (bits == 0 || bits >= 0x7f800000) return false;
-        }
+    const Float_Def *found = nullptr;
+    for (const Float_Def &d : defs)
+        if (d.reg == o->reg) found = &d; // the last def of the register wins
+    if (!found) return false;
+    for (int k = 0; k < 4; k++) {
+        u32 bits = found->value[o->swizzle[k]] & 0x7fffffff;
+        if (bits == 0 || bits >= 0x7f800000) return false;
+    }
+    return true;
+}
+
+bool zero_rule(Slice<Float_Def> defs, const Operand *x, const Operand *y, u32 mask) {
+    if (operand_eq_mask(*x, *y, mask)) return false;
+    return !zero_rule_lit(defs, x) && !zero_rule_lit(defs, y);
+}
+
+// Active lanes (bits 0..3) of vector ALU source `i` when destination writes `vm`.
+u32 alu_vec_src_mask(const Alu *a, int i, u32 vm) {
+    switch (a->vec_op) {
+    case Vec_Dp4:
+    case Vec_Kill_Eq: case Vec_Kill_Gt: case Vec_Kill_Ge: case Vec_Kill_Ne:
+        return 0xf;
+    case Vec_Dp3:
+        return 0x7;
+    case Vec_Dp2_Add:
+        return i == 2 ? 0x1 : 0x3;
+    case Vec_Cube:
+        return i == 0 ? 0xd : 0; // operand 0 only: x, z, w
+    case Vec_Max4:
+        return 0xf;
+    case Vec_Setp_Eq_Push: case Vec_Setp_Ne_Push: case Vec_Setp_Gt_Push: case Vec_Setp_Ge_Push:
+        return vm != 0 ? 0x9 : 0x8; // .w always updates p0; .x feeds the result splat
+    case Vec_Dst:
+        return i == 0 ? 0x6 : 0xa; // src0: .y/.z; src1: .y/.w
+    case Vec_Max_A:
+        return i == 0 ? (vm | 0x8) : vm; // src0.w always updates a0
+    case Vec_Op30: case Vec_Op31:
+        return 0;
+    default:
+        return vm;
+    }
+}
+
+// Source operand passed through bit-for-bit unchanged on all lanes of `vm` (including signed zero,
+// NaNs and subnormals), or -1. Xenos encodes `mov` as `max dst, src, src` / `min dst, src, src`.
+int alu_vec_passthrough(const Alu *a, u32 vm) {
+    if (vm == 0) return -1;
+    switch (a->vec_op) {
+    case Vec_Max: case Vec_Min:
+        return operand_eq_mask(a->vec_src[0], a->vec_src[1], vm) ? 0 : -1;
+    case Vec_Cnd_Eq: case Vec_Cnd_Ge: case Vec_Cnd_Gt:
+        return operand_eq_mask(a->vec_src[1], a->vec_src[2], vm) ? 1 : -1;
+    default:
+        return -1;
+    }
+}
+
+bool sca_op_has_side_effect(Sca_Op op) {
+    switch (op) {
+    case Sca_Max_As: case Sca_Max_Asf:
+    case Sca_Setp_Eq: case Sca_Setp_Ne: case Sca_Setp_Gt: case Sca_Setp_Ge:
+    case Sca_Setp_Inv: case Sca_Setp_Pop: case Sca_Setp_Clr: case Sca_Setp_Rstr:
+    case Sca_Kills_Eq: case Sca_Kills_Gt: case Sca_Kills_Ge: case Sca_Kills_Ne: case Sca_Kills_One:
         return true;
+    default:
+        return false;
+    }
+}
+
+// Whether any instruction in `p` can read the previous-scalar register (`ps` / `xe_ps`).
+bool program_reads_ps(const Program *p) {
+    for (const Instr &in : p->instrs) {
+        if (in.kind != Instr_Alu) continue;
+        switch (in.alu.sca_op) {
+        case Sca_Adds_Prev: case Sca_Muls_Prev: case Sca_Muls_Prev2: case Sca_Subs_Prev:
+            return true;
+        case Sca_Retain_Prev:
+            if (alu_sca_result_mask(&in.alu) != 0) return true;
+            break;
+        default:
+            break;
+        }
     }
     return false;
 }
 
-bool zero_rule(Slice<Float_Def> defs, const Operand *x, const Operand *y) {
-    if (operand_eq(*x, *y)) return false;
-    return !zero_rule_lit(defs, x) && !zero_rule_lit(defs, y);
+// True when every non-keep lane `k` of `dst_swz` copies source lane `k` unchanged.
+bool fetch_dst_is_identity(u32 dst_swz, u32 *out_mask) {
+    u32 mask = 0;
+    for (u32 k = 0; k < 4; k++) {
+        u32 s = fetch_dst_component(dst_swz, k);
+        if (s == 7) continue;
+        if (s != k) return false;
+        mask |= 1u << k;
+    }
+    *out_mask = mask;
+    return true;
 }
 
 } // namespace xenos

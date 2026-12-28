@@ -425,6 +425,15 @@ static inline bool operand_eq(const Operand &a, const Operand &b) {
     return a.is_temp == b.is_temp && a.reg == b.reg && a.rel == b.rel && a.abs == b.abs && a.negate == b.negate &&
            memcmp(a.swizzle, b.swizzle, 4) == 0;
 }
+// Whether two operands evaluate identically on every lane in `mask` (bits 0..3).
+static inline bool operand_eq_mask(const Operand &a, const Operand &b, u32 mask) {
+    if (mask == 0 || a.is_temp != b.is_temp || a.reg != b.reg || a.rel != b.rel || a.abs != b.abs ||
+        a.negate != b.negate)
+        return false;
+    for (u32 k = 0; k < 4; k++)
+        if ((mask & (1u << k)) != 0 && a.swizzle[k] != b.swizzle[k]) return false;
+    return true;
+}
 static inline bool swizzle_is_identity(const u8 s[4]) { return s[0] == 0 && s[1] == 1 && s[2] == 2 && s[3] == 3; }
 
 struct Alu {
@@ -637,7 +646,12 @@ Result translate_shader(Slice<u8> object, Slice<u8> physical, Stage stage, u32 a
 Exec_Model exec_model(Container *c, Program *p);
 Array<u32> loop_literal_ids(Program *p);
 u32 register_count(Container *c, Program *p);
-bool zero_rule(Slice<Float_Def> defs, const Operand *x, const Operand *y);
+bool zero_rule(Slice<Float_Def> defs, const Operand *x, const Operand *y, u32 mask = 0xf);
+u32 alu_vec_src_mask(const Alu *a, int i, u32 vm);
+int alu_vec_passthrough(const Alu *a, u32 vm); // source passed through bit-exact on every lane of vm, else -1
+bool sca_op_has_side_effect(Sca_Op op);
+bool program_reads_ps(const Program *p);
+bool fetch_dst_is_identity(u32 dst_swz, u32 *out_mask);
 u32 sampler_variant(const Texture_Fetch *f);
 bool param_gen_centred(Program *p, u32 pg);
 bool instr_predicate(const Instr *in, bool *condition); // whether it has one; *condition: the p0 it runs on

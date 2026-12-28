@@ -62,6 +62,7 @@ struct T {
     u32 fn_vdecode, fn_mstore;
     // structured control flow (structure_walk): the dispatcher is not used
     bool structured;
+    bool reads_ps;
     u32 loop_skip, loop_old_lc, loop_old_al;
 
     // structure_walk's hooks (translate.cpp)

@@ -31,6 +31,7 @@ struct H {
     bool dispatch;
     bool open; // dispatcher: the current position is reachable (a jump did not just leave it)
     bool fn_vdecode, fn_mstore, fn_gamma;
+    bool reads_ps;
 
     // structure_walk's hooks (hlsl.cpp)
     Sw_Token sw_if_not_begin(Cf *cf);

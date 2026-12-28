@@ -105,6 +105,7 @@ HLSL_Result translate_hlsl(Container *c, Program *p) {
     h->meta.registers = (int)h->n_regs;
     h->structured = p->has_labels && structure_walk(h, 0, p->cf.len, false);
     h->dispatch = p->has_labels && !h->structured;
+    h->reads_ps = program_reads_ps(p);
 
     h->indent = 1;
     // state
@@ -113,7 +114,7 @@ HLSL_Result translate_hlsl(Container *c, Program *p) {
     } else {
         for (u32 i = 0; i < h->n_regs; i++) hl_line(h, "float4 r%d = 0.0;", i);
     }
-    hl_line(h, "float xe_ps = 0.0;");
+    if (h->reads_ps) hl_line(h, "float xe_ps = 0.0;");
     hl_line(h, "bool xe_p0 = false;");
     hl_line(h, "int xe_a0 = 0;");
     hl_line(h, "int4 xe_aL = 0;");
@@ -593,8 +594,8 @@ static void hl_store_splat(H *h, Str lv, Str value, u32 mask) {
     hl_line(h, "%s.%s = %s;", lv, hl_mask_str(mask), value);
 }
 
-static Str hl_vector_op(H *h, Alu *a, const Str s[3]);
-static Str hl_scalar_op(H *h, Alu *a);
+static Str hl_vector_op(H *h, Alu *a, const Str s[3], u32 vm);
+static Str hl_scalar_op(H *h, Alu *a, bool need_result);
 static Str hl_export_lvalue(H *h, u32 reg);
 
 static void hl_emit_alu(H *h, Alu *a) {
@@ -608,17 +609,42 @@ static void hl_emit_alu(H *h, Alu *a) {
                      (a->vec_op >= Vec_Kill_Eq && a->vec_op <= Vec_Kill_Ne);
     Str vres = {};
     if (vm != 0 || vec_state) {
-        Str src[3] = {};
-        for (int i = 0; i < nv; i++) src[i] = hl_operand(h, &a->vec_src[i]);
-        vres = hl_vector_op(h, a, src);
+        int pass = alu_vec_passthrough(a, vm);
+        if (pass >= 0) {
+            vres = hl_operand(h, &a->vec_src[pass]);
+        } else {
+            Str src[3] = {};
+            bool loaded[3] = {false, false, false};
+            for (int i = 0; i < nv; i++) {
+                u32 mi = alu_vec_src_mask(a, i, vm);
+                if (mi == 0) continue;
+                int reuse = -1;
+                for (int j = 0; j < i; j++) {
+                    if (loaded[j] && operand_eq_mask(a->vec_src[i], a->vec_src[j], mi)) {
+                        reuse = j;
+                        break;
+                    }
+                }
+                if (reuse >= 0) {
+                    src[i] = src[reuse];
+                } else {
+                    src[i] = hl_operand(h, &a->vec_src[i]);
+                    loaded[i] = true;
+                }
+            }
+            vres = hl_vector_op(h, a, src, vm);
+        }
         if (vres.n != 0 && a->vec_clamp) vres = hl_tmp(h, "float4", tfmt("saturate(%s)", vres));
     }
     Str sres = {}; // scalar result (float)
     if (a->sca_op != Sca_Retain_Prev) {
-        sres = hl_scalar_op(h, a);
-        if (sres.n != 0) {
-            hl_line(h, "xe_ps = %s;", sres); // the previous scalar is the unclamped result (Xenia)
-            if (a->sca_clamp) sres = hl_tmp(h, "float", tfmt("saturate(%s)", sres));
+        bool sca_need = sm != 0 || h->reads_ps;
+        if (sca_need || sca_op_has_side_effect(a->sca_op)) {
+            sres = hl_scalar_op(h, a, sca_need);
+            if (sres.n != 0) {
+                if (h->reads_ps) hl_line(h, "xe_ps = %s;", sres); // the previous scalar is the unclamped result (Xenia)
+                if (sm != 0 && a->sca_clamp) sres = hl_tmp(h, "float", tfmt("saturate(%s)", sres));
+            }
         }
     } else if (sm != 0) {
         sres = hl_tmp(h, "float", "xe_ps");
@@ -680,15 +706,15 @@ static Str hl_export_lvalue(H *h, u32 reg) {
 
 static Str hl_sel(H *h, Str c, Str x, Str y) { return hl_tmp(h, "float", tfmt("%s ? %s : %s", c, x, y)); }
 
-static Str hl_vector_op(H *h, Alu *a, const Str s[3]) {
+static Str hl_vector_op(H *h, Alu *a, const Str s[3], u32 vm) {
     Str one4 = hl_splat(4, 1);
     Str zero4 = hl_splat(4, 0);
     Slice<Float_Def> defs = h->c->float_defs.slice();
     switch (a->vec_op) {
     case Vec_Add: return hl_tmp(h, "float4", tfmt("%s + %s", s[0], s[1]));
-    case Vec_Mul: return hl_xmul(h, 4, s[0], s[1], zero_rule(defs, &a->vec_src[0], &a->vec_src[1]));
+    case Vec_Mul: return hl_xmul(h, 4, s[0], s[1], zero_rule(defs, &a->vec_src[0], &a->vec_src[1], vm));
     case Vec_Mad: {
-        Str m = hl_xmul(h, 4, s[0], s[1], zero_rule(defs, &a->vec_src[0], &a->vec_src[1]));
+        Str m = hl_xmul(h, 4, s[0], s[1], zero_rule(defs, &a->vec_src[0], &a->vec_src[1], vm));
         return hl_tmp(h, "float4", tfmt("%s + %s", m, s[2]));
     }
     case Vec_Max: return hl_cmp_select(h, 4, ">=", s[0], s[1], s[0], s[1]);
@@ -705,7 +731,7 @@ static Str hl_vector_op(H *h, Alu *a, const Str s[3]) {
     case Vec_Cnd_Gt: return hl_cmp_select(h, 4, ">", s[0], zero4, s[1], s[2]);
     case Vec_Dp4: case Vec_Dp3: case Vec_Dp2_Add: {
         int n = a->vec_op == Vec_Dp4 ? 4 : (a->vec_op == Vec_Dp3 ? 3 : 2);
-        Str prod = hl_xmul(h, 4, s[0], s[1], zero_rule(defs, &a->vec_src[0], &a->vec_src[1]));
+        Str prod = hl_xmul(h, 4, s[0], s[1], zero_rule(defs, &a->vec_src[0], &a->vec_src[1], (1u << n) - 1u));
         Str sum = hl_tmp(h, "float", hl_comp(prod, 0));
         for (int k = 1; k < n; k++) sum = hl_tmp(h, "float", tfmt("%s + %s", sum, hl_comp(prod, (u32)k)));
         if (a->vec_op == Vec_Dp2_Add) sum = hl_tmp(h, "float", tfmt("%s + %s", sum, hl_comp(s[2], 0)));
@@ -747,6 +773,7 @@ static Str hl_vector_op(H *h, Alu *a, const Str s[3]) {
         static const char *const ops[4] = {"==", "!=", ">", ">="};
         const char *op = ops[(int)a->vec_op - (int)Vec_Setp_Eq_Push];
         hl_line(h, "xe_p0 = (%s == 0.0) && (%s %s 0.0);", hl_comp(s[0], 3), hl_comp(s[1], 3), op);
+        if (vm == 0) return S("");
         Str c = hl_tmp(h, "bool", tfmt("(%s == 0.0) && (%s %s 0.0)", hl_comp(s[0], 0), hl_comp(s[1], 0), op));
         Str v = hl_tmp(h, "float", tfmt("(%s ? -1.0 : %s) + 1.0", c, hl_comp(s[0], 0)));
         return hl_tmp(h, "float4", tfmt("(float4)%s", v));
@@ -755,15 +782,18 @@ static Str hl_vector_op(H *h, Alu *a, const Str s[3]) {
         static const char *const ops[4] = {"==", ">", ">=", "!="};
         Str c = hl_tmp(h, "bool", tfmt("any(%s %s %s)", s[0], ops[(int)a->vec_op - (int)Vec_Kill_Eq], s[1]));
         hl_demote(h, c);
+        if (vm == 0) return S("");
         return hl_tmp(h, "float4", tfmt("(float4)(%s ? 1.0 : 0.0)", c));
     }
     case Vec_Dst: {
-        Str y = hl_xmul(h, 1, hl_comp(s[0], 1), hl_comp(s[1], 1));
+        Str y = hl_xmul(h, 1, hl_comp(s[0], 1), hl_comp(s[1], 1), !operand_eq_mask(a->vec_src[0], a->vec_src[1], 0x2));
         return hl_tmp(h, "float4", tfmt("float4(1.0, %s, %s, %s)", y, hl_comp(s[0], 2), hl_comp(s[1], 3)));
     }
     case Vec_Max_A: {
         Str fl = hl_tmp(h, "float", tfmt("floor(%s + 0.5)", hl_comp(s[0], 3)));
         hl_line(h, "xe_a0 = int(clamp(%s, -256.0, 255.0));", fl);
+        if (vm == 0) return S("");
+        if (operand_eq_mask(a->vec_src[0], a->vec_src[1], vm)) return s[0];
         return hl_cmp_select(h, 4, ">=", s[0], s[1], s[0], s[1]);
     }
     case Vec_Op30: case Vec_Op31:
@@ -775,12 +805,18 @@ static Str hl_vector_op(H *h, Alu *a, const Str s[3]) {
 template <typename... A> static Str hl_f(H *h, const char *e, const A &...a) { return hl_tmp(h, "float", tfmt(e, a...)); }
 static Str hl_ps(H *h) { return hl_tmp(h, "float", "xe_ps"); }
 
-static Str hl_scalar_op(H *h, Alu *a) {
+static Str hl_scalar_op(H *h, Alu *a, bool need_result) {
     Str av = {}, bv = {};
+    bool same_src = false;
     if (a->sca_src_count == 1) {
         Str raw = hl_operand_raw(h, &a->sca_src[0]);
         av = hl_operand_scalar(h, raw, &a->sca_src[0], 0);
-        if (sca_op_operands[a->sca_op] == 2) bv = hl_operand_scalar(h, raw, &a->sca_src[0], 1);
+        if (sca_op_operands[a->sca_op] == 2) {
+            same_src = a->sca_src[0].swizzle[0] == a->sca_src[0].swizzle[1];
+            bool need_b = need_result || (a->sca_op != Sca_Max_As && a->sca_op != Sca_Max_Asf);
+            if (same_src) bv = av;
+            else if (need_b) bv = hl_operand_scalar(h, raw, &a->sca_src[0], 1);
+        }
     } else if (a->sca_src_count == 2) {
         av = hl_operand_scalar(h, hl_operand_raw(h, &a->sca_src[0]), &a->sca_src[0], 0);
         bv = hl_operand_scalar(h, hl_operand_raw(h, &a->sca_src[1]), &a->sca_src[1], 0);
@@ -794,7 +830,7 @@ static Str hl_scalar_op(H *h, Alu *a) {
     switch (a->sca_op) {
     case Sca_Adds: return hl_f(h, "%s + %s", av, bv);
     case Sca_Adds_Prev: return hl_f(h, "%s + %s", av, hl_ps(h));
-    case Sca_Muls: return hl_xmul(h, 1, av, bv);
+    case Sca_Muls: return hl_xmul(h, 1, av, bv, !same_src);
     case Sca_Muls_Prev: return hl_xmul(h, 1, av, hl_ps(h));
     case Sca_Muls_Prev2: {
         // Xenia: -FLT_MAX unless ps != -FLT_MAX, ps and b finite, and b > 0; then a * ps
@@ -802,12 +838,12 @@ static Str hl_scalar_op(H *h, Alu *a) {
         Str nmax = hl_flit(-FLT_MAX_F);
         Str c = hl_tmp(h, "bool", tfmt("(%s != %s) && (-abs(%s) >= %s)", pv, nmax, pv, nmax));
         c = hl_tmp(h, "bool", tfmt("%s && ((-abs(%s) >= %s) && (%s > 0.0))", c, bv, nmax, bv));
-        Str x = a->sca_src[0].swizzle[0] == a->sca_src[0].swizzle[1] ? bv : av;
+        Str x = same_src ? bv : av;
         Str m = hl_xmul(h, 1, x, pv);
         return hl_f(h, "%s ? %s : %s", c, m, nmax);
     }
-    case Sca_Maxs: return hl_f(h, "(%s >= %s) ? %s : %s", av, bv, av, bv);
-    case Sca_Mins: return hl_f(h, "(%s < %s) ? %s : %s", av, bv, av, bv);
+    case Sca_Maxs: return same_src ? av : hl_f(h, "(%s >= %s) ? %s : %s", av, bv, av, bv);
+    case Sca_Mins: return same_src ? av : hl_f(h, "(%s < %s) ? %s : %s", av, bv, av, bv);
     case Sca_Seqs: return hl_f(h, "(%s == 0.0) ? 1.0 : 0.0", av);
     case Sca_Sgts: return hl_f(h, "(%s > 0.0) ? 1.0 : 0.0", av);
     case Sca_Sges: return hl_f(h, "(%s >= 0.0) ? 1.0 : 0.0", av);
@@ -836,7 +872,8 @@ static Str hl_scalar_op(H *h, Alu *a) {
     case Sca_Max_As: case Sca_Max_Asf: {
         Str addr = a->sca_op == Sca_Max_As ? hl_f(h, "%s + 0.5", av) : av;
         hl_line(h, "xe_a0 = int(clamp(floor(%s), 0.0, 255.0));", addr);
-        return hl_f(h, "(%s >= %s) ? %s : %s", av, bv, av, bv);
+        if (!need_result) return S("");
+        return same_src ? av : hl_f(h, "(%s >= %s) ? %s : %s", av, bv, av, bv);
     }
     case Sca_Subs: return hl_f(h, "%s - %s", av, bv);
     case Sca_Subs_Prev: return hl_f(h, "%s - %s", av, hl_ps(h));
@@ -844,11 +881,13 @@ static Str hl_scalar_op(H *h, Alu *a) {
         static const char *const ops[4] = {"==", "!=", ">", ">="};
         Str pr = hl_tmp(h, "bool", tfmt("%s %s 0.0", av, ops[(int)a->sca_op - (int)Sca_Setp_Eq]));
         hl_line(h, "xe_p0 = %s;", pr);
+        if (!need_result) return S("");
         return hl_f(h, "%s ? 0.0 : 1.0", pr);
     }
     case Sca_Setp_Inv: {
         Str pr = hl_tmp(h, "bool", tfmt("%s == 1.0", av));
         hl_line(h, "xe_p0 = %s;", pr);
+        if (!need_result) return S("");
         Str inner = hl_f(h, "(%s == 0.0) ? 1.0 : %s", av, av);
         return hl_f(h, "%s ? 0.0 : %s", pr, inner);
     }
@@ -856,14 +895,16 @@ static Str hl_scalar_op(H *h, Alu *a) {
         Str m = hl_f(h, "%s - 1.0", av);
         Str pr = hl_tmp(h, "bool", tfmt("%s <= 0.0", m));
         hl_line(h, "xe_p0 = %s;", pr);
+        if (!need_result) return S("");
         return hl_f(h, "%s ? 0.0 : %s", pr, m);
     }
     case Sca_Setp_Clr:
         hl_line(h, "xe_p0 = false;");
-        return hl_flit(FLT_MAX_F);
+        return need_result ? hl_flit(FLT_MAX_F) : S("");
     case Sca_Setp_Rstr: {
         Str pr = hl_tmp(h, "bool", tfmt("%s == 0.0", av));
         hl_line(h, "xe_p0 = %s;", pr);
+        if (!need_result) return S("");
         return hl_f(h, "%s ? 0.0 : %s", pr, av);
     }
     case Sca_Kills_Eq: case Sca_Kills_Gt: case Sca_Kills_Ge: case Sca_Kills_Ne: case Sca_Kills_One: {
@@ -871,6 +912,7 @@ static Str hl_scalar_op(H *h, Alu *a) {
         Str c = hl_tmp(h, "bool", tfmt("%s %s %s", av, ops[(int)a->sca_op - (int)Sca_Kills_Eq],
                                        a->sca_op == Sca_Kills_One ? "1.0" : "0.0"));
         hl_demote(h, c);
+        if (!need_result) return S("");
         return hl_f(h, "%s ? 1.0 : 0.0", c);
     }
     case Sca_Sqrt: return hl_f(h, "sqrt(%s)", av);
@@ -890,6 +932,12 @@ static Str hl_scalar_op(H *h, Alu *a) {
 // fetch destination swizzle: 0-3 component, 4 zero, 5 one, 6 (invalid) zero, 7 keep (as store_fetch_result)
 void hl_store_fetch_result(H *h, u32 dst, bool rel, u32 dst_swz, Str value) {
     u32 mask = 0;
+    if (fetch_dst_is_identity(dst_swz, &mask)) {
+        if (mask == 0) return;
+        if (!str_has_prefix(value, "t")) value = hl_tmp(h, "float4", value);
+        hl_store_masked(h, hl_reg(h, dst, rel), value, mask);
+        return;
+    }
     Str comps[4];
     for (u32 k = 0; k < 4; k++) {
         u32 s = fetch_dst_component(dst_swz, k);
