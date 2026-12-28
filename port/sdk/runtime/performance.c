@@ -22,6 +22,7 @@ typedef struct {
     int gpu, map, mode;
     unsigned cpu, cpu_frames; // one total per half-second window, including on Windows
     unsigned process, window; // CPU time across all game threads and matching wall time, in us
+    unsigned cap;
     const char *pass;
     unsigned pass_us, pass_draws;
 } sample;
@@ -265,7 +266,7 @@ void port_perf_present(const port_perf_frame *f)
         .begin = f->begin_us, .pipeline = f->pipeline_us,
         .draw = f->begun && f->submit >= f->begun ? (unsigned)(f->submit - f->begun) : 0,
         .submit = (unsigned)(now - f->submit),
-        .mode = (int)(pair >> 32), .map = (int)pair};
+        .mode = (int)(pair >> 32), .map = (int)pair, .cap = f->cap};
     ++cpu_frames;
     if (now - cpu_start >= 500000) {
         const double cpu = thread_ms();

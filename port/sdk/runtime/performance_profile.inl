@@ -743,19 +743,19 @@ static int append_rows(char *report, size_t bytes, size_t *len, history *h, cons
         "Missing or pending submissions and truncated samples leave partial sums. A zero then does not prove zero cost.\n"
         "age_us,first_serial,last_serial,draws,pipeline_events,gpu_fence_us,acquire_us,pacing_us,command_wait_us,textures_us,"
         "sampled_submissions,submissions,truncated,passes,dispatches,gpu_render_us,gpu_depth_us,gpu_dispatch_us,gpu_copy_us,gpu_other_us,"
-        "pipeline_wait_us,interpolation_us,visibility_us,submit_visibility_us,view_draw_us,tick,objects,actors,active_bodies,particles\n");
+        "pipeline_wait_us,interpolation_us,visibility_us,submit_visibility_us,view_draw_us,tick,objects,actors,active_bodies,particles,cap_fps\n");
     if (n < 0 || (size_t)n >= bytes - *len) return 0;
     *len += (size_t)n;
     for (unsigned i = profile->count; i; --i) {
         const profile_row *r = &profile->rows[i - 1];
         const pass_totals *t = &r->passes;
         n = snprintf(report + *len, bytes - *len,
-            "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%d,%d,%d\n",
+            "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%d,%d,%d,%u\n",
             (unsigned)(recent(h, 0)->end - recent(h, i - 1)->end), t->first, t->last, r->draws, r->pipelines,
             r->fence, r->acquire, r->pacing, r->record_wait, r->textures, t->retired, t->last - t->first + 1,
             t->truncated, t->count, t->dispatches, t->render, t->depth, t->dispatch, t->copy, t->other,
             r->pipeline_wait, r->interpolation, r->visibility, r->submit_visibility, r->view_draw,
-            r->tick, r->objects, r->actors, r->bodies, r->particles);
+            r->tick, r->objects, r->actors, r->bodies, r->particles, recent(h, i - 1)->cap);
         if (n < 0 || (size_t)n >= bytes - *len) return 0;
         *len += (size_t)n;
     }

@@ -22,7 +22,7 @@ CPU spans are charged when they finish. Threads and nested spans can overlap. GP
 
 Start each recording from the same checkpoint. Keep the game build, actual renderer, graphics settings, party and input route fixed. Record a capped pass and a separate uncapped pass with VSync off for both. Check the renderer and cap in each saved report. A renderer fallback invalidates that pair.
 
-Use the same simulation tick range for both passes. Each profiled present includes the latest simulation tick, allocated objects, actors and active physics bodies, plus a render-thread particle count. Missing observations are -1. Several presents can share a tick. Keep them all when computing frame rates, and check for pauses, checkpoint reverts and differences in scene activity before comparing timings. Report frame-time percentiles and late frames for the capped pass, then throughput and GPU time for the uncapped pass.
+Use the same simulation tick range for both passes. Each profiled present includes the active cap in FPS (0 for uncapped), the latest simulation tick, allocated objects, actors and active physics bodies, plus a render-thread particle count. Missing observations are -1. Several presents can share a tick. Keep them all when computing frame rates, and check for pauses, checkpoint reverts and differences in scene activity before comparing timings. Report frame-time percentiles and late frames for the capped pass, then throughput and GPU time for the uncapped pass.
 
 ## Developer trace
 
