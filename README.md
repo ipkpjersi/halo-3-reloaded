@@ -250,6 +250,8 @@ It began as a fork of [summers-aaron/halo-3](https://github.com/summers-aaron/ha
 
 ### Building from source
 
+For the experimental Android ARM64 target, see [building and setting up the Android APK](port/packaging/android/README.md).
+
 You need an extracted retail Halo 3 disc (`default.xex`, `maps/`, `bink/`). No copyrighted assets, maps, shaders or binaries are stored in this repository.
 
 Build inside the pinned container image (Debian 11 + LLVM 22 + MinGW-w64) using `podman` or `docker`:

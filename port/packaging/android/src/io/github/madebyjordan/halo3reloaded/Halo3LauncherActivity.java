@@ -149,7 +149,7 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
         play = action(hero, "Play", true, () -> {
             if (model.ready()) startActivity(new Intent(this, Halo3GameActivity.class)
                     .putExtra("shaderPack", model.pack().getAbsolutePath())
-                    .putExtra("userData", model.root.getAbsolutePath()));
+                    .putExtra("discRoot", model.root.getAbsolutePath()));
         });
         cancel = action(hero, "Cancel import", false, () -> model.cancelled = true);
 

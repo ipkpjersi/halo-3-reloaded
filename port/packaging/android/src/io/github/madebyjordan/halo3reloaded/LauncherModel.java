@@ -30,7 +30,7 @@ final class LauncherModel {
     boolean busy, importing, discReady, packReady;
     volatile boolean cancelled;
     int fraction = -1;
-    String message = "Checking files?";
+    String message = "Checking files...";
     private long lastTick;
     private int pendingKind;
     private Uri pendingDocument;
@@ -47,7 +47,7 @@ final class LauncherModel {
         if (now - lastTick < 150) return;
         lastTick = now;
         main.post(() -> {
-            message = file.isEmpty() ? "Reading files?" : file;
+            message = file.isEmpty() ? "Reading files..." : file;
             fraction = total > 0 ? (int)(1000.0 * done / total) : -1;
             changed();
         });
@@ -67,7 +67,7 @@ final class LauncherModel {
         importing = kind != 0;
         cancelled = false;
         fraction = -1;
-        message = importing ? "Preparing import?" : "Checking files?";
+        message = importing ? "Preparing import..." : "Checking files...";
         changed();
         worker.execute(() -> {
             String error = null;
@@ -124,7 +124,7 @@ final class LauncherModel {
                  OutputStream out = new FileOutputStream(tmp)) {
                 if (in == null) throw new IOException("Cannot open the shader pack.");
                 DiscImport.copy(in, out, -1, new byte[262144],
-                        (file, n, length) -> progress("Shaders  ?  " + n / 1048576 + " MiB", n, length));
+                        (file, n, length) -> progress("Importing shaders  " + n / 1048576 + " MiB", n, length));
             }
             if (!DiscImport.validPack(tmp, true)) throw new IOException("Choose a complete Reloaded Vulkan shader pack.");
             Files.move(tmp.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);

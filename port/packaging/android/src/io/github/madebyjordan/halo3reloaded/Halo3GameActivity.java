@@ -16,13 +16,11 @@ public final class Halo3GameActivity extends NativeActivity {
         // NativeActivity starts its game thread in super.onCreate. Pin the same inputs the
         // launcher just verified, including automatic pack selection and relative INI paths.
         String pack = getIntent().getStringExtra("shaderPack");
-        String data = getIntent().getStringExtra("userData");
+        String disc = getIntent().getStringExtra("discRoot");
         try {
             if (pack != null) Os.setenv("HALO3_SHADER_PACK", pack, true);
-            if (data != null) {
-                Os.setenv("HALO3_DATA", data, true);
-                Os.setenv("HALO3_DISC", data, true);
-            }
+            Os.setenv("HALO3_DATA", getFilesDir().getAbsolutePath(), true);
+            if (disc != null) Os.setenv("HALO3_DISC", disc, true);
             Locale loc = Locale.getDefault();
             if (loc != null) {
                 String lang = loc.getLanguage();
