@@ -72,9 +72,29 @@ int main() {
     for (int i = 0; i < 4; ++i) out.alu.vec_src[0].swizzle[i] = i;
     p.instrs[0] = read;
     p.instrs[1] = out;
+    p.instrs[0].address = 31; // no patch list entry, generic fetch only
     auto vertex = translate_hlsl(&c, &p, true);
     assert(!vertex.error.n && write_entire_file(S("vertex.hlsl"), vertex.text));
     assert(!str_contains(translate_hlsl(&c, &p).text, "xe_load_element"));
+    // Common mesh declarations must retain the generic path for the same
+    // shader bound to a different type, endian, or partial last vertex.
+    c.vertex_elements.push(Vertex_Element{1, Usage_Texcoord, 0, 0});
+    c.vertex_elements.push(Vertex_Element{2, Usage_Normal, 0, 0});
+    for (u32 i = 0; i < 3; ++i) {
+        p.instrs[0].address = i;
+        auto mesh = translate_hlsl(&c, &p, true);
+        assert(!mesh.error.n && str_contains(mesh.text, "xe_load_element("));
+        assert(str_contains(mesh.text, i == 0 ? ".z == 26u" : i == 1 ? ".z == 25u" : ".z == 17u"));
+        assert(str_contains(mesh.text, i == 0 ? ".z - 8u" : ".z - 4u"));
+        assert(str_contains(mesh.text, "xe_endian_swap("));
+        assert(write_entire_file(tfmt("mesh%d.hlsl", i), mesh.text));
+    }
+    c.vertex_elements.len = 1;
+    p.instrs[0].address = 0;
+    c.vertex_elements[0].usage = Usage_Color;
+    auto renamed = translate_hlsl(&c, &p, true);
+    c.vertex_elements[0].usage = Usage_Position;
+    assert(str_eq(renamed.text, translate_hlsl(&c, &p, true).text));
 
     // A single jump chooses between two exits. The first arm fetches
     // a vertex, the other exports its input directly.
@@ -170,6 +190,13 @@ def main():
         assert "legacyF16ToF32" in asm and "dx.controlflow.hints" in asm
         assert "alloca " not in asm
         assert "ashr i32" in asm and "lshr i32" in asm
+        for i in range(3):
+            name = f"mesh{i}"
+            subprocess.run(["dxc", "-T", "vs_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
+                            "-Fo", name + ".dxil", "-Fc", name + ".asm", name + ".hlsl"], cwd=tmp, check=True)
+            mesh = (tmp / (name + ".asm")).read_text().split("define void @main()")[1].split("ret void")[0]
+            assert mesh.count("@dx.op.bufferLoad.i32") == 5 and "alloca " not in mesh
+            assert "legacyF16ToF32" in mesh and "dx.controlflow.hints" in mesh
         subprocess.run(["dxc", "-T", "vs_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
                         "-Fo", "fork.dxil", "-Fc", "fork.asm", "fork.hlsl"], cwd=tmp, check=True)
         assert "switch i32" not in (tmp / "fork.asm").read_text()

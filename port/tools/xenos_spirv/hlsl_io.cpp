@@ -3,6 +3,7 @@
 #define TOOL_LIBRARY // a library of the tools that link it (shaderpack): no entry point here
 #include "hlsl.h"
 #include "hlsl_text.h"
+#include "../../shaders/xenos_spirv_abi.h"
 
 namespace xenos {
 
@@ -144,6 +145,54 @@ void hl_stage_outputs(H *h, bool alpha_test) {
 static Str hl_vfetch_declaration_swizzle(H *h, Str val, Str flags);
 static void hl_vfetch_decode_fn(H *h);
 
+// Predict one common declaration from the slot the instruction reads.
+// The semantic names cannot participate in code generation: two containers
+// naming the same slots differently must still share one shader module.
+static u32 mesh_format(int k, u32 *flags) {
+    u32 swizzle = 0x688u, mode = 0, format;
+    switch (k) {
+    case 0: format = 26; break;                            // position, 16_16_16_16
+    case 1: format = 25; swizzle = 0xb08u; break;         // UV, 16_16
+    case 2: case 3: case 4:
+        format = 17; mode = VF_SIGNED; swizzle = 0xa88u;  // normal and tangents, 11_11_10
+        break;
+    case 5: format = 6; mode = VF_INTEGER; break;         // bone indices
+    case 6: format = 6; break;                            // weights
+    case 7: case 8: case 9: format = 6; mode = VF_SIGNED; break;
+    default: return 0;
+    }
+    *flags = mode | VF_HAS_SWIZZLE | (swizzle << VF_SWIZZLE_SHIFT);
+    return format;
+}
+
+// Emit a fixed-width load with the same ABI unpack constants as the runtime.
+// DXC can fold almost all of the decoder, including the declaration swizzle.
+// Truncated or negative fetches still use the generic partial-word rules.
+static Str hl_mesh_fetch(H *h, int k, Str el, Str st, Str stream, Str idx, Str ba, Str endian) {
+    if (h->model != Model_Vertex)
+        return {};
+    u32 flags = 0;
+    const u32 format = mesh_format(k, &flags);
+    if (!format) return {};
+    xe_vertex_unpack un;
+    float den[4];
+    xe_vertex_unpack_fill(format, flags, &un, den);
+    const u32 words = xe_vertex_word_count(&un);
+    Str val = hl_tmp(h, "float4", "0.0");
+    hl_open(h, "[branch] if (%s.z == %du && %s.w == %s && %s == 0u && %s >= 0 && %s.z >= %du && uint(%s) <= %s.z - %du) {",
+            el, format, el, hl_ulit(flags), endian, idx, st, words * 4, ba, st, words * 4);
+    Str at = tfmt("%s.x + (uint(%s) & ~3u)", st, ba);
+    Str raw = words == 2 ? tfmt("uint4(xe_vertex_streams[%s].Load2(%s), 0u, 0u)", stream, at)
+                         : tfmt("uint4(xe_vertex_streams[%s].Load(%s), 0u, 0u, 0u)", stream, at);
+    hl_line(h, "%s = xe_vfetch_decode(%s, uint4(%s, %s, %s, %s), xe_denominator[%d]);",
+            val, raw, hl_ulit(un.layout), hl_ulit(un.widths), hl_ulit(un.mode_flags), hl_ulit(un.exp_scale), k);
+    if (format == 25) hl_line(h, "%s.zw = float2(0.0, 1.0);", val);
+    if (format == 17) hl_line(h, "%s.w = 1.0;", val);
+    hl_close(h);
+    hl_open(h, "else {");
+    return val;
+}
+
 void hl_emit_vfetch(H *h, Instr *in) {
     if (!(h->stage == Stage_Vertex && h->p->vfetch_count > 0)) return;
     Vertex_Fetch *f = &in->vf;
@@ -171,6 +220,7 @@ void hl_emit_vfetch(H *h, Instr *in) {
     Str byte_addr = hl_tmp(h, "int", tfmt("(%s * int(%s)) + int(%s)", idx, stride, offset));
     if (h->dxil) {
         hl_vfetch_decode_fn(h);
+        Str fast = hl_mesh_fetch(h, k, el, st, stream, idx, byte_addr, endian);
         Str words = hl_tmp(h, "uint4", tfmt("xe_load_element(%s, %s, %s, %s, xe_unpack[%d])", stream, st, idx, byte_addr, k));
         hl_open(h, "[branch] if (%s != 0u) {", endian);
         hl_line(h, "%s = xe_endian_swap(%s, %s);", words, words, endian);
@@ -188,6 +238,11 @@ void hl_emit_vfetch(H *h, Instr *in) {
         hl_line(h, "%s = %s;", val, mapped);
         hl_close(h);
         hl_close(h);
+        if (fast.n) {
+            hl_line(h, "%s = %s;", fast, val);
+            hl_close(h);
+            val = fast;
+        }
         hl_store_fetch_result(h, f->dst_reg, f->dst_rel, f->dst_swz, val);
         return;
     }
