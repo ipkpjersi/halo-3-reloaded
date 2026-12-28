@@ -238,6 +238,8 @@ This is a native 64-bit PC port of retail Halo 3, built from a 100% byte-matchin
 
 It began as a fork of [summers-aaron/halo-3](https://github.com/summers-aaron/halo-3) and is now developed on its own, with its own online service.
 
+Meet the [community contributors](CONTRIBUTORS.md) behind the Mac builds, renderers, Custom Games features and other fixes.
+
 ### Features
 
 - **Native 64-bit PC runtime:** pure `x86_64` Windows and Linux (Wayland/X11, `GLIBC 2.31+`) executables with zero function stubs and no third-party DLLs.
