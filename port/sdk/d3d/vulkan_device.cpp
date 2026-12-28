@@ -2850,13 +2850,23 @@ void finish_resolve_conversion(s_gpu_image *image)
         snapshot_sampleable(image);
 }
 
+static void trace_bloom_snapshot(const s_target_entry *target, const char *action)
+{
+    if (target->host_format != k_gpu_format_r16g16b16a16_sfloat) return;
+    char text[144];
+    snprintf(text, sizeof(text), "bloom: %s rt %u %ux%u snapshot %u\n", action, target->logical_target,
+             target->host_width, target->host_height, target->snapshot_texture);
+    port_write_error(text);
+}
+
 // A partial write or load needs the original pixels in the RT's private backing.
-void restore_color_snapshot(s_target_entry *target)
+void restore_color_snapshot(s_target_entry *target, const char *use = __builtin_FUNCTION())
 {
     if (!target || !target->snapshot_texture)
         return;
     if (g_frame_stats_window && target->host_format == k_gpu_format_r16g16b16a16_sfloat)
         ++g_frame_stats.float_restores;
+    if (g_presented == g_bloom_trace_frame) trace_bloom_snapshot(target, use);
     s_gpu_image *snapshot = g_textures.items[target->snapshot_texture - 1u].image;
     gpu_cmd_copy_image(g_gpu, snapshot, 0, 0, target->host_width, target->host_height,
                        target->image, 0, 0, 0, 0, target->host_width, target->host_height);
@@ -9941,6 +9951,7 @@ static bool handoff_color_snapshot(s_target_entry *source, s_texture_entry *entr
         if (g_frame_stats_window && source->host_format == k_gpu_format_r16g16b16a16_sfloat)
             ++g_frame_stats.float_exchanges;
         source->snapshot_texture = texture;
+        if (g_presented == g_bloom_trace_frame) trace_bloom_snapshot(source, "handoff");
         entry->snapshot_target = uint32_t(source - g_targets.items) + 1u;
     }
     snapshot_sampleable(entry->image);
@@ -18345,7 +18356,7 @@ static void trace_bloom_draw(s_draw_geometry draw, s_shader_entry *vs, s_shader_
              "vs %08x%08x ps %08x%08x known %d opaque %d primitive %u indexed %u start %u count %u "
              "write %x blend %x alpha %u scissor %u z %u stencil %u cull %u clip %u fill %u "
              "viewport %.2f %.2f %.2f %.2f center %.2f shift %d %d "
-             "override %d key %d endian %u stride %u offset %u bytes %u type %x xy %.8f %.8f %.8f %.8f %.8f %.8f overwrite %d\n",
+             "override %d key %d endian %u stride %u offset %u bytes %u type %x declaration %u/%u/%u/%u/%u xy %.8f %.8f %.8f %.8f %.8f %.8f overwrite %d\n",
              t->logical_target, t->host_width, t->host_height, t->scale, t->msaa, t->snapshot_texture, slots,
              !!g_bound_depth, t->pending_clear_flags, logical_needs_sync(t), !!g_active_query, !!g_export.base,
              vs->hash_hi, vs->hash_lo, ps ? ps->hash_hi : 0, ps ? ps->hash_lo : 0, ps && bloom_shader_pair(*vs, *ps),
@@ -18354,7 +18365,8 @@ static void trace_bloom_draw(s_draw_geometry draw, s_shader_entry *vs, s_shader_
              rs.scissor_test_enable, rs.z_enable, rs.stencil_enable, rs.cull_mode, draw->clip_plane_enable, rs.fill_mode,
              draw->viewport[0], draw->viewport[1], draw->viewport[2], draw->viewport[3], draw->pixel_center_offset,
              draw->fragment_offset[0], draw->fragment_offset[1], !!draw.override, !!v.key, v.big_endian,
-             v.stride, v.offset, v.size, e ? e->type : 0, pos[0][0], pos[0][1], pos[1][0], pos[1][1],
+             v.stride, v.offset, v.size, e ? e->type : 0, e ? e->stream : 0, e ? e->offset : 0, e ? e->usage : 0,
+             e ? e->usage_index : 0, e ? e->method : 0, pos[0][0], pos[0][1], pos[1][0], pos[1][1],
              pos[2][0], pos[2][1], accepted);
     port_write_error(line);
 }
@@ -18417,8 +18429,10 @@ static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs,
             if (fetch >= PORT_VK_SAMPLER_COUNT)
                 return nullptr;
             const auto *sampled = slot_resolved(draw.packet, fetch);
-            if (sampled && sampled->image == t->image)
+            if (sampled && sampled->image == t->image) {
+                if (g_presented == g_bloom_trace_frame) trace_bloom_snapshot(t, "sampled destination");
                 return nullptr;
+            }
         }
     }
     return t;
