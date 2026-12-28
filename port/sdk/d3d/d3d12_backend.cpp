@@ -30,6 +30,7 @@
 #include "d3d12_memory.h"
 #include "../../shaders/shader_pack.h"
 #include "../../shaders/xenos_spirv_abi.h"
+#include "d3d12_dispatch_timing.h"
 #include "../kernel/win32_host.h"
 #include "../runtime/port_runtime.h"
 
@@ -393,6 +394,7 @@ struct s_frame {
     uint32_t timestamps_written;
     port_profile_pass passes[PORT_PROFILE_PASSES];
     uint32_t pass_count, pass_capacity;
+    dx12_timing::trace *dispatch_detail;
     bool pass_attempted, pass_active, pass_overflow, full_profile;
     uint32_t acquired_image;
 };
@@ -2634,6 +2636,7 @@ uint64_t occlusion_sum(const s_frame &frame, const s_occlusion_record &record)
 void prepare_pass_timing(s_d3d12 *d, s_frame &f)
 {
     f.pass_count = 0;
+    if (f.dispatch_detail) f.dispatch_detail->count = 0;
     f.pass_overflow = false;
     f.full_profile = port_profile_enabled() != 0;
     const bool sample = f.full_profile || (f.serial % 300u == 0 && port_diag_enabled());
@@ -2641,7 +2644,9 @@ void prepare_pass_timing(s_d3d12 *d, s_frame &f)
         f.pass_attempted = true;
         D3D12_QUERY_HEAP_DESC desc = {};
         desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
-        desc.Count = 2 + 2 * PORT_PROFILE_PASSES;
+        const char *option = getenv("HALO3_DX12_DISPATCH_TIMING");
+        const bool detail = option && !strcmp(option, "1") && getenv("HALO3_BENCHMARK_PASSES");
+        desc.Count = dx12_timing::query_base + (detail ? dx12_timing::query_limit : 0);
         ID3D12QueryHeap *heap = nullptr;
         if (SUCCEEDED(d->device->lpVtbl->CreateQueryHeap(d->device, &desc, IID_ID3D12QueryHeap, (void **)&heap))) {
             s_buffer *readback = buffer_make(d, desc.Count * 8u, k_gpu_buffer_transfer_dst, k_gpu_memory_readback);
@@ -2651,6 +2656,8 @@ void prepare_pass_timing(s_d3d12 *d, s_frame &f)
                 f.timestamp_heap = heap;
                 f.timestamp_readback = readback;
                 f.pass_capacity = PORT_PROFILE_PASSES;
+                if (detail)
+                    f.dispatch_detail = (dx12_timing::trace *)calloc(1, sizeof(dx12_timing::trace));
             } else {
                 release(heap);
             }
@@ -2715,8 +2722,13 @@ void read_pass_times(s_d3d12 *d, s_frame &f, const uint64_t *stamps)
             d->stats.timed_pass_draws = p.draws;
         }
     }
-    if (f.full_profile && f.pass_count)
-        port_profile_gpu(f.serial, f.passes, f.pass_count, f.pass_overflow);
+    if (f.full_profile && f.pass_count) {
+        uint32_t count = f.pass_count;
+        if (f.dispatch_detail && !f.pass_overflow &&
+            !dx12_timing::summarize(f.passes, count, *f.dispatch_detail, stamps, us))
+            f.pass_overflow = true;
+        port_profile_gpu(f.serial, f.passes, count, f.pass_overflow);
+    }
     if (f.serial % 300u == 0 && port_diag_enabled() && d->stats.timed_pass) {
         // Same fixed-label hash as the Vulkan diagnostic event.
         unsigned id = 2166136261u;
@@ -2822,6 +2834,10 @@ gpu_result frame_end(s_d3d12 *d, uint32_t wait)
         list->lpVtbl->EndQuery(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
         list->lpVtbl->ResolveQueryData(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2 + 2 * frame.pass_count,
                                        frame.timestamp_readback->resource, 0);
+        if (frame.dispatch_detail && frame.dispatch_detail->count)
+            list->lpVtbl->ResolveQueryData(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP,
+                                           dx12_timing::query_base, frame.dispatch_detail->count,
+                                           frame.timestamp_readback->resource, 8u * dx12_timing::query_base);
         frame.timestamps_written = 1;
     }
     d->pass_frame = nullptr;
@@ -3191,7 +3207,18 @@ void bind_group(s_d3d12 *d, const s_pipeline *pipeline, uint32_t set, gpu_bind_g
 
 // The draw's or dispatch's bindings onto the recording list: root signature, pipeline, the root arguments that
 // changed, the resource states its descriptors need. NULL when it cannot be drawn.
-ID3D12GraphicsCommandList *prepare(s_d3d12 *d, uint32_t bind_point, const char *caller)
+void dispatch_marker(s_frame *frame)
+{
+    dx12_timing::trace &detail = *frame->dispatch_detail;
+    if (detail.count >= dx12_timing::query_limit) {
+        frame->pass_overflow = true;
+        return;
+    }
+    frame->list->lpVtbl->EndQuery(frame->list, frame->timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP,
+                                  dx12_timing::query_base + detail.count++);
+}
+
+ID3D12GraphicsCommandList *prepare(s_d3d12 *d, uint32_t bind_point, const char *caller, s_frame *detail = nullptr)
 {
     ID3D12GraphicsCommandList *list = recording_list(d, caller);
     if (list == 0)
@@ -3283,10 +3310,19 @@ ID3D12GraphicsCommandList *prepare(s_d3d12 *d, uint32_t bind_point, const char *
                 s_buffer *source = b.exports[e];
                 buffer_state(d, source, k_list_frame, D3D12_RESOURCE_STATE_COPY_SOURCE);
                 buffer_state(d, read.copy, k_list_frame, D3D12_RESOURCE_STATE_COPY_DEST);
+                if (detail) dispatch_marker(detail);
                 flush_barriers(d, list);
+                if (detail) dispatch_marker(detail);
                 const uint32_t end = read.end ? read.end : source->allocated;
                 list->lpVtbl->CopyBufferRegion(list, read.copy->resource, read.first, source->resource,
                                                read.first, end - read.first);
+                if (detail) {
+                    dispatch_marker(detail);
+                    auto &job = detail->dispatch_detail->jobs[detail->pass_count];
+                    job.bytes += end - read.first;
+                    ++job.copies;
+                    job.fallback |= !read.end;
+                }
                 read.first = read.end = 0; // range hints apply to one dispatch
             }
             for (uint32_t s = 0; s < XE_D3D12_VERTEX_STREAMS; s++)
@@ -3332,7 +3368,9 @@ ID3D12GraphicsCommandList *prepare(s_d3d12 *d, uint32_t bind_point, const char *
             d->scissor_valid = 1;
         }
     }
+    if (detail) dispatch_marker(detail);
     flush_barriers(d, list);
+    if (detail) dispatch_marker(detail);
     return list;
 }
 
@@ -3395,8 +3433,18 @@ bool draw(s_d3d12 *d, uint32_t vertex_count, uint32_t instance_count, uint32_t f
 void dispatch(s_d3d12 *d, uint32_t x, uint32_t y, uint32_t z)
 {
     s_timed_pass timer{begin_timing(d, "dispatch", x, y, z)};
-    if (ID3D12GraphicsCommandList *list = prepare(d, k_gpu_bind_compute, "gpu_cmd_dispatch"))
+    s_frame *detail = timer.frame;
+    if (detail && detail->dispatch_detail && detail->full_profile && x == 1 && y == 1 && z == 1) {
+        auto &job = detail->dispatch_detail->jobs[detail->pass_count];
+        job = {};
+        job.start = detail->dispatch_detail->count;
+    } else {
+        detail = nullptr;
+    }
+    if (ID3D12GraphicsCommandList *list = prepare(d, k_gpu_bind_compute, "gpu_cmd_dispatch", detail))
         list->lpVtbl->Dispatch(list, x, y, z);
+    else if (detail)
+        detail->pass_overflow = true;
 }
 
 // The vertex-stream and memexport views of the next draws or dispatch: a 20-descriptor table of the frame (raw buffer
@@ -6114,6 +6162,7 @@ void backend_destroy(s_d3d12 *d)
         release(frame.upload_allocator);
         release(frame.occlusion_heap);
         release(frame.timestamp_heap);
+        free(frame.dispatch_detail);
         buffer_release(d, frame.occlusion_readback);
         buffer_release(d, frame.timestamp_readback);
         buffer_release(d, frame.staging);
