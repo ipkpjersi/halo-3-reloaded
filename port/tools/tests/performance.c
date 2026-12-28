@@ -142,6 +142,7 @@ int main(void)
     CHECK(strstr(file, ",123,2,54000,10000,1500,3800,2000,41500,"));
     CHECK(strstr(file, ",18000,0,0,depth_pass,13250,37,0,0\n"));
     CHECK(strstr(file, "game_cpu_us,cpu_window_us"));
+    CHECK(!strstr(file, "first_serial"));
     CHECK(!strstr(file, ",41500,0,0,depth_pass"));
     CHECK(strstr(file, "\n0,123,2,25000,10000,1500,0,2000,-1,"));
     CHECK(!strstr(file, "private-folder"));
@@ -302,9 +303,21 @@ int main(void)
             port_profile_gpu(5, spans, 2, 0);
         }
         port_profile_sample();
+        if (i == 12) {
+            // A normal frame, not a hitch. Retired results belong to frame 10 only.
+            const port_profile_pass passes[] = {{"render_pass", 10, 10, 2, 4, 710},
+                {"depth_pass", 10, 10, 3, 1, 180}, {"dispatch", 1, 1, 1, 0, 60},
+                {"dispatch", 1, 1, 1, 0, 55}, {"copy_image", 10, 10, 1, 0, 70}};
+            port_profile_gpu(10, passes, 5, 1);
+            port_profile_gpu(10, passes, 5, 1);
+        }
         if (i == 120) {
             CHECK(strstr(port_perf_export(1), "Saved") && strstr(file, "light_test,1280,800,2,36,4500"));
             CHECK(strstr(file, "system_gpu_pct") && strstr(file, "command_wait,90000,0,"));
+            CHECK(strstr(file, "age_us,first_serial,last_serial,draws,pipeline_events"));
+            CHECK(strstr(file, "\n2875000,5,5,2,3,0,0,0,90000,0,1,1,0,2,0,0,0,0,0,8000\n"));
+            CHECK(strstr(file, "\n2750000,10,10,2,3,0,0,0,0,0,1,1,1,5,2,710,180,115,70,0\n"));
+            CHECK(strstr(file, "\n0,120,120,2,3,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0\n"));
         }
     }
     port_perf_match_end();
@@ -340,6 +353,8 @@ int main(void)
     port_profile_gpu(1605, &second, 1, 0);
     port_profile_gpu(1605, &second, 1, 0);
     present(1606, 20000, 1605, 4.0f);
+    CHECK(strstr(port_perf_export(1), "Saved"));
+    CHECK(strstr(file, "\n20000,1604,1605,2,3,0,0,0,0,0,2,2,0,2,0,0,0,0,0,3740\n"));
     port_perf_match_flush();
     CHECK(strstr(recorded, "GPU passes 2, submissions 2/2"));
     CHECK(strstr(recorded, "first_buffer,64,32,1,80,1440,1") && strstr(recorded, "second_buffer,128,64,2,40,2300,2"));
