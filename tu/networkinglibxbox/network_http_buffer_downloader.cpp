@@ -39,6 +39,20 @@
 #include "networking/online/online_service_record.h"
 #include "cache/critical_sections_types.h"
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void __cdecl port_write_error(const char *text);
+
+static void web_cache_failure(const c_url_string &url, const char *reason)
+{
+    // URLs may include player data. Only identify the kind of file in the log.
+    const char *kind = strstr(url.get_string(), "/matchmaking_hopper_") ? "playlists" :
+                       strstr(url.get_string(), "/network_configuration_") ? "network settings" : "online file";
+    char line[160];
+    csnzprintf(line, sizeof(line), "port: web cache: %s: %s\n", kind, reason);
+    port_write_error(line);
+}
+#endif
+
 
 // @address 0x41cc78 ??0c_network_http_request_description@@QAA@PBDW4e_http_request_type@@@Z
 // @address 0x41cf98 ?cancel_request@c_network_http_request_queue@@QAAXJ@Z
@@ -109,8 +123,17 @@ void c_http_buffer_downloader::update()
                 {
                     if (g_network_storage_cache.begin_get_buffer(&key, &m_hash, (char *)m_download_buffer, m_download_buffer_length, &m_download_buffer_count, &m_cache_task_token))
                         m_internal_status = _internal_status_cache_retrieving;
+#if !defined(_XBOX) || defined(__clang__)
+                    else
+                        web_cache_failure(m_url, "could not start read, downloading again");
+#endif
                 }
+#if !defined(_XBOX) || defined(__clang__)
+                // A matching index entry can still be too large or fail to queue a read.
+                if (m_internal_status == _internal_status_none)
+#else
                 else
+#endif
                 {
                     if (g_network_storage_cache.contains(&key, 0))
                         g_network_storage_cache.remove(&key);
@@ -220,6 +243,12 @@ static __forceinline s_network_storage_cache_entry *network_http_buffer_download
 static __forceinline long network_http_buffer_downloader_find_cache_entry(long request_cookie)
 {
     s_network_storage_cache_entry *entries = network_http_buffer_downloader_cache_entries();
+#if !defined(_XBOX) || defined(__clang__)
+    // The Xbox byte limit only covers 120 of the 128 entries with 64-bit pointers.
+    for (unsigned int index = 0; index < NUMBEROF(g_network_storage_cache.m_storage.entries); ++index)
+        if (entries[index].memory_token == request_cookie)
+            return index;
+#else
     long index = 0;
     unsigned long offset = 0;
     do
@@ -229,6 +258,7 @@ static __forceinline long network_http_buffer_downloader_find_cache_entry(long r
         index++;
         offset += sizeof(s_network_storage_cache_entry);
     } while (offset < 0x5a00);
+#endif
     return -1;
 }
 void c_http_buffer_downloader::stop_cache_retrieve()
@@ -277,6 +307,17 @@ void c_http_buffer_downloader::update_cache_retrieve()
                 if (state == s_network_storage_cache_entry::_state_ready || state == s_network_storage_cache_entry::_state_writing)
                     data_ready = network_http_buffer_downloader_synchronized_get(&network_http_buffer_downloader_cache_entries()[index].io_success) != 0;
                 handled = true;
+#if !defined(_XBOX) || defined(__clang__)
+                if (data_ready)
+                {
+                    // Utility-drive files are padded to 4 KiB. Only expose the validated payload.
+                    long size = network_http_buffer_downloader_cache_entries()[index].file_size;
+                    if (size > m_download_buffer_count || size > m_download_buffer_length)
+                        handled = false;
+                    else
+                        m_download_buffer_count = size;
+                }
+#endif
             }
         }
     }
@@ -292,6 +333,9 @@ void c_http_buffer_downloader::update_cache_retrieve()
         return;
     }
     g_network_storage_cache.cancel_io_by_cookie(m_cache_task_token);
+#if !defined(_XBOX) || defined(__clang__)
+    web_cache_failure(m_url, "read or validation failed, downloading again");
+#endif
     m_cache_task_token = -1;
     m_internal_status = c_http_buffer_downloader::_internal_status_download_started;
 }
@@ -328,6 +372,12 @@ void c_http_buffer_downloader::update_cache_submit()
     else
     {
         stop_cache_submit();
+#if !defined(_XBOX) || defined(__clang__)
+        // The download succeeded before the optional write started. Keep its bytes
+        // available to get_data() even if the cache couldn't save them.
+        m_internal_status = _internal_status_succeeded;
+        web_cache_failure(m_url, "write failed, using downloaded data");
+#endif
     }
 }
 // @address 0xa31e0 ?get_download_status_from_internal_status@c_http_buffer_downloader@@SAJK@Z
