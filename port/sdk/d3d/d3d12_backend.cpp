@@ -381,6 +381,8 @@ struct s_occlusion_record {
 // Optional probe only. The query tail is shared with compute detail, never both
 // in one run. Keep pairs separate from the normal pass timestamps.
 struct s_draw_trace {
+    ID3D12QueryHeap *statistics;
+    s_buffer *readback;
     struct s_draw {
         uint32_t vs[4], ps[4], pass;
     } draws[dx12_timing::query_limit / 2];
@@ -2803,6 +2805,21 @@ void prepare_pass_timing(s_d3d12 *d, s_frame &f)
                 f.pass_capacity = PORT_PROFILE_PASSES;
                 if (draws)
                     f.draw_detail = (s_draw_trace *)calloc(1, sizeof(s_draw_trace));
+                // Pipeline statistics can serialize draws. Keep these opt-in
+                // even for the offline timestamp probe and read after its fence.
+                const char *statistics = getenv("HALO3_DX12_DRAW_STATS");
+                if (f.draw_detail && statistics && !strcmp(statistics, "1")) {
+                    auto &trace = *f.draw_detail;
+                    desc.Type = D3D12_QUERY_HEAP_TYPE_PIPELINE_STATISTICS;
+                    desc.Count = dx12_timing::query_limit / 2;
+                    if (SUCCEEDED(d->device->lpVtbl->CreateQueryHeap(d->device, &desc, IID_ID3D12QueryHeap,
+                                                                    (void **)&trace.statistics))) {
+                        trace.readback = buffer_make(d, desc.Count * sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS),
+                                                     k_gpu_buffer_transfer_dst, k_gpu_memory_readback);
+                        if (!trace.readback)
+                            release(trace.statistics);
+                    }
+                }
                 if (detail) {
                     f.dispatch_detail = (dx12_timing::trace *)calloc(1, sizeof(dx12_timing::trace));
                     const char *shaders = getenv("HALO3_DX12_SHADER_TIMING");
@@ -2874,6 +2891,8 @@ struct s_timed_draw {
         memcpy(draw.vs, key.digests[0], sizeof(draw.vs));
         memcpy(draw.ps, key.digests[1], sizeof(draw.ps));
         draw.pass = frame->pass_count;
+        if (trace.readback)
+            frame->list->lpVtbl->BeginQuery(frame->list, trace.statistics, D3D12_QUERY_TYPE_PIPELINE_STATISTICS, trace.count);
         frame->list->lpVtbl->EndQuery(frame->list, frame->timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP,
                                       dx12_timing::query_base + 2 * trace.count);
     }
@@ -2882,6 +2901,9 @@ struct s_timed_draw {
         if (!frame) return;
         frame->list->lpVtbl->EndQuery(frame->list, frame->timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP,
                                       dx12_timing::query_base + 2 * frame->draw_detail->count + 1);
+        if (frame->draw_detail->readback)
+            frame->list->lpVtbl->EndQuery(frame->list, frame->draw_detail->statistics,
+                                          D3D12_QUERY_TYPE_PIPELINE_STATISTICS, frame->draw_detail->count);
         ++frame->draw_detail->count;
     }
 };
@@ -2909,6 +2931,17 @@ static void report_draws(s_d3d12 *d, const s_frame &f, const uint64_t *stamps)
             ++i;
         } while (i < trace.count && !memcmp(&draw, &trace.draws[i], sizeof(draw)));
         const auto *v = draw.vs, *s = draw.ps;
+        if (trace.readback) {
+            const auto *stats = (const D3D12_QUERY_DATA_PIPELINE_STATISTICS *)trace.readback->mapped;
+            unsigned long long vertices = 0, vs = 0, ps = 0;
+            for (uint32_t j = start; j < i; ++j) {
+                vertices += stats[j].IAVertices;
+                vs += stats[j].VSInvocations;
+                ps += stats[j].PSInvocations;
+            }
+            log_text(d, "dx12-stats %u %u %u %llu %llu %llu %08x%08x%08x%08x %08x%08x%08x%08x",
+                     f.serial, draw.pass, i - start, vertices, vs, ps, v[0], v[1], v[2], v[3], s[0], s[1], s[2], s[3]);
+        }
         log_text(d, "dx12-draw %u %u %ux%u %u %llu %08x%08x%08x%08x %08x%08x%08x%08x", f.serial, draw.pass,
                  p.width, p.height, i - start, (unsigned long long)(elapsed * 1.e9 / d->timestamp_frequency + 0.5),
                  v[0], v[1], v[2], v[3], s[0], s[1], s[2], s[3]);
@@ -3052,6 +3085,9 @@ gpu_result frame_end(s_d3d12 *d, uint32_t wait)
             list->lpVtbl->ResolveQueryData(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP,
                                            dx12_timing::query_base, 2 * frame.draw_detail->count,
                                            frame.timestamp_readback->resource, 8u * dx12_timing::query_base);
+        if (frame.draw_detail && frame.draw_detail->count && frame.draw_detail->readback)
+            list->lpVtbl->ResolveQueryData(list, frame.draw_detail->statistics, D3D12_QUERY_TYPE_PIPELINE_STATISTICS,
+                                           0, frame.draw_detail->count, frame.draw_detail->readback->resource, 0);
         if (frame.dispatch_detail && frame.dispatch_detail->count)
             list->lpVtbl->ResolveQueryData(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP,
                                            dx12_timing::query_base, frame.dispatch_detail->count,
@@ -6478,7 +6514,11 @@ void backend_destroy(s_d3d12 *d)
         release(frame.occlusion_heap);
         release(frame.timestamp_heap);
         free(frame.dispatch_detail);
-        free(frame.draw_detail);
+        if (frame.draw_detail) {
+            release(frame.draw_detail->statistics);
+            buffer_release(d, frame.draw_detail->readback);
+            free(frame.draw_detail);
+        }
         buffer_release(d, frame.occlusion_readback);
         buffer_release(d, frame.timestamp_readback);
         buffer_release(d, frame.staging);

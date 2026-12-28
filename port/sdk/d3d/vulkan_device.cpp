@@ -18563,6 +18563,29 @@ static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs,
     return t;
 }
 
+// Record the effective vertex layout, including declaration overrides and
+// endianness. No stream addresses or vertex contents are needed for this.
+static void trace_xe_layout(s_draw_geometry draw, const s_shader_entry &vs, const s_shader_entry *ps,
+                            const xe_vertex_fetch &fetch, uint32_t elements)
+{
+    char line[1280];
+    const auto &a = draw->samplers[0], &b = draw->samplers[2];
+    const bool same_sampler = a.bound && b.bound && a.texture.key == b.texture.key &&
+                              xe_same_sampler_state(xe_effective_sampler_state(a), xe_effective_sampler_state(b));
+    const float *c = g_shadows.pixel_float;
+    const bool same_uv = c && !memcmp(c + 4 * 99, c + 4 * 235, 4 * sizeof(float));
+    size_t used = snprintf(line, sizeof(line), "trace layout %08x%08x %08x%08x s02 %u uv99/235 %u",
+                           vs.hash_hi, vs.hash_lo, ps ? ps->hash_hi : 0, ps ? ps->hash_lo : 0,
+                           unsigned(same_sampler), unsigned(same_uv));
+    for (uint32_t i = 0; i < elements && i < 32; ++i) {
+        const auto &e = fetch.element[i];
+        used += snprintf(line + used, sizeof(line) - used, " %u/%u/%u/%x/%x", e.stream, e.offset_bytes,
+                         e.format, e.flags, fetch.stream[e.stream & 15u].stride_endian);
+    }
+    snprintf(line + used, sizeof(line) - used, "\n");
+    port_write_error(line);
+}
+
 // Reuse geometry only from an immutable stream known to match the uploaded
 // bytes. No instance record or camera data enters the shared index pattern.
 bool decorator_indices(s_draw_geometry draw, const s_shader_entry &vs, const xe_vertex_fetch *fetch,
@@ -18896,6 +18919,8 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
     if (!xe_vertex_fetch_fill(draw, dirty_mask, *vs, &range, live.rows[k_xe_block_vertex_fetch], &vertex_fetch, g_vk ? 0 : stream_views, &vf_ptr,
                               &vf_gen))
         return;
+    if (tracing() && vf_ptr)
+        trace_xe_layout(draw, *vs_entry, ps_entry, *vf_ptr, vs->element_count);
     s_data_binding index_binding = {};
     uint32_t index_count = 0;
     const bool decorators = !indexed && !strip_width && !start && primitive_type == PORT_VK_PT_TRIANGLESTRIP &&
