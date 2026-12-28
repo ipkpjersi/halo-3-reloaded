@@ -13864,6 +13864,8 @@ void xe_fetch_constants(const s_port_vk_draw *draw, const s_xe_rows &rows,
         const uint32_t n = (uint32_t)__builtin_ctz(derive);
         derive &= derive - 1;
         xe_fetch_derive(shadow.data.constants[n], shadow.data.derived[n]);
+        if (g_gpu->caps.kind == k_gpu_backend_d3d12)
+            xe_fetch_dxil_scales(shadow.data.constants[n][2], shadow.data.derived[n]);
         if (linear_gamma_mask & (1u << n))
             shadow.data.derived[n][0] = 0;
     }

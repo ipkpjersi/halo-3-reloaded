@@ -158,7 +158,7 @@ typedef struct xe_bool_loop {
 
 /* std140, 1280 bytes (ABI 5). derived[n] is what the shaders would otherwise decode from fetch constant n at every
  * fetch: x = the result components (bit c) that are degammaed (GPUSIGN_GAMMA through the swizzle), y = 2^exp_adjust
- * as float bits; z, w zero. */
+ * as float bits; z, w optional Direct3D sampling scales (zero on legacy hosts). */
 typedef struct xe_fetch {
     uint32_t constants[32][6];
     uint32_t derived[32][4];
@@ -181,6 +181,20 @@ static inline void xe_fetch_derive(const uint32_t *constant, uint32_t *out)
     out[1] = (uint32_t)(127 + exp_adjust) << 23;
     out[2] = 0;
     out[3] = 0;
+}
+
+/* Guest sizes, even if the host resource is scaled. Reciprocal multiplication is exact for
+ * powers of two. Otherwise cache the common normalized zero-offset correction directly,
+ * with a negative sign to distinguish it. Keep division for other offsets on those images. */
+static inline void xe_fetch_dxil_scales(uint32_t size, uint32_t *out)
+{
+    const uint32_t w = (size & 8191u) + 1u, h = ((size >> 13) & 8191u) + 1u;
+    const float numerator = ((w & (w - 1u)) | (h & (h - 1u))) ? -(1.5f / 1024.0f) : 1.0f;
+    union { float f; uint32_t u; } scale;
+    scale.f = numerator / (float)w;
+    out[2] = scale.u;
+    scale.f = numerator / (float)h;
+    out[3] = scale.u;
 }
 
 typedef struct xe_vertex_stream {

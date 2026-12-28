@@ -27,6 +27,23 @@ int main()
             }
         }
     }
+    const unsigned heights[] = {1u, 540u, 1024u, 8192u};
+    for (unsigned w = 1; w <= 8192; ++w) {
+        for (unsigned h : heights) {
+            uint32_t out[4] = {7, 8, 0, 0};
+            xe_fetch_dxil_scales((w - 1) | ((h - 1) << 13), out);
+            float factor[2];
+            memcpy(factor, out + 2, sizeof(factor));
+            assert(out[0] == 7 && out[1] == 8);
+            const float eps = 1.5f / 1024.0f;
+            for (int k = 0; k < 2; ++k) {
+                const float dim = float(k ? h : w);
+                assert((factor[0] > 0 ? factor[k] * eps : -factor[k]) == eps / dim);
+                if (factor[0] > 0)
+                    assert(factor[k] * (eps - 3.5f) == (eps - 3.5f) / dim);
+            }
+        }
+    }
     struct fixture {
         s_shader_pack_file_header_v4 header;
         uint32_t extension[3];

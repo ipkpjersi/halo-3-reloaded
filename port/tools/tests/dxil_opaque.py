@@ -68,6 +68,26 @@ int main() {
     auto vertex = translate_hlsl(&c, &p, true);
     assert(!vertex.error.n && write_entire_file(S("vertex.hlsl"), vertex.text));
     assert(!str_contains(translate_hlsl(&c, &p).text, "xe_load_element"));
+
+    c.stage = p.stage = Stage_Pixel;
+    p.vfetch_count = 0;
+    p.tfetch_count = 1;
+    read.kind = Instr_Tfetch;
+    read.tf.op = Fetch_Texture_Fetch;
+    read.tf.use_comp_lod = true;
+    read.tf.dimension = 1;
+    read.tf.src_swz = 4;
+    read.tf.dst_reg = 1;
+    read.tf.dst_swz = 0x688;
+    p.instrs[0] = read;
+    p.instrs[1].alu.vec_dest = 0;
+    assert(!str_contains(translate_hlsl(&c, &p).text, "xe_fetch_derived[0].zw"));
+    auto sample = translate_hlsl(&c, &p, true);
+    assert(!sample.error.n && write_entire_file(S("sample.hlsl"), sample.opaque_text));
+    p.instrs[0].tf.offset_x = -3;
+    p.instrs[0].tf.unnormalized = true;
+    auto offset = translate_hlsl(&c, &p, true);
+    assert(!offset.error.n && write_entire_file(S("offset.hlsl"), offset.opaque_text));
 }
 """
 
@@ -85,12 +105,16 @@ def main():
                         "-fno-rtti", "-I", src, "test.cpp", *sorted(src.glob("*.cpp")), "-o", exe],
                        cwd=tmp, check=True)
         subprocess.run([exe], cwd=tmp, check=True)
-        for name in ("tested", "opaque"):
+        for name in ("tested", "opaque", "sample", "offset"):
             subprocess.run(["dxc", "-T", "ps_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
                             "-Fo", name + ".dxil", "-Fc", name + ".asm", name + ".hlsl"], cwd=tmp, check=True)
             asm = (tmp / (name + ".asm")).read_text()
             assert ("call void @dx.op.discard" in asm) == (name == "tested")
             assert "call void @dx.op.storeOutput" in asm
+            if name in ("sample", "offset"):
+                assert "xe_fetch_derived[0].zw" in (tmp / (name + ".hlsl")).read_text()
+                body = asm.split("define void @main()")[1]
+                assert body.index("br i1") < body.index("fdiv") < body.index("@dx.op.sample")
         subprocess.run(["dxc", "-T", "vs_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
                         "-Fo", "vertex.dxil", "-Fc", "vertex.asm", "vertex.hlsl"], cwd=tmp, check=True)
         asm = (tmp / "vertex.asm").read_text().split("define void @main()")[1].split("ret void")[0]

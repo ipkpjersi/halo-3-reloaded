@@ -135,6 +135,8 @@ static const u32 VF_MODE_SHIFT = 4;  // the mode at bits 4-5 of unpack.z
 
 // XeFetch.derived[n] (version 5), from fetch constant n: x = the result components (bit c) a GPUSIGN_GAMMA channel
 // feeds through the fetch constant's swizzle (degammaed), y = 2^exp_adjust as float bits.
+// DXIL z,w = inverse 2D size for power-of-two dimensions, -TEXEL_EPSILON / size otherwise,
+// or zero on older hosts. See xe_fetch_dxil_scales in xenos_spirv_abi.h.
 
 // The binding contract's version: the shader pack (version 3) records it, and the device refuses a pack of another.
 // 1: tmp/ucode_spirv's first contract (XeSystem 176 bytes); 2: XeSystem.tessellation and .clip_planes (288 bytes),

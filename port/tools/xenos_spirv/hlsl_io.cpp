@@ -638,11 +638,34 @@ static HV3 hl_fetch_sizes(H *h, u32 fc, u32 kind) {
 static HV3 hl_fetch_coords(H *h, Texture_Fetch *f, HV3 c, HV3 sizes, int n) {
     HV3 out = c;
     const i32 offs[3] = {f->offset_x, f->offset_y, f->offset_z};
+    Str cached = {};
+    if (h->dxil && n == 2) {
+        const bool plain = !f->unnormalized && !offs[0] && !offs[1];
+        Str scale = hl_tmp(h, "float2", tfmt("asfloat(xe_fetch_derived[%d].zw)", f->const_index));
+        cached = hl_tmp(h, "float2", tfmt("float2(%s, %s)", c.v[0], c.v[1]));
+        hl_open(h, "[branch] if (%s.x %s 0.0) {", scale, plain ? "!=" : ">");
+        if (plain) {
+            hl_line(h, "%s += (%s.x > 0.0) ? %s * %s : -%s;", cached, scale, scale, hl_flit(TEXEL_EPSILON), scale);
+        } else {
+            if (f->unnormalized) hl_line(h, "%s *= %s;", cached, scale);
+            Str ox = hl_flit((float)offs[0] * 0.5f + TEXEL_EPSILON);
+            Str oy = hl_flit((float)offs[1] * 0.5f + TEXEL_EPSILON);
+            hl_line(h, "%s += float2(%s, %s) * %s;", cached, ox, oy, scale);
+        }
+        hl_close(h);
+        hl_open(h, "else {"); // old host or an offset that needs exact division
+    }
     for (int k = 0; k < n; k++) {
         if (f->unnormalized) out.v[k] = hl_tmp(h, "float", tfmt("%s / %s", out.v[k], sizes.v[k]));
         float o = (float)offs[k] * 0.5f + TEXEL_EPSILON;
         Str d = hl_tmp(h, "float", tfmt("%s / %s", hl_flit(o), sizes.v[k]));
         out.v[k] = hl_tmp(h, "float", tfmt("%s + %s", out.v[k], d));
+    }
+    if (cached.n) {
+        hl_line(h, "%s = float2(%s, %s);", cached, out.v[0], out.v[1]);
+        hl_close(h);
+        out.v[0] = hl_comp(cached, 0);
+        out.v[1] = hl_comp(cached, 1);
     }
     return out;
 }
