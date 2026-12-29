@@ -747,6 +747,8 @@ struct s_frame_stats {
     uint32_t reuse_base;         // its buffers_reused
     double gpu_ms;               // the window's GPU frame times (timestamps; frames that had one)
     uint32_t gpu_frames;
+    uint32_t paced_frames;
+    uint64_t cpu_ready_ns, begin_wait_ns, pacing_delay_ns;
     uint32_t float_exchanges, float_restores, bloom_overwrites, shadow_exchanges;
     float *intervals;            // [g_frame_stats_window] milliseconds
 };
@@ -870,6 +872,8 @@ struct s_record_queue {
     void *thread;
     s_record_request *first, *last;
     uint32_t requests;
+    // Keep the producer's per-draw writes off the mailbox cache line.
+    alignas(64) uint64_t known_consumed;
     uint8_t *slab;
     uint8_t *slabs[2];
     uint32_t slab_index;
@@ -877,7 +881,7 @@ struct s_record_queue {
     const s_record_range *texture_reads; // immutable in this slab until a texture binding changes
     uint32_t texture_count;
     uint64_t prev_present_seq;
-    s_jit_pacer jit;
+    alignas(64) s_jit_pacer jit;
     uint64_t jit_last_frame_serial;
     unsigned jit_begin_wait_ns; // time spent inside gpu_frame_begin waiting for the frame slot fence
     long long jit_wake_start;   // counter when render thread released main_loop for the next frame
@@ -886,7 +890,7 @@ struct s_record_queue {
     uint32_t jit_fast_gpu;      // 1 while GPU is in the fast (<12 ms) deferred-overlap regime (with hysteresis)
     uint32_t jit_want_sleep;    // 1 when GPU-bound (delay_ns > 0) so async GPU waits for fresh t_submit
     uint32_t jit_active;        // 1 while port_vk_wait_for_present is actively pacing (uncapped or limited)
-    struct { s_record_command cmd; alignas(16) uint8_t capture[192]; } slots[k_record_slots];
+    struct alignas(64) { s_record_command cmd; alignas(16) uint8_t capture[192]; } slots[k_record_slots];
 };
 s_record_queue g_record;
 thread_local bool g_record_worker, g_record_reading;
@@ -943,11 +947,12 @@ void record_worker_main(void *)
     g_record_worker = true;
     __atomic_store_n(&g_frame_thread, (uint32_t)GetCurrentThreadId(), __ATOMIC_RELEASE);
     uint64_t tail = record_tail();
+    uint64_t available = tail;
     unsigned spins = 0;
     for (;;) {
-        // Snapshot the ring first. A newly published draw must not get ahead
-        // of an invalidation posted to the mailbox before that draw.
-        const uint64_t head = record_head();
+        // Acquire each published prefix once. Check requests between every
+        // pair of packets, including invalidations posted before publication.
+        if (tail == available) available = record_head();
         if (__atomic_load_n(&g_record.requests, __ATOMIC_ACQUIRE)) {
             port_gpu_monitor_lock(g_record.monitor);
             s_record_request *r = g_record.first;
@@ -967,7 +972,7 @@ void record_worker_main(void *)
             }
             port_gpu_monitor_unlock(g_record.monitor);
         }
-        if (tail != head) {
+        if (tail != available) {
             record_run(g_record.slots[tail % k_record_slots].cmd, tail + 1);
             // Pair each idle/wait flag with a second sequence check under the monitor.
             __atomic_store_n(&g_record.consumed, ++tail, __ATOMIC_SEQ_CST);
@@ -1032,8 +1037,16 @@ struct s_record_resource_guard {
 uint64_t record_publish(s_record_command cmd, size_t capture_size = 0)
 {
     const uint64_t head = record_head();
-    if (head - record_tail() == k_record_slots)
-        record_wait(head - k_record_slots + 1, "full");
+    // Single producer. A stale lower bound can only underestimate the
+    // free space. Acquire the worker's cursor before reusing any slot
+    // outside the known free range, without touching it on every draw.
+    if (head - g_record.known_consumed >= k_record_slots) {
+        g_record.known_consumed = record_tail();
+        if (head - g_record.known_consumed >= k_record_slots) {
+            record_wait(head - k_record_slots + 1, "full");
+            g_record.known_consumed = record_tail();
+        }
+    }
     if (g_record.trace) cmd.published_at = frame_stats_now();
     auto publish_slot = [&] {
         auto &slot = g_record.slots[head % k_record_slots];
@@ -2028,6 +2041,7 @@ void record_start()
     g_record.slab_index = 0;
     g_record.slab = g_record.slabs[0];
     g_record.prev_present_seq = 0;
+    g_record.known_consumed = record_tail();
     g_record.jit.reset();
     g_record.jit_last_frame_serial = 0;
     g_record.jit_begin_wait_ns = 0;
@@ -2289,6 +2303,15 @@ void frame_stats_present_begin(long long now)
              stats.buffers_reused - s.reuse_base, (double)g_ring_peak / 1048576.0, g_ring_size >> 20);
     g_ring_peak = 0;
     port_write_error(text);
+    if (s.paced_frames) {
+        const double ms = 1.0e-6 / s.paced_frames;
+        snprintf(text, sizeof(text), "frame stats: pacing %u frames, CPU to submit %.3f ms, begin wait %.3f ms, "
+                 "requested sleep %.3f ms\n", s.paced_frames, ms * s.cpu_ready_ns, ms * s.begin_wait_ns,
+                 ms * s.pacing_delay_ns);
+        port_write_error(text);
+        s.paced_frames = 0;
+        s.cpu_ready_ns = s.begin_wait_ns = s.pacing_delay_ns = 0;
+    }
     if (g_vk || g_gpu->caps.kind == k_gpu_backend_d3d12) {
         snprintf(text, sizeof(text),
                  "frame stats: %s float targets %u handoffs, %u copy-backs, %u full bloom overwrites\n",
@@ -10884,6 +10907,13 @@ static gpu_result submit_present_frame(bool readback)
         // synchronous macOS idle wait.
         const bool can_sleep = single_submit && (deferred || !apple_sync_active());
         const unsigned delay_ns = can_sleep ? g_record.jit.sleep_ns() : 0u;
+        if (g_frame_stats_window && !deferred && single_submit && cpu_ready_ns) {
+            auto &s = g_frame_stats;
+            ++s.paced_frames;
+            s.cpu_ready_ns += cpu_ready_ns;
+            s.begin_wait_ns += g_record.jit_begin_wait_ns;
+            s.pacing_delay_ns += delay_ns;
+        }
         __atomic_store_n(&g_record.jit_deferred, (uint32_t)deferred, __ATOMIC_RELEASE);
         __atomic_store_n(&g_record.jit_want_sleep, g_record.jit.sleep_ns() != 0u ? 1u : 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&g_record.jit_wake_counter, delay_ns ? t_submit + jit_ns_to_ticks(delay_ns) : 0ll,
