@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="112" height="46" viewBox="0 0 112 46">
+  <title>Windows · Portable ZIP</title>
+  <rect x=".5" y=".5" width="111" height="45" rx="7" fill="#152639" stroke="#405b76"/>
+  <g transform="translate(9 13) scale(.83)" fill="#8dc8fc"><path d="M2.5 2.5h8.8v8.8H2.5zM12.7 2.5h8.8v8.8h-8.8zM2.5 12.7h8.8v8.8H2.5zM12.7 12.7h8.8v8.8h-8.8z"/></g>
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
+    <text x="36" y="20" font-size="13" font-weight="600" fill="#f1f7ff">Windows</text>
+    <text x="36" y="35" font-size="11.5" fill="#b1cbe2">Portable ZIP</text>
+  </g>
+</svg>
