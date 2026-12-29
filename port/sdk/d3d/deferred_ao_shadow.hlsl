@@ -145,10 +145,18 @@ float nearest_tap(AoTaps t)
 {
     float nearest = 1.0f;
     float nearest_error = 1e30f;
+#ifdef __spirv__
     [loop]
+#else
+    // A single thin edge can put the whole wave on this fallback. Keep
+    // the 25 depth reads independent and retain row order for equal errors.
+    const float2 phase = float2(t.px - 2 * t.base_half);
+    [unroll]
+#endif
     for (int i = 0; i < 25; ++i)
     {
         const int2 tap = t.base_half + int2(i % 5 - 2, i / 5 - 2);
+#ifdef __spirv__
         if (outside(tap, t))
             continue;
         const float4 s = load_ao(tap);
@@ -160,6 +168,16 @@ float nearest_tap(AoTaps t)
             nearest_error = error;
             nearest = s.x;
         }
+#else
+        // Load returns zero off the resource. The explicit window check
+        // also excludes taps in other players' windows.
+        const float4 s = load_ao(tap);
+        const float2 offset = float2(2 * (i % 5 - 2), 2 * (i / 5 - 2)) - phase;
+        const float error = plane_error(s.z, offset, t);
+        const bool take = !outside(tap, t) & (s.w >= 0.5f) & (error < nearest_error);
+        nearest_error = select(take, error, nearest_error);
+        nearest = select(take, s.x, nearest);
+#endif
     }
     return (nearest_error < 8.0f) ? nearest : 1.0f;
 }
