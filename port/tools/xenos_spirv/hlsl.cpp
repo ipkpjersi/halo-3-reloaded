@@ -127,11 +127,6 @@ static HLSL_Result translate_hlsl_program(Container *c, Program *p, bool dxil, u
     // for base colour and by c235 for opacity, with no intervening kills.
     h->foliage_albedo = dxil && h->model == Model_Fragment && microcode_hash == 0xd61978a5de8e3932ull;
     h->zero_alpha = fixed && h->model == Model_Fragment;
-    h->foliage_lighting = h->zero_alpha && microcode_hash == 0x7bcdaa495e6914d5ull;
-    if (h->foliage_lighting) {
-        for (const Float_Def &d : c->float_defs)
-            if (d.reg == 0) h->foliage_lighting = false;
-    }
     if (h->foliage_albedo) {
         for (const Float_Def &d : c->float_defs)
             if (d.reg == 99 || d.reg == 235) h->foliage_albedo = false;
