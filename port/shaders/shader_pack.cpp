@@ -330,6 +330,8 @@ bool validate_v3(s_shader_pack *pack, uint32_t version)
                 variant >= h->module_count || variant == x.module_index)
                 return fail("shader pack: invalid mesh layout specialization");
         }
+        if ((x.flags & k_shader_pack_xenos_particle_rows) && !(x.flags & k_shader_pack_xenos_particle_layout_v1))
+            return fail("shader pack: particle rows without a checked layout");
         if (x.flags & k_shader_pack_xenos_particle_layout_v1) {
             const uint32_t variant = x.flags >> 16;
             if (pack->module_format != SHADER_PACK_MODULE_FORMAT_DXIL || x.stage != k_shader_pack_stage_vertex ||

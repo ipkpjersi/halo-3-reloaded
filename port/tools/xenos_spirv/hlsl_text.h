@@ -2,7 +2,8 @@
 #ifndef PORT_TOOLS_XENOS_SPIRV_HLSL_TEXT_H
 #define PORT_TOOLS_XENOS_SPIRV_HLSL_TEXT_H
 
-#define HLSL_PRELUDE \
+#define HLSL_PRELUDE HLSL_PRELUDE_WITH_VERTEX("\tuint4 xe_vertex;\n" "\tfloat4 xe_tessellation;\n" "\tfloat4 xe_clip_planes[6];\n")
+#define HLSL_PRELUDE_WITH_VERTEX(vertex_fields) \
     "#define XE_ROOT_SIGNATURE \"" XENOS_D3D12_ROOT_SIGNATURE "\"\n" \
     "\n" \
     "cbuffer XeSystem : register(b0, space0) {\n" \
@@ -13,9 +14,7 @@
     "\tfloat4 xe_color_exp_bias;\n" \
     "\tuint4 xe_memexport_ranges[4];\n" \
     "\tfloat4 xe_point;\n" \
-    "\tuint4 xe_vertex;\n" \
-    "\tfloat4 xe_tessellation;\n" \
-    "\tfloat4 xe_clip_planes[6];\n" \
+    vertex_fields \
     "};\n" \
     "cbuffer XeBoolLoop : register(b3, space0) {\n" \
     "\tuint4 xe_b[2];\n" \

@@ -6,6 +6,27 @@ int main()
 {
     using dx12_particles::access;
     using dx12_particles::batch;
+    uint32_t ranges[4][4] = {{1, 2, 3, 4}};
+    uint32_t draw[4] = {0, 1344, 64, 0};
+    dx12_particles::constants block;
+    memset(&block, 0xff, sizeof(block));
+    dx12_particles::group group = {};
+    assert(!group.append(ranges, draw));
+    group.begin(&block, ranges, draw);
+    assert(block.ranges[0][3] == 4 && block.vertices[0][1] == 1344);
+    for (unsigned i = 1; i < 4; ++i) assert(block.vertices[i][2] == 0);
+    ++ranges[3][3];
+    assert(!group.append(ranges, draw) && group.count == 1);
+    --ranges[3][3];
+    for (unsigned i = 1; i < 4; ++i) {
+        draw[1] += 64;
+        draw[2] = i * 19;
+        assert(group.append(ranges, draw));
+        assert(!memcmp(block.vertices[i], draw, sizeof(draw)));
+    }
+    assert(!group.append(ranges, draw));
+    group.begin(&block, ranges, draw);
+    for (unsigned i = 1; i < 4; ++i) assert(block.vertices[i][2] == 0);
     const uint32_t row[][4] = {{0, 128, 264, 0}, {0, 240, 256, 1}, {0, 128, 232, 1}};
     const auto a = access::from_ranges(row, 3, 512);
     assert(a.valid() && a.write.first == 128 && a.write.end == 256);

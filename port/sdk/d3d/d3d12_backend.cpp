@@ -558,6 +558,9 @@ struct s_d3d12 {
     uint32_t particle_rows, particle_shared, particle_refreshes;
     uint32_t particle_binding_changes[256];
     const s_group *particle_textures;
+    const s_pipeline *particle_pipeline;
+    dx12_particles::group particle_group;
+    uint32_t particle_merged;
     uint64_t particle_saved_bytes;
     // rendering
     uint32_t rendering, rendering_width, rendering_height;
@@ -6555,6 +6558,8 @@ void backend_destroy(s_d3d12 *d)
         return;
     if (d->particle_rows)
         log_text(d, "d3d12: particle rows sharing a snapshot: %u of %u", d->particle_shared, d->particle_rows);
+    if (d->particle_merged)
+        log_text(d, "d3d12: particle dispatches combined: %u of %u", d->particle_merged, d->particle_rows);
     for (uint32_t i = 0; i < 256; ++i)
         if (d->particle_binding_changes[i])
             log_text(d, "d3d12: independent particle rows changing bindings %02x: %u", i, d->particle_binding_changes[i]);
@@ -6703,8 +6708,11 @@ extern "C" void d3d12_gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*
     }
 }
 
-extern "C" void d3d12_gpu_dispatch_particles(s_gpu_backend *gpu)
+extern "C" void d3d12_gpu_dispatch_particles(s_gpu_backend *gpu, const xe_system *rows)
 {
+    static_assert(offsetof(dx12_particles::constants, ranges) == offsetof(xe_system, memexport));
+    static_assert(offsetof(dx12_particles::constants, vertices) == offsetof(xe_system, vertex));
+    static_assert(sizeof(dx12_particles::constants) <= 256);
     s_d3d12 *d = self_of(gpu);
     auto &b = d->bind[k_gpu_bind_compute];
     auto &read = b.reads[0];
@@ -6730,21 +6738,32 @@ extern "C" void d3d12_gpu_dispatch_particles(s_gpu_backend *gpu)
     const bool continuous = d->particle_source == source && d->particle_copy == read.copy &&
                             d->uavs_ordered && d->barriers.count == 1;
     const bool reuse = continuous && d->particles.independent(row);
-    if (d->pass_frame && d->pass_frame->full_profile) {
+    const bool recording = d->pass_frame && d->pass_frame->full_profile;
+    if (reuse && (recording || (rows && d->particle_group.upload))) {
         // Bits 0..5 are the constant blocks. 6 and 7 mark changes of
         // vertex/export views and the texture group respectively.
-        if (reuse) {
-            uint32_t mask = 0;
-            for (uint32_t i = 0; i < 6; ++i) {
-                const auto address = b.cbv[i] ? b.cbv[i] : d->zero_buffer->address;
-                if (address != b.cbv_set[i]) mask |= 1u << i;
-            }
-            if (b.table_set[2] != view_heap_gpu(d, b.memory_base)) mask |= 64u;
-            if (b.textures != d->particle_textures) mask |= 128u;
-            ++d->particle_binding_changes[mask];
+        uint32_t mask = 0;
+        for (uint32_t i = 0; i < 6; ++i) {
+            const auto address = b.cbv[i] ? b.cbv[i] : d->zero_buffer->address;
+            if (address != b.cbv_set[i]) mask |= 1u << i;
         }
-        d->particle_textures = b.textures;
+        if (b.table_set[2] != view_heap_gpu(d, b.memory_base)) mask |= 64u;
+        if (b.textures != d->particle_textures) mask |= 128u;
+        if (recording) ++d->particle_binding_changes[mask];
+        // The first dispatch and its barrier are still on this unsubmitted
+        // list. Fill one unused Y group without changing any binding it reads.
+        if (rows && mask <= 1 && b.pipeline == d->particle_pipeline &&
+            d->particle_group.append(rows->memexport, rows->vertex)) {
+            read.first = read.end = 0;
+            d->particles.writes[d->particles.count++] = row.write;
+            ++d->particle_shared;
+            ++d->particle_merged;
+            return;
+        }
     }
+    d->particle_group.upload = nullptr;
+    d->particle_textures = b.textures;
+    d->particle_pipeline = b.pipeline;
     if (reuse) {
         --d->barriers.count;
         d->particle_source = nullptr;
@@ -6763,7 +6782,21 @@ extern "C" void d3d12_gpu_dispatch_particles(s_gpu_backend *gpu)
             d->particle_saved_bytes += source->allocated - (dirty.end - dirty.first);
         }
     }
-    if (!dispatch(d, 1, 1, 1, reuse)) {
+    // Reserve an exclusive 256-byte slot through frame retirement. Unused
+    // rows start at count zero and exit before touching any input or output.
+    // Keep the original single-row path if staging is busy or unavailable.
+    const auto system = b.cbv[0];
+    if (rows && d->frames[d->frame_index].staging) {
+        uint32_t offset = 0;
+        if (s_buffer *ring = staging_ring_alloc(d, 256, 256, &offset)) {
+            d->particle_group.begin((dx12_particles::constants *)(ring->mapped + offset), rows->memexport, rows->vertex);
+            b.cbv[0] = ring->address + offset;
+        }
+    }
+    const bool sent = dispatch(d, 1, d->particle_group.upload ? dx12_particles::group::capacity : 1u, 1, reuse);
+    b.cbv[0] = system;
+    if (!sent) {
+        d->particle_group.upload = nullptr;
         op_cmd_memory_barrier(gpu); // restore ordering even if binding failed
         return;
     }

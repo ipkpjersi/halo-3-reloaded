@@ -27,6 +27,8 @@ void hl_stage_inputs(H *h) {
         break;
     }
     case Model_Compute: {
+        if (h->particle_layout)
+            hl_line(h, "uint4 xe_vertex = xe_rows[xe_global_id.y];");
         Str x = hl_tmp(h, "uint", "xe_global_id.x");
         hl_line(h, "if (%s >= xe_vertex.z) return;", x);
         Str idx = hl_tmp(h, "uint", tfmt("%s + xe_vertex.y", x));
@@ -1001,7 +1003,12 @@ Str hl_assemble(H *h) {
     Buf sb = {};
     sb_fmt(&sb, "// Xenos microcode -> HLSL (port/tools/xenos_spirv hlsl.cpp), ABI %d, %s, %d registers\n", (u32)ABI_VERSION,
            hl_profile(h->model), h->n_regs);
-    sb.str(HLSL_PRELUDE);
+    // Preserve the single-row layout at byte 160. Only a host that
+    // recognises the extra feature bit will dispatch more than one row.
+    if (h->particle_layout)
+        sb.str(HLSL_PRELUDE_WITH_VERTEX("\tuint4 xe_rows[4];\n"));
+    else
+        sb.str(HLSL_PRELUDE);
     sb.str(h->stage == Stage_Vertex ? HLSL_FLOAT_VS : HLSL_FLOAT_PS);
     if (h->stage == Stage_Vertex && h->p->vfetch_count > 0) sb.str(HLSL_VERTEX_FETCH);
     if (h->p->memexport) sb.str(HLSL_MEMEXPORT);
