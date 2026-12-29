@@ -4568,7 +4568,8 @@ bool helper_pass(s_d3d12 *d, uint32_t helper, const char *name, s_image *source,
     table.ptr = view_heap_gpu(d, base);
     list->lpVtbl->SetComputeRootDescriptorTable(list, 0, table);
     list->lpVtbl->SetComputeRootConstantBufferView(list, 1, constants != 0 ? constants : d->zero_buffer->address);
-    list->lpVtbl->Dispatch(list, (width + 7u) / 8u, (height + 7u) / 8u, 1);
+    const uint32_t tile = helper == k_helper_ao_raw ? 16u : 8u;
+    list->lpVtbl->Dispatch(list, (width + tile - 1u) / tile, (height + tile - 1u) / tile, 1);
     return true;
 }
 

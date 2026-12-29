@@ -208,23 +208,29 @@ float2 march_slice(SliceSamples samples, int2 centre, float3 P, float3 V, float2
 #endif
 
 [RootSignature(XE_HELPER_ROOT_SIGNATURE)]
+#ifdef __spirv__
 [numthreads(8, 8, 1)]
 void main(uint3 tid : SV_DispatchThreadID)
+#else
+[numthreads(16, 16, 1)]
+void main(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
+#endif
 {
 #ifndef __spirv__
-    // Schedule neighbouring groups in 8x8 blocks. The long, jittered rays
-    // of adjacent pixels then read the same region of the depth cache.
-    // Permute only complete blocks, before bounds checks or noise. The
-    // right and bottom remainders retain their original coordinates.
-    const uint2 group = tid.xy >> 3u;
+    // Keep adjacent rays together in a 16x16 group, with each 32
+    // consecutive threads tracing a compact 8x4 region. Permute
+    // complete 64x64 blocks only, before bounds checks or noise.
+    uint2 group = gid.xy;
     const uint2 full = uint2(target_bounds.zw) >> 6u;
-    if (all((group >> 3u) < full))
+    if (all((group >> 2u) < full))
     {
-        const uint index = (group.y & 7u) * (full.x * 8u) + group.x;
-        const uint x = ((index >> 6u) << 3u) | (index & 7u);
-        const uint y = (group.y & ~7u) | ((index >> 3u) & 7u);
-        tid.xy = (uint2(x, y) << 3u) | (tid.xy & 7u);
+        const uint index = (group.y & 3u) * (full.x * 4u) + group.x;
+        group.x = ((index >> 4u) << 2u) | (index & 3u);
+        group.y = (group.y & ~3u) | ((index >> 2u) & 3u);
     }
+    const uint2 local = uint2(((lane >> 2u) & 8u) | (lane & 7u),
+                              ((lane >> 4u) & 12u) | ((lane >> 3u) & 3u));
+    const uint2 tid = (group << 4u) | local;
 #endif
     if (tid.x >= (uint)target_bounds.z || tid.y >= (uint)target_bounds.w)
         return;
