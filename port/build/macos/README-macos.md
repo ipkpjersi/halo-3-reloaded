@@ -32,6 +32,33 @@ when building and put an architecture-compatible `libfreetype.6.dylib` in `build
 Halo 3 Online HTTPS uses the macOS trust store. Set `HALO3_TLS_CA_FILE` when connecting to a server that requires a
 custom CA certificate.
 
+## Experimental Metal renderer on Apple silicon
+
+This developer build adapts [@carrapido's native Metal renderer](https://github.com/summers-aaron/halo-3/pull/121)
+and [tessellated water](https://github.com/summers-aaron/halo-3/pull/125). It requires Metal 3, unified memory
+and tier 2 argument buffers. The regular Intel and Apple silicon builds still use MoltenVK.
+
+Follow the build prerequisites above and keep the usual MoltenVK library and shader pack for fallback.
+Install the SPIRV-Cross command line tool (`brew install spirv-cross`) and make sure `spirv-cross` is on
+`PATH`. Use the same disc and optional `HALO3_DLC` as for the regular setup.
+
+```sh
+export HALO3_DISC=/path/to/halo3-disc
+port/build/macos/build.sh --arm64-metal 1
+port/build/macos/setup.sh --arm64-metal "$HALO3_DISC"
+port/build/macos/run.sh --arm64-metal
+```
+
+The build creates `halo3-arm64-metal`. Setup generates an ABI 5 Xenos pack and a matching Metal source
+archive in the data folder. It leaves the ABI 6 MoltenVK pack in place. Repeat setup after changing the
+disc, DLC or shader translator. The default launcher and release packages do not select this build.
+
+The test build tries Metal first and can fall back to Vulkan on startup. For a Metal-only check, run
+`HALO3_RENDERER_FALLBACK=0 port/build/macos/run.sh --arm64-metal` and check the log for the Metal
+device name. Verify menu text and rectangles, campaign lighting, water on Last Resort, window resizing
+and a return to the menu. Compare the same scenes with the regular `--arm64` build. The optional
+Reloaded soft shadows, ambient occlusion and sharpening passes are unavailable on Metal.
+
 ## Launch from Finder
 
 Build the game for the desired architecture and place a matching MoltenVK in its `lib` directory.

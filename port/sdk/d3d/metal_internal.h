@@ -2,7 +2,7 @@
 // (-fobjc-arc, every port/sdk/d3d/metal_*.mm). This header is the coordination contract between the Metal files:
 //
 //   metal_backend.mm    creation, caps, the backend ops, frames, the upload ring, retirement, the ops table,
-//                       the presentation probe (--metal-smoke) and the default surface / swapchain ops
+//                       and the default surface / swapchain ops
 //   metal_resources.mm  buffers, images and their views, samplers, the e_gpu_format map, render targets
 //   metal_pipeline.mm   shader modules, Xenos layout, pipelines, pipeline libraries, pipeline cache
 //   metal_commands.mm   bind groups, every cmd_* recording op except the helper passes, occlusion queries
@@ -10,9 +10,7 @@
 //                       default surface / swapchain ops of metal_backend.mm)
 //
 // The ops table is built in metal_backend.mm: the core ops, then metal_resources_fill_ops, then metal_pipeline_,
-// metal_commands_ and metal_present_fill_ops in that order (a later fill may override an earlier entry). The sibling
-// functions marked [weak default] have empty __attribute__((weak)) definitions in metal_backend.mm so the build links
-// before the sibling file exists; a sibling defines them normally (strong) and the linker takes its definition.
+// metal_commands_ and metal_present_fill_ops in that order (a later fill may override an earlier entry).
 //
 // Threading follows gpu_backend.h: one recording thread; resource creation (buffers, images, views, samplers,
 // modules, pipelines) may run on prewarm workers and only touches state guarded by the locks below.
@@ -251,8 +249,6 @@ struct MetalRenderTarget {
 // Fills the 12 ops of buffers and the image / sampler / render target ops, format_storage and
 // format_blendable_filterable (strong, metal_resources.mm).
 void metal_resources_fill_ops(s_gpu_backend_ops &ops);
-// caps.filter_to_half, from the device's 32-bit float filtering support.
-void metal_resources_fill_caps(struct MetalBackend &b, s_gpu_caps &caps);
 // Lookups for the sibling files (NULL / nil for GPU_NULL_HANDLE or a stale handle).
 MetalViewEntry *metal_view_entry(const struct MetalBackend &b, gpu_view view);
 id<MTLTexture> metal_view_texture(const struct MetalBackend &b, gpu_view view);
@@ -344,8 +340,6 @@ struct MetalBackend {
     id<MTLCommandQueue> queue;          // the one queue: frames and immediate submits
     gpu_log_function log;              // create_info.log (NULL: port_write_error)
     void *log_context;
-    uint32_t presentation_only;         // --metal-smoke probe: frames, shared buffers, presentation
-    uint32_t compile_only;              // headless cache compiler: no frame resources
     uint32_t float32_filtering;         // device.supports32BitFloatFiltering
     // frames
     uint32_t frame_count;               // caps.frames_in_flight (default 3)
@@ -403,14 +397,10 @@ struct MetalBackend {
                                         // 0 (HALO3_METAL_DRAWABLE=window): the window's backing pixels
     uint32_t drawable_fitted;           // drawableSize is set for drawable_revision
     unsigned long drawable_revision;    // port_window_extent revision the drawableSize was decided for
-    // shader library: Xenos modules are h3_module_<hash64> functions (metal_pipeline.mm loads it from the setup MSL archive; the probe loads its own)
+    // shader library: Xenos modules are h3_module_<hash64> functions (metal_pipeline.mm loads it from the setup MSL archive)
     id<MTLLibrary> library;
     NSMutableDictionary<NSNumber *, id<MTLFunction>> *functions; // module hash -> function (functions_lock)
     os_unfair_lock functions_lock = OS_UNFAIR_LOCK_INIT;
-    // presentation probe (port_metal_smoke only)
-    id<MTLRenderPipelineState> probe_pipeline;
-    id<MTLBinaryArchive> probe_archive;
-    id<MTLTexture> probe_depth;
     // sibling-private state (created and destroyed by the sibling; NULL until then)
     MetalPipelineState *pipeline_state;
     MetalCommandState *command_state;
@@ -482,12 +472,10 @@ void metal_present_fit_drawable(MetalBackend &b);
 // pipeline_link, pipeline_link_handle, pipeline_replace, graphics_state_static_key; optionally get_pipeline_cache
 // (core default: an empty blob). Loads MetalBackend::library when the game path needs it. Increments
 // MetalBackend::pipelines_created.
-void metal_pipeline_fill_ops(s_gpu_backend_ops &ops);        // [weak default]
-void metal_pipeline_shutdown(MetalBackend &b);               // [weak default] free pipeline_state (destroy)
+void metal_pipeline_fill_ops(s_gpu_backend_ops &ops);
+void metal_pipeline_shutdown(MetalBackend &b);               // free pipeline_state (destroy)
 // Shader library provider: the function of Xenos module `hash` (h3_module_<hash64>), specialized by `constants`
-// (nil: none). metal_pipeline.mm implements it over the setup MSL source archive (compiled lazily with newLibraryWithSource:, cached);
-// the [weak default] looks the name up in metal_fallback_library (a prebuilt halo3.metallib) and caches it in
-// MetalBackend::functions (unspecialized only). Thread-safe (prewarm workers). nil when the module is unknown.
+// (nil for none). The backend compiles the MSL source archive on demand and caches the functions.
 id<MTLFunction> metal_shader_function(MetalBackend &b, uint64_t hash, MTLFunctionConstantValues *constants);
 // The prebuilt-metallib fallback (core, metal_backend.mm): MetalBackend::library if set, else the first of
 // $HALO3_METALLIB and halo3.metallib beside the executable that loads (remembered; nil when none).
@@ -500,16 +488,16 @@ id<MTLLibrary> metal_fallback_library(MetalBackend &b);
 // cmd_bind_index_buffer, cmd_xenos_bind_memory, cmd_draw, cmd_draw_indexed, cmd_dispatch, cmd_memory_barrier,
 // cmd_copy_buffer, cmd_copy_buffer_to_image, cmd_copy_image_to_buffer, cmd_readback, cmd_checkpoint,
 // occlusion_begin, occlusion_end, occlusion_result. Owns MetalBackend::render_encoder, rendering*, occlusion_active.
-void metal_commands_fill_ops(s_gpu_backend_ops &ops);        // [weak default]
-void metal_commands_frame_begin(MetalBackend &b, uint32_t slot); // [weak default] after the slot's wait + retire,
+void metal_commands_fill_ops(s_gpu_backend_ops &ops);
+void metal_commands_frame_begin(MetalBackend &b, uint32_t slot); // after the slot's wait + retire,
                                                                  // before its command buffer is made (pools, queries)
-void metal_commands_frame_end(MetalBackend &b, uint32_t slot);   // [weak default] before encoders end and commit
-void metal_commands_shutdown(MetalBackend &b);               // [weak default] free command_state (destroy)
+void metal_commands_frame_end(MetalBackend &b, uint32_t slot);   // before encoders end and commit
+void metal_commands_shutdown(MetalBackend &b);               // free command_state (destroy)
 
 // metal_present.mm. Fills: cmd_reinterpret_7e3, cmd_convert_pwl, cmd_downscale_image, cmd_pack_depth_stencil,
 // cmd_apply_display_gamma, cmd_scale_image_rect, cmd_blit_to_swapchain; may override surface_create,
 // surface_destroy, swapchain_create, swapchain_destroy, swapchain_acquire, swapchain_present.
-void metal_present_fill_ops(s_gpu_backend_ops &ops);         // [weak default]
-void metal_present_shutdown(MetalBackend &b);                // [weak default] free present_state (destroy)
+void metal_present_fill_ops(s_gpu_backend_ops &ops);
+void metal_present_shutdown(MetalBackend &b);                // free present_state (destroy)
 
 #endif // PORT_D3D_METAL_INTERNAL_H

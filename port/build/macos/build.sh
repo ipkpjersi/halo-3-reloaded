@@ -7,15 +7,17 @@
 # case-sensitive volume: the SDK include forwarders (PPCIntrinsics.h / ppcintrinsics.h) collide on a case-insensitive
 # one (hdiutil create -type SPARSEBUNDLE -fs "Case-sensitive APFS" -size 60g -volname halo3-src ...).
 #
-# usage: port/build/macos/build.sh [--arm64 | --arm64-objects] [JOBS]
+# usage: port/build/macos/build.sh [--arm64 | --arm64-objects | --arm64-metal] [JOBS]
 # CLEAN=1 rebuilds the requested target. --arm64-objects builds the game and SDK objects only.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
 export PORT_MACOS_GAME_ARCH=x86_64
 objects_only=0
+native_metal=0
 case ${1:-} in
   --arm64-objects) export PORT_MACOS_GAME_ARCH=arm64; objects_only=1; shift ;;
+  --arm64-metal) export PORT_MACOS_GAME_ARCH=arm64; native_metal=1; shift ;;
   --arm64) export PORT_MACOS_GAME_ARCH=arm64; shift ;;
 esac
 jobs=${1:-$(sysctl -n hw.ncpu)}
@@ -35,6 +37,7 @@ exe=$out/halo3
 if [ "$PORT_MACOS_GAME_ARCH" = arm64 ]; then
   obj=$out/obj-arm64
   exe=$out/halo3-arm64
+  if [ "$native_metal" = 1 ]; then exe=$out/halo3-arm64-metal; fi
 fi
 if [ "${CLEAN:-}" = 1 ]; then
   rm -rf "$obj"
@@ -103,8 +106,15 @@ for f in port/sdk/*/*.c; do
 done
 for f in port/sdk/*/*_macos.m; do add m "$f" rt; done
 for f in port/data/*.cpp; do add cpp "$f" data; done
+# Keep graphics objects separate. The game, runtime and data objects can be shared.
+gpu_dir=gpu
+if [ "$native_metal" = 1 ]; then
+  gpu_dir=gpu-metal
+  mkdir -p "$obj/$gpu_dir"
+  for f in port/sdk/d3d/metal_*.mm; do add mm "$f" "$gpu_dir"; done
+fi
 for f in port/shaders/*.cpp port/sdk/d3d/vulkan_*.cpp port/sdk/d3d/gpu_*.cpp port/sdk/d3d/xenos_*.cpp port/sdk/d3d/d3d12_*.cpp; do
-  [ -f "$f" ] && add cpp "$f" gpu
+  [ -f "$f" ] && add cpp "$f" "$gpu_dir"
 done
 build_host() {
   local kind src o dep
@@ -112,6 +122,9 @@ build_host() {
   stale "$src" "$o" || return 0
   dep=${o%.o}.d
   local compile=(--target="$tgt" -DPORT_GAME_DIAGNOSTICS=1 -MD -MF "$dep.tmp" -MT deps -c "$src" -o "$o.tmp")
+  if [ "$native_metal" = 1 ] && [[ $o == "$obj/gpu-metal/"* ]]; then
+    compile+=(-DHALO3_NATIVE_METAL=1)
+  fi
   case $kind in
     c)
       local c_standard=()
@@ -120,6 +133,7 @@ build_host() {
       esac
       clang "${host_c[@]}" ${c_standard[@]+"${c_standard[@]}"} "${compile[@]}" ;;
     m)   clang -x objective-c -fobjc-arc "${host_c[@]}" "${compile[@]}" ;;
+    mm)  clang++ "${host_cpp[@]}" -fobjc-arc -fblocks -fthreadsafe-statics "${compile[@]}" ;;
     cpp) clang++ "${host_cpp[@]}" "${compile[@]}" ;;
   esac || { echo "FAIL $src" >&2; return 1; }
   rm -f "$dep" && mv -f "$o.tmp" "$o" && mv -f "$dep.tmp" "$dep"

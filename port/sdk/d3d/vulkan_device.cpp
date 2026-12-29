@@ -6575,6 +6575,11 @@ const char *module_format_name(uint32_t format)
 
 const char *xe_rectangle_pack_error(s_shader_pack *pack, const s_gpu_caps &caps, bool &rect_tess)
 {
+#if defined(HALO3_NATIVE_METAL)
+    // Metal expands rectangles on the CPU. Its tessellator is for water only.
+    if (caps.kind == k_gpu_backend_metal)
+        return 0;
+#endif
     const e_shader_pack_rect_stages stages = shader_pack_xenos_rect_stages(pack);
     if (stages == k_shader_pack_rect_invalid)
         return "rectangle modules have invalid or inconsistent SPIR-V stages; rebuild the shader pack";
@@ -7099,10 +7104,6 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
                     g_pack = older;
                 if (!g_pack)
                     continue;
-#if defined(HALO3_NATIVE_METAL)
-            } else if (kind == k_gpu_backend_metal) {
-                g_pack = path ? shader_pack_open(path) : nullptr;
-#endif
             } else {
                 g_pack = shader_pack_open(path);
                 if (!g_pack && !path && kind == k_gpu_backend_vulkan) {
@@ -7125,7 +7126,12 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
             if (kind == k_gpu_backend_metal &&
                 (!shader_pack_is_xenos(g_pack) || shader_pack_module_format(g_pack) != SHADER_PACK_MODULE_FORMAT_SPIRV ||
                  shader_pack_xenos_abi_version(g_pack) != XE_ABI_VERSION)) {
-                why = "Metal takes a SPIR-V Xenos shader pack of ABI 5 (ABI 6 is Vulkan-only)";
+                why = "Metal needs the ABI 5 Xenos pack from setup.sh --arm64-metal";
+                what = "shader pack";
+                continue;
+            }
+            if (kind == k_gpu_backend_metal && !metal_shader_archive_matches(shader_pack_table_crc(g_pack))) {
+                why = "missing or mismatched Metal source archive (run setup.sh --arm64-metal)";
                 what = "shader pack";
                 continue;
             }

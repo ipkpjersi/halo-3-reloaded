@@ -288,6 +288,9 @@ enum e_gpu_backend_kind {
     k_gpu_backend_d3d11 = 3,
     k_gpu_backend_gl = 4,
     k_gpu_backend_d3d10 = 5,
+#if defined(HALO3_NATIVE_METAL)
+    k_gpu_backend_metal = 6,
+#endif
 };
 
 /* Window systems a surface may be created for (instance extensions or factories are chosen at creation). The values
@@ -845,6 +848,9 @@ struct s_gpu_backend {
 enum e_gpu_renderer {
     k_gpu_renderer_auto = 0,   /* the platform's default: Vulkan (Linux; Windows with Direct3D 12 when it cannot start) */
     k_gpu_renderer_vulkan = 1,
+#if defined(HALO3_NATIVE_METAL)
+    k_gpu_renderer_metal = 6,
+#endif
     k_gpu_renderer_d3d12 = 2,
     k_gpu_renderer_d3d11 = 3,  /* Direct3D 11 (Windows; feature level 11_0 GPUs without Vulkan or Direct3D 12) */
     k_gpu_renderer_gl = 4,     /* OpenGL 3.1 or later; only when asked for */
@@ -875,6 +881,10 @@ const char *gpu_backend_name(uint32_t kind);
 gpu_result gpu_backend_create(uint32_t kind, const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
 
 /* The backends' own creators (gpu_backend.cpp's registry). */
+#if defined(HALO3_NATIVE_METAL)
+int metal_shader_archive_matches(uint32_t table_crc);
+gpu_result metal_gpu_backend_create(const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
+#endif
 gpu_result vulkan_gpu_backend_create(const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
 #ifdef HALO3_64BIT
 /* Fast path for a 4x EDRAM depth view. Returns 0 when the caller should use rectangle copies. */

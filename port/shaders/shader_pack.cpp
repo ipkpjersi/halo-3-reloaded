@@ -680,6 +680,15 @@ void shader_pack_close(s_shader_pack *pack)
 }
 
 uint32_t shader_pack_module_count(const s_shader_pack *pack) { return pack ? pack->header->module_count : 0; }
+#if defined(HALO3_NATIVE_METAL)
+uint64_t shader_pack_module_hash(const s_shader_pack *pack, uint32_t index)
+{
+    if (index >= shader_pack_module_count(pack))
+        return 0;
+    const auto &module = pack->modules[index];
+    return (uint64_t(module.hash_hi) << 32) | module.hash_lo;
+}
+#endif
 uint32_t shader_pack_shader_count(const s_shader_pack *pack) { return pack ? pack->header->shader_count : 0; }
 uint32_t shader_pack_explicit_count(const s_shader_pack *pack) { return pack ? pack->header->explicit_count : 0; }
 

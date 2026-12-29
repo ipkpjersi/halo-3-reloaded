@@ -109,15 +109,6 @@ static bool swizzle_identity(MTLTextureSwizzleChannels s)
            s.alpha == MTLTextureSwizzleAlpha;
 }
 
-void metal_resources_fill_caps(MetalBackend &b, s_gpu_caps &caps)
-{
-    // Apple GPUs filter 16-bit UNORM / SNORM; 32-bit float only with supports32BitFloatFiltering (macOS 14).
-    const e_gpu_format float32[] = { k_gpu_format_r32_sfloat, k_gpu_format_r32g32_sfloat,
-                                     k_gpu_format_r32g32b32a32_sfloat };
-    for (e_gpu_format format : float32)
-        caps.filter_to_half[format] = b.float32_filtering ? 0 : 1;
-}
-
 // ---- state caches (by value: no Objective-C allocation once a combination has been seen) ----
 
 namespace {

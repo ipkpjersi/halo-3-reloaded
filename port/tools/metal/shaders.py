@@ -246,8 +246,6 @@ def build(args, work):
         write_archive(args.msl_archive, [(job.key, model[job.stage], results[job.name].read_text())
                                          for job in ok if job.index >= 0], source_crc)
     if args.validate or args.output:
-        if args.output:  # presentation shaders live in the same library
-            sources.append(("metal_rect", D3D / "metal_rect.metal"))
         sources += [(job.name, results[job.name]) for job in ok]
         done = 0
         air = {}

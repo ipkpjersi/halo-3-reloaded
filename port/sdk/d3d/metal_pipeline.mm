@@ -740,7 +740,7 @@ void archive_file_open(MetalBackend &b, ArchiveFile &a, NSURL *dir, const char *
 
 void archive_open(MetalBackend &b, MetalPipelineState &s)
 {
-    if (s.queue != nullptr || b.compile_only)
+    if (s.queue != nullptr)
         return;
     NSURL *dir = caches_url();
     const bool made = [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES
@@ -1073,6 +1073,27 @@ uint32_t mismatched_locations(NSError *error)
 }
 
 } // namespace
+
+// Refuse an absent or mismatched source archive before taking ownership of the window.
+// setup.sh builds the ABI 5 pack and this archive together. The Vulkan fallback has its own pack.
+extern "C" int metal_shader_archive_matches(uint32_t table_crc)
+{
+    @autoreleasepool {
+        NSString *path = env_path("HALO3_METAL_MSL_ARCHIVE");
+        if (!path)
+            return 0;
+        NSData *file = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+        if (file.length < k_msl_header)
+            return 0;
+        const uint8_t *p = (const uint8_t *)file.bytes;
+        const uint32_t count = rd32(p + 12), blob = rd32(p + 24);
+        return rd32(p) == k_msl_magic && rd32(p + 4) == k_msl_version && rd32(p + 8) == k_msl_header &&
+               count && rd32(p + 16) == k_msl_header && rd32(p + 20) == k_msl_entry &&
+               k_msl_header + (uint64_t)count * k_msl_entry == blob && blob < file.length &&
+               rd32(p + 28) == XE_ABI_VERSION && rd64(p + 32) == file.length &&
+               rd32(p + 40) == table_crc && rd32(p + 52) == 3; // tessellated water
+    }
+}
 
 // ---- the library provider (metal_internal.h) ----
 

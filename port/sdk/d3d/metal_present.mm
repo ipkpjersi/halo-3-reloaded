@@ -730,7 +730,7 @@ void configure_layer(MetalBackend &b)
     layer.device = b.device;
     layer.pixelFormat = k_present_format;
     // The probe (--metal-smoke) reads a drawable pixel back with a blit; the game only renders into drawables.
-    layer.framebufferOnly = b.presentation_only ? NO : YES;
+    layer.framebufferOnly = YES;
     layer.maximumDrawableCount = 3; // triple buffering, as the 3 frames in flight
     // CALayer (not CAMetalLayer) state belongs to the main thread's transactions.
     dispatch_async(dispatch_get_main_queue(), ^{ layer.opaque = YES; });
@@ -808,7 +808,7 @@ namespace {
 
 // The drawable: metal_present_fit_drawable (the render size at the window's aspect), kept so across window resizes
 // (swapchain_acquire calls it again: window_macos.mm resets drawableSize to the backing pixels on resize).
-gpu_result op_swapchain_create(s_gpu_backend *gpu, uint32_t width, uint32_t height, uint32_t vsync)
+gpu_result op_swapchain_create(s_gpu_backend *gpu, uint32_t width, uint32_t height, uint32_t vsync, uint32_t limit_queue)
 {
     MetalBackend &b = metal(gpu);
     if (b.layer == nil)
@@ -816,7 +816,7 @@ gpu_result op_swapchain_create(s_gpu_backend *gpu, uint32_t width, uint32_t heig
     b.vsync = vsync;
     b.drawable = nil;
     b.layer.displaySyncEnabled = vsync != 0;
-    b.layer.maximumDrawableCount = 3;
+    b.layer.maximumDrawableCount = limit_queue ? 2 : 3;
     const char *mode = getenv("HALO3_METAL_DRAWABLE");
     b.drawable_fit = mode != nullptr && strcmp(mode, "window") == 0 ? 0u : 1u;
     b.render_width = width;

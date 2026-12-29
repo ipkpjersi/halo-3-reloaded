@@ -1224,7 +1224,7 @@ void op_cmd_copy_buffer(s_gpu_backend *gpu, s_gpu_buffer *source, uint32_t sourc
 }
 
 void op_cmd_copy_buffer_to_image(s_gpu_backend *gpu, s_gpu_buffer *buffer, uint32_t offset, uint32_t row_length,
-                                 s_gpu_image *image_handle, uint32_t width, uint32_t height)
+                                 s_gpu_image *image_handle, uint32_t width, uint32_t height, uint32_t x, uint32_t y)
 {
     MetalBackend &b = metal(gpu);
     MetalCommandState &c = cstate(b);
@@ -1241,7 +1241,7 @@ void op_cmd_copy_buffer_to_image(s_gpu_backend *gpu, s_gpu_buffer *buffer, uint3
         return;
     [blit copyFromBuffer:metal_buffer(buffer)->buffer sourceOffset:offset sourceBytesPerRow:row
          sourceBytesPerImage:row * rows sourceSize:MTLSizeMake(width, height, 1) toTexture:image->texture
-            destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+            destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(x, y, 0)];
     blit_wrote_texture(c);
 }
 

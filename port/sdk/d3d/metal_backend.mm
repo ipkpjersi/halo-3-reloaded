@@ -1,6 +1,5 @@
 // port/sdk/d3d: the native Metal backend of the GPU seam (gpu_backend.h), core part: creation, caps, the backend
-// ops, the frame ring, the upload ring, retirement, the ops table, the default surface / swapchain ops and the
-// presentation probe (port_metal_smoke, --metal-smoke). See metal_internal.h for how the Metal files divide the ops.
+// ops, the frame ring, the upload ring, retirement, the ops table, the default surface / swapchain ops. See metal_internal.h for how the Metal files divide the ops.
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <Foundation/Foundation.h>
@@ -20,17 +19,6 @@ extern "C" {
 #include "../runtime/port_window.h"
 #include "../runtime/port_runtime.h"
 }
-
-// ---- weak defaults of the sibling files (metal_internal.h): replaced by their strong definitions ----
-
-__attribute__((weak)) void metal_pipeline_fill_ops(s_gpu_backend_ops &) {}
-__attribute__((weak)) void metal_pipeline_shutdown(MetalBackend &) {}
-__attribute__((weak)) void metal_commands_fill_ops(s_gpu_backend_ops &) {}
-__attribute__((weak)) void metal_commands_frame_begin(MetalBackend &, uint32_t) {}
-__attribute__((weak)) void metal_commands_frame_end(MetalBackend &, uint32_t) {}
-__attribute__((weak)) void metal_commands_shutdown(MetalBackend &) {}
-__attribute__((weak)) void metal_present_fill_ops(s_gpu_backend_ops &) {}
-__attribute__((weak)) void metal_present_shutdown(MetalBackend &) {}
 
 id<MTLLibrary> metal_fallback_library(MetalBackend &b)
 {
@@ -59,32 +47,6 @@ id<MTLLibrary> metal_fallback_library(MetalBackend &b)
     }
     os_unfair_lock_unlock(&b.functions_lock);
     return library;
-}
-
-__attribute__((weak)) id<MTLFunction> metal_shader_function(MetalBackend &b, uint64_t hash,
-                                                           MTLFunctionConstantValues *constants)
-{
-    id<MTLLibrary> library = metal_fallback_library(b);
-    if (library == nil)
-        return nil;
-    NSString *name = [NSString stringWithFormat:@"h3_module_%016llx", (unsigned long long)hash];
-    if (constants != nil)
-        return [library newFunctionWithName:name constantValues:constants error:nil];
-    os_unfair_lock_lock(&b.functions_lock);
-    id<MTLFunction> shader = b.functions[@(hash)];
-    os_unfair_lock_unlock(&b.functions_lock);
-    if (shader == nil) {
-        shader = [library newFunctionWithName:name];
-        if (shader != nil) {
-            os_unfair_lock_lock(&b.functions_lock);
-            if (id<MTLFunction> raced = b.functions[@(hash)])
-                shader = raced;
-            else
-                b.functions[@(hash)] = shader;
-            os_unfair_lock_unlock(&b.functions_lock);
-        }
-    }
-    return shader;
 }
 
 // ---- logging ----
@@ -554,7 +516,7 @@ static void history_log(const MetalBackend &b, MetalFrameHistory &h, uint64_t se
 
 // The frontend's frame rate cap (vulkan_device.cpp: halo3.ini fps_cap / HALO3_FPS, the background cap when unfocused;
 // 0 uncapped). Weak: tools that link the backend without the frontend get no pacing.
-extern "C" __attribute__((weak)) uint32_t port_vk_frame_rate(void) __attribute__((ms_abi));
+extern "C" uint32_t PORT_MS_ABI port_vk_frame_rate(void);
 
 void metal_present_pacing_configure(MetalBackend &b)
 {
@@ -582,7 +544,7 @@ void metal_present_pacing_configure(MetalBackend &b)
 // sync from the swapchain's vsync and a plain present, as before.
 static void pacing_update(MetalBackend &b)
 {
-    const uint32_t rate = b.pacing && port_vk_frame_rate != nullptr ? port_vk_frame_rate() : 0u;
+    const uint32_t rate = b.pacing ? port_vk_frame_rate() : 0u;
     if (rate == b.paced_rate && b.display_sync >= 0)
         return;
     const uint32_t hz = b.display_hz != 0 ? b.display_hz : 60u;
@@ -935,14 +897,14 @@ void op_surface_destroy(s_gpu_backend *gpu)
     b.layer = nil;
 }
 
-gpu_result op_swapchain_create(s_gpu_backend *gpu, uint32_t width, uint32_t height, uint32_t vsync)
+gpu_result op_swapchain_create(s_gpu_backend *gpu, uint32_t width, uint32_t height, uint32_t vsync, uint32_t limit_queue)
 {
     MetalBackend &b = state(gpu);
     if (!b.layer)
         return k_gpu_surface_lost;
     b.vsync = vsync;
     b.layer.displaySyncEnabled = vsync != 0;
-    b.layer.maximumDrawableCount = 3; // triple buffering to match 3 frames in flight
+    b.layer.maximumDrawableCount = limit_queue ? 2 : 3;
     if (width != 0 && height != 0)
         b.layer.drawableSize = CGSizeMake(width, height);
     metal_present_pacing_configure(b);
@@ -957,8 +919,7 @@ gpu_result op_swapchain_acquire(s_gpu_backend *gpu, uint32_t *index)
     if (!b.layer)
         return k_gpu_surface_lost;
     // the frontend acquires after recording the frame, right before the blit: the latest point (no wait before it)
-    if (!b.presentation_only)
-        metal_present_fit_drawable(b); // a window resize put the backing pixels back: the render size again
+    metal_present_fit_drawable(b); // a window resize put the backing pixels back: the render size again
     const uint64_t asked = b.history != nullptr ? metal_now_ns() : 0;
     b.drawable = [b.layer nextDrawable];
     if (b.history != nullptr)
@@ -1033,6 +994,14 @@ const s_gpu_backend_ops &operations()
         metal_pipeline_fill_ops(o);
         metal_commands_fill_ops(o);
         metal_present_fill_ops(o);
+        // Use the retail passes when the optional Reloaded effects are unavailable.
+        o.cmd_draw_pcss_shadow = [](s_gpu_backend *, const s_gpu_graphics_state *, s_gpu_image *, s_gpu_image *,
+                                    s_gpu_image *, s_gpu_buffer *, uint32_t) { return 0u; };
+        o.cmd_draw_ao_shadow = [](s_gpu_backend *, const s_gpu_graphics_state *, s_gpu_image *, s_gpu_image *,
+                                  s_gpu_buffer *, uint32_t) { return 0u; };
+        o.cmd_dispatch_ao_raw = [](s_gpu_backend *, s_gpu_image *, s_gpu_image *, s_gpu_buffer *, uint32_t,
+                                   uint32_t, uint32_t) { return 0u; };
+        o.cmd_cas = o.cmd_dispatch_ao_raw;
         return o;
     }();
     return ops;
@@ -1062,7 +1031,8 @@ void report_missing_ops(const MetalBackend &b, const s_gpu_backend_ops &ops)
         "cmd_xenos_bind_memory", "cmd_draw", "cmd_draw_indexed", "cmd_dispatch", "cmd_memory_barrier",
         "cmd_copy_buffer", "cmd_copy_buffer_to_image", "cmd_copy_image_to_buffer", "cmd_readback", "cmd_checkpoint",
         "cmd_reinterpret_7e3", "cmd_convert_pwl", "cmd_downscale_image", "cmd_pack_depth_stencil",
-        "cmd_apply_display_gamma", "cmd_scale_image_rect", "occlusion_begin", "occlusion_end", "occlusion_result",
+        "cmd_apply_display_gamma", "cmd_scale_image_rect", "cmd_draw_pcss_shadow", "cmd_draw_ao_shadow",
+        "cmd_dispatch_ao_raw", "cmd_cas", "occlusion_begin", "occlusion_end", "occlusion_result",
         "surface_create", "surface_destroy", "swapchain_create", "swapchain_destroy", "swapchain_acquire",
         "cmd_blit_to_swapchain", "swapchain_present",
     };
@@ -1090,8 +1060,6 @@ extern "C" gpu_result metal_gpu_backend_create(const s_gpu_backend_create_info *
     MetalBackend &b = *m;
     b.log = info->log;
     b.log_context = info->log_context;
-    b.presentation_only = info->presentation_only;
-    b.compile_only = info->compile_only;
     b.device = MTLCreateSystemDefaultDevice();
     if (b.device == nil) {
         metal_log(b, "metal: no Metal device");
@@ -1154,10 +1122,9 @@ extern "C" gpu_result metal_gpu_backend_create(const s_gpu_backend_create_info *
     caps.vertex_id_excludes_base_vertex = 0;// [[vertex_id]] includes vertexStart / baseVertex
     caps.point_sprites = 1;                 // [[point_size]] rasterizes sprites with [[point_coord]] (the frontend
                                             // skips point lists without it)
-    caps.unit_point_size_only = 0;          // point_size up to 511
     caps.triangle_fans = 0;                 // no MTLPrimitiveTypeTriangleFan: the frontend expands fans to lists
     caps.clip_distance = 1;                 // [[clip_distance]]
-    caps.geometry = 0;                      // no geometry stage (rect lists skipped by the frontend for now)
+    caps.geometry = 0;                      // no geometry stage (the frontend expands rectangle lists)
     // Halo 3's water: a factor kernel + drawPatches with the translated TES as the post-tessellation vertex function
     // (metal_commands.mm draw_patches); HALO3_METAL_TESSELLATION=0 skips the water as before (A/B measurements)
     const char *tessellation = getenv("HALO3_METAL_TESSELLATION");
@@ -1171,169 +1138,15 @@ extern "C" gpu_result metal_gpu_backend_create(const s_gpu_backend_create_info *
     caps.max_stage_uniform_buffers = 31;    // buffer argument table entries
     caps.max_dynamic_uniform_buffers = 31;
     caps.max_bind_groups = 8;
-    caps.pipeline_cache_loaded = 0;
-    caps.pwl_float16 = 0;                   // RGBA16Unorm is filterable on Apple GPUs
-    caps.vertex_snorm10_unpack = 0;         // MTLVertexFormatInt1010102Normalized exists
-    caps.extended_dynamic_state = 0;        // pipelines keyed on full state (cull / depth / stencil set from it)
-    metal_resources_fill_caps(b, caps);
 
     b.base.ops = &operations();
     b.base.frame_index_ptr = &b.frame_index;
     b.base.rendering_ptr = &b.rendering;
     b.base.rendering_width_ptr = &b.rendering_width;
     b.base.rendering_height_ptr = &b.rendering_height;
-    if (!b.presentation_only)
-        report_missing_ops(b, *b.base.ops);
-    metal_log(b, "metal: %s, Metal 3, %u frames in flight%s%s", caps.device_name, frames,
-              b.presentation_only ? " (presentation probe)" : "", b.stats_log ? ", timings every 120 frames" : "");
+    report_missing_ops(b, *b.base.ops);
+    metal_log(b, "metal: %s, Metal 3, %u frames in flight%s", caps.device_name, frames,
+              b.stats_log ? ", timings every 120 frames" : "");
     *out = &m.release()->base;
     return k_gpu_ok;
-}
-
-
-// ---- the presentation probe (--metal-smoke) ----
-
-namespace {
-
-bool make_probe_pipeline(MetalBackend &m, NSString *path)
-{
-    NSError *error = nil;
-    m.library = [m.device newLibraryWithURL:[NSURL fileURLWithPath:path] error:&error];
-    if (!m.library) {
-        metal_log_error(m, "loading the probe library", error);
-        return false;
-    }
-    MTLRenderPipelineDescriptor *p = [MTLRenderPipelineDescriptor new];
-    p.vertexFunction = [m.library newFunctionWithName:@"h3_rect"];
-    p.fragmentFunction = [m.library newFunctionWithName:@"h3_rect_color"];
-    if (!p.vertexFunction || !p.fragmentFunction)
-        return false;
-    p.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-    p.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
-    NSFileManager *fs = NSFileManager.defaultManager;
-    NSURL *cache = [[fs URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject
-        URLByAppendingPathComponent:@"Halo3" isDirectory:YES];
-    if ([fs createDirectoryAtURL:cache withIntermediateDirectories:YES attributes:nil error:nil]) {
-        NSURL *archiveURL = [cache URLByAppendingPathComponent:@"metal3-pipelines.bin"];
-        MTLBinaryArchiveDescriptor *desc = [MTLBinaryArchiveDescriptor new];
-        if ([fs fileExistsAtPath:archiveURL.path])
-            desc.url = archiveURL;
-        m.probe_archive = [m.device newBinaryArchiveWithDescriptor:desc error:nil];
-        if (!m.probe_archive && desc.url) {
-            desc.url = nil;
-            m.probe_archive = [m.device newBinaryArchiveWithDescriptor:desc error:nil];
-        }
-        if (m.probe_archive && [m.probe_archive addRenderPipelineFunctionsWithDescriptor:p error:nil]) {
-            p.binaryArchives = @[m.probe_archive];
-            NSURL *tmp = [cache URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
-            if ([m.probe_archive serializeToURL:tmp error:nil]) {
-                if (rename(tmp.fileSystemRepresentation, archiveURL.fileSystemRepresentation))
-                    [fs removeItemAtURL:tmp error:nil];
-            }
-        }
-    }
-    m.probe_pipeline = [m.device newRenderPipelineStateWithDescriptor:p error:&error];
-    metal_log_error(m, "the probe pipeline", error);
-    return m.probe_pipeline != nil;
-}
-
-// One frame of the probe: a triangle expanded to a rectangle, then one pixel of the synthesized corner read back into
-// the slot's upload ring (read on the CPU once the slot's frame has finished).
-bool probe_draw(MetalBackend &m, MetalUploadAllocation &readback)
-{
-    id<MTLTexture> color = m.drawable.texture;
-    if (!m.probe_depth || m.probe_depth.width != color.width || m.probe_depth.height != color.height) {
-        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
-            width:color.width height:color.height mipmapped:NO];
-        d.storageMode = MTLStorageModeMemoryless;
-        d.usage = MTLTextureUsageRenderTarget;
-        m.probe_depth = [m.device newTextureWithDescriptor:d];
-        if (!m.probe_depth)
-            return false;
-    }
-    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    pass.colorAttachments[0].texture = color;
-    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    pass.colorAttachments[0].clearColor = MTLClearColorMake(0.02, 0.05, 0.09, 1);
-    pass.depthAttachment.texture = m.probe_depth;
-    pass.depthAttachment.loadAction = MTLLoadActionClear;
-    pass.depthAttachment.storeAction = MTLStoreActionDontCare;
-    pass.depthAttachment.clearDepth = 1;
-    static const float vertices[][8] = {
-        {-.6f, -.5f, 0, 1, 0, 1, 0, 1}, {-.6f, .5f, 0, 1, 0, 1, 0, 1}, {.6f, -.5f, 0, 1, 0, 1, 0, 1}
-    };
-    MetalUploadAllocation v, args;
-    if (!metal_upload_alloc(m, sizeof(vertices), 256, &v) || !metal_upload_alloc(m, sizeof(uint64_t), 256, &args) ||
-        !metal_upload_alloc(m, 256, 256, &readback))
-        return false;
-    memcpy(v.cpu, vertices, sizeof(vertices));
-    *(uint64_t *)args.cpu = v.gpu_address;
-    metal_end_encoders(m);
-    id<MTLRenderCommandEncoder> enc = [m.command_buffer renderCommandEncoderWithDescriptor:pass];
-    if (!enc)
-        return false;
-    [enc setRenderPipelineState:m.probe_pipeline];
-    [enc useResource:v.buffer usage:MTLResourceUsageRead stages:MTLRenderStageVertex];
-    [enc setVertexBuffer:args.buffer offset:args.offset atIndex:0];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
-    [enc endEncoding];
-    id<MTLBlitCommandEncoder> blit = metal_blit_encoder(m);
-    // In the synthesized corner, outside the triangle of the three inputs.
-    [blit copyFromTexture:color sourceSlice:0 sourceLevel:0
-             sourceOrigin:MTLOriginMake(color.width * 7 / 10, color.height * 3 / 10, 0)
-               sourceSize:MTLSizeMake(1, 1, 1)
-                 toBuffer:readback.buffer destinationOffset:readback.offset destinationBytesPerRow:256
-  destinationBytesPerImage:256];
-    metal_end_encoders(m);
-    return true;
-}
-
-} // namespace
-
-extern "C" int port_metal_smoke(const char *library, const char *pack_path)
-{
-    s_gpu_backend_create_info info = {};
-    info.presentation_only = 1;
-    info.frames_in_flight = k_metal_frames_max;
-    s_gpu_backend *gpu;
-    if (gpu_backend_create(k_gpu_backend_metal, &info, &gpu) != k_gpu_ok)
-        return 1;
-    std::unique_ptr<s_gpu_backend, decltype(&gpu_backend_destroy)> owner(gpu, gpu_backend_destroy);
-    MetalBackend &m = metal(gpu);
-    if (!make_probe_pipeline(m, [NSString stringWithUTF8String:library]))
-        return 1;
-    if (pack_path) {
-        s_shader_pack *pack = shader_pack_open(pack_path);
-        bool loaded = pack && gpu_pack_xenos_module(gpu, pack, 0);
-        shader_pack_close(pack);
-        if (!loaded) {
-            port_write_error("Metal: the library did not supply module zero of the selected Xenos pack.\n");
-            return 1;
-        }
-    }
-    if (!port_window_open("Halo 3 Metal", 640, 360) ||
-        gpu_surface_create(gpu, port_window_system(), nullptr, port_window_native_window()) != k_gpu_ok)
-        return 1;
-    const uint32_t slots = m.frame_count;
-    MetalUploadAllocation samples[GPU_FRAMES_MAX] = {};
-    auto green = [](const MetalUploadAllocation &a) { return a.cpu != nullptr && ((const uint8_t *)a.cpu)[1] == 255; };
-    for (unsigned i = 0; i < 120; ++i) {
-        @autoreleasepool {
-            unsigned image;
-            if (!port_window_pump() || gpu_frame_begin(gpu) != k_gpu_ok)
-                return 1;
-            const uint32_t slot = gpu_frame_index(gpu); // its previous frame has finished; its ring keeps the sample
-            if (i >= slots && !green(samples[slot]))
-                return 1;
-            if (gpu_swapchain_acquire(gpu, &image) != k_gpu_ok || !probe_draw(m, samples[slot]) ||
-                gpu_swapchain_present(gpu) != k_gpu_ok || gpu_frame_end(gpu, 0) != k_gpu_ok)
-                return 1;
-        }
-    }
-    for (unsigned i = 0; i < slots; ++i)
-        if (metal_wait_slot(m, i) != k_gpu_ok || !green(samples[i]))
-            return 1;
-    port_write_error("Metal: 120 presented frames passed rectangle expansion and color readback.\n");
-    return 0;
 }
