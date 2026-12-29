@@ -83,8 +83,6 @@ void hl_stage_inputs(H *h) {
     }
 }
 
-static bool hl_cutout(const H *h) { return h->zero_alpha || h->foliage_albedo; }
-
 // Xenos CompareFunction bits (1 less, 2 equal, 4 greater), 7 = always.
 static void hl_test_alpha(H *h, Str alpha) {
     Str fn = hl_tmp(h, "uint", "xe_alpha_test.x");
@@ -94,7 +92,6 @@ static void hl_test_alpha(H *h, Str alpha) {
     Str eq = hl_tmp(h, "bool", tfmt("(%s == %s) && ((%s & 2u) != 0u)", a, ref, fn));
     Str gt = hl_tmp(h, "bool", tfmt("(%s > %s) && ((%s & 4u) != 0u)", a, ref, fn));
     Str pass = hl_tmp(h, "bool", tfmt("((%s || %s) || %s) || (%s == 7u)", lt, eq, gt, fn));
-    if (hl_cutout(h)) pass = hl_tmp(h, "bool", tfmt("xe_standard ? (%s >= %s) : %s", a, ref, pass));
     hl_line(h, "if (!%s) discard;", pass);
 }
 
@@ -593,7 +590,6 @@ static Str hl_sample_stacked(H *h, Texture_Fetch *f, HV3 c, Str depth) {
     return hl_tmp(h, "float4", tfmt("%s + ((%s - %s) * %s)", s0, s1, s0, frac));
 }
 
-static void hl_pwl_gamma_fn(H *h);
 static Str hl_fetch_gamma(H *h, u32 fc, u32 swizzle, Str r);
 static Str hl_weights(H *h, Texture_Fetch *f, HV3 c, HV3 sizes, int n);
 static HV3 hl_fetch_sizes(H *h, u32 fc, u32 kind);
@@ -735,28 +731,16 @@ void hl_emit_tfetch(H *h, Instr *in) {
     if (h->decorator_alpha && h->n_regs >= 3 && !h->reg_array && !fc && !f->predicated && !f->src_rel && !f->dst_rel &&
         f->op == Fetch_Texture_Fetch && f->dst_reg == 0 && f->dst_swz == 0x688u) {
         Str a = hl_fetch_gamma(h, 0, 0x7ffu, r);
-        a = hl_tmp(h, "float", tfmt("xe_standard ? %s.w : %s.w * asfloat(xe_fetch_derived[0].y)", r, a));
+        a = hl_tmp(h, "float", tfmt("%s.w * asfloat(xe_fetch_derived[0].y)", a));
         Str m = hl_tmp(h, "float", tfmt("select(min(abs(%s), abs(r1.w)) == 0.0, 0.0, %s * r1.w)", a, a));
         hl_test_alpha(h, tfmt("(%s + r2.w) * asfloat(0x3FD55555u)", m));
         h->tested_alpha = true;
     }
     const isize colour = h->body.b.len;
     // GPUSIGN_GAMMA: degammaed here, after the swizzle, as Xenia does (the host image holds the raw codes)
-    Str raw = r;
     r = hl_fetch_gamma(h, fc, f->dst_swz, r);
     // the fetch constant's exp_adjust as the scale 2^exp_adjust (XeFetch.derived[n].y)
     r = hl_tmp(h, "float4", tfmt("%s * asfloat(xe_fetch_derived[%d].y)", r, fc));
-    if (hl_cutout(h)) {
-        Str simple = raw;
-        if (fc == 0 || fc == 2) {
-            hl_pwl_gamma_fn(h);
-            simple = hl_tmp(h, "float4", raw);
-            hl_open(h, "[branch] if (xe_standard && xe_fetch_derived[%d].x == 7u) {", fc);
-            hl_line(h, "%s.xyz = xe_pwl_gamma_to_linear(%s).xyz;", simple, raw);
-            hl_close(h);
-        }
-        r = hl_tmp(h, "float4", tfmt("xe_standard ? %s : %s", simple, r));
-    }
     hl_store_fetch_result(h, f->dst_reg, f->dst_rel, f->dst_swz, r);
     // In this exact program the r0.w written by tf2 is exported verbatim
     // to oC0.w. Only move the contiguous r3 -> r3.xyz and r0 -> r0.w
@@ -870,14 +854,7 @@ static HV3 hl_fetch_coords(H *h, Texture_Fetch *f, HV3 c, HV3 sizes, int n) {
         const bool plain = !f->unnormalized && !offs[0] && !offs[1];
         Str scale = hl_tmp(h, "float2", tfmt("asfloat(xe_fetch_derived[%d].zw)", f->const_index));
         cached = hl_tmp(h, "float2", tfmt("float2(%s, %s)", c.v[0], c.v[1]));
-        if (plain && hl_cutout(h) && f->const_index != 10) {
-            hl_open(h, "if (xe_standard) {");
-            hl_line(h, "%s += %s * %s;", cached, scale, hl_flit(TEXEL_EPSILON));
-            hl_close(h);
-            hl_open(h, "else if (%s.x != 0.0) {", scale);
-        } else {
-            hl_open(h, "[branch] if (%s.x %s 0.0) {", scale, plain ? "!=" : ">");
-        }
+        hl_open(h, "[branch] if (%s.x %s 0.0) {", scale, plain ? "!=" : ">");
         if (plain) {
             hl_line(h, "%s += (%s.x > 0.0) ? %s * %s : -%s;", cached, scale, scale, hl_flit(TEXEL_EPSILON), scale);
         } else {
@@ -1092,9 +1069,7 @@ Str hl_assemble(H *h) {
         sb.str("};\n\n");
     }
     sb.str(h->fns.view());
-    const bool cutout = hl_cutout(h);
-    const char *ps_type = ps_outputs ? "XePSOutput" : "void";
-    if (!cutout) sb.str("[RootSignature(XE_ROOT_SIGNATURE)]\n");
+    sb.str("[RootSignature(XE_ROOT_SIGNATURE)]\n");
     switch (h->model) {
     case Model_Vertex:
         sb.str("XeInterface main(uint xe_vertex_id : SV_VertexID) {\n\tXeInterface xe_out = (XeInterface)0;\n");
@@ -1103,10 +1078,7 @@ Str hl_assemble(H *h) {
         sb.str("[domain(\"tri\")]\nXeInterface main(XeTessFactors xe_factors, float3 xe_domain : SV_DomainLocation, uint xe_primitive_id : SV_PrimitiveID, const OutputPatch<XeTessControlPoint, 1> xe_patch) {\n\tXeInterface xe_out = (XeInterface)0;\n");
         break;
     case Model_Fragment:
-        if (cutout)
-            sb_fmt(&sb, "%s xe_cutout(XePSInput xe_in, bool xe_front_face, bool xe_standard) {\n", ps_type);
-        else
-            sb_fmt(&sb, "%s main(XePSInput xe_in, bool xe_front_face : SV_IsFrontFace) {\n", ps_type);
+        sb_fmt(&sb, "%s main(XePSInput xe_in, bool xe_front_face : SV_IsFrontFace) {\n", ps_outputs ? "XePSOutput" : "void");
         break;
     case Model_Compute:
         sb.str("[numthreads(64, 1, 1)]\nvoid main(uint3 xe_global_id : SV_DispatchThreadID) {\n");
@@ -1133,28 +1105,6 @@ Str hl_assemble(H *h) {
         sb.str(body);
     }
     sb.str("}\n");
-    if (cutout) {
-        // Inline the common draw as a unit. All tests are uniform, including
-        // the alpha function, RGB-only gamma and exact power-of-two UV scale.
-        // The other arm retains arbitrary per-channel gamma, scale and test.
-        sb.str("[RootSignature(XE_ROOT_SIGNATURE)]\n");
-        sb_fmt(&sb, "%s main(XePSInput xe_in, bool xe_front_face : SV_IsFrontFace) {\n", ps_type);
-        if (ps_outputs && (order.after_test || h->zero_alpha)) {
-            sb.str("\tbool standard = xe_alpha_test.x == 6u;\n");
-            for (u32 i = 0; i < 32; ++i) {
-                const u32 row = 48 + i;
-                if (!(h->meta.module_meta.fetch_rows[row >> 5] & (1u << (row & 31)))) continue;
-                sb_fmt(&sb, "\tstandard = standard && xe_fetch_derived[%d].y == 0x3f800000u", i);
-                if (i != 10) sb_fmt(&sb, " && asfloat(xe_fetch_derived[%d].z) > 0.0", i);
-                if (i == 0 || i == 2)
-                    sb_fmt(&sb, " && (xe_fetch_derived[%d].x == 0u || xe_fetch_derived[%d].x == 7u);\n", i, i);
-                else
-                    sb_fmt(&sb, " && xe_fetch_derived[%d].x == 0u;\n", i);
-            }
-            sb.str("\t[branch] if (standard) return xe_cutout(xe_in, xe_front_face, true);\n");
-        }
-        sb_fmt(&sb, "\t%sxe_cutout(xe_in, xe_front_face, false);\n}\n", ps_outputs ? "return " : "");
-    }
     return sb.view(); // the caller frees text.p
 }
 
