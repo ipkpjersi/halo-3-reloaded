@@ -14,11 +14,13 @@ static inline bool xe_bloom_target(uint32_t target)
     return target >= 30 && target <= 41;
 }
 
-// The first two DX12 bloom reductions also fill aux_star (26, four layouts).
-// These graphics-only targets do not require a storage view to skip a restore.
-static inline bool xe_bloom_overwrite_target(uint32_t target, bool dx12)
+// The first two bloom reductions also fill aux_star (26, four layouts).
+// Vulkan has verified the HDR and LDR block reductions here. The caller
+// still checks the paired vertex shader, module identity and full coverage.
+static inline bool xe_bloom_overwrite_target(uint32_t target, bool dx12, uint64_t pixel)
 {
-    return xe_bloom_target(target) || (dx12 && target >= 26 && target <= 29);
+    if (target < 26 || target > 29) return xe_bloom_target(target);
+    return dx12 || pixel == 0x83ec0290ab022a49ull || pixel == 0xa945c48bb5adbdebull;
 }
 
 // Only a DrawVerticesUP rectangle matching draw_fullscreen_quad can replace

@@ -7,7 +7,9 @@
 
 static void check_level(uint32_t target, uint32_t width, uint32_t height)
 {
-    assert(xe_bloom_overwrite_target(target, true));
+    assert(xe_bloom_overwrite_target(target, true, 0));
+    assert(xe_bloom_overwrite_target(target, false, 0x83ec0290ab022a49ull));
+    assert(xe_bloom_overwrite_target(target, false, 0xa945c48bb5adbdebull));
     s_port_vk_draw draw = {};
     draw.state.color_write_enable[0] = 15;
     draw.state.blend_control[0] = 0x10001;
@@ -122,8 +124,10 @@ int main()
     }
     assert(!xe_bloom_target(29)); // aux_star
     for (unsigned target = 0; target < 64; ++target) {
-        assert(xe_bloom_overwrite_target(target, false) == xe_bloom_target(target));
-        assert(xe_bloom_overwrite_target(target, true) == (target >= 26 && target <= 41));
+        assert(xe_bloom_overwrite_target(target, false, 0x83ec0290ab022a48ull) == xe_bloom_target(target));
+        assert(xe_bloom_overwrite_target(target, false, 0x83ec0290ab022a49ull) == (target >= 26 && target <= 41));
+        assert(xe_bloom_overwrite_target(target, false, 0xa945c48bb5adbdebull) == (target >= 26 && target <= 41));
+        assert(xe_bloom_overwrite_target(target, true, 0) == (target >= 26 && target <= 41));
     }
     assert(!xe_bloom_target(42)); // exposure
     assert(!xe_bloom_target(~0u));

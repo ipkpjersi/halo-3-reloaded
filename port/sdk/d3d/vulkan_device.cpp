@@ -18940,13 +18940,14 @@ static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs,
         return !setting || strcmp(setting, "0") != 0;
     }();
     auto *t = g_bound_color[0];
-    if (!enabled || !can_exchange_float_targets() || !t || !t->snapshot_texture || slots != 1 || g_bound_depth ||
-        !xe_bloom_overwrite_target(t->logical_target, g_gpu->caps.kind == k_gpu_backend_d3d12) ||
+    if (!enabled || !can_exchange_float_targets() || !t || !t->snapshot_texture || slots != 1 || g_bound_depth || !ps ||
+        !xe_bloom_overwrite_target(t->logical_target, g_gpu->caps.kind == k_gpu_backend_d3d12,
+                                   uint64_t(ps->hash_hi) << 32 | ps->hash_lo) ||
         t->scale != 1 || t->msaa || t->host_format != k_gpu_format_r16g16b16a16_sfloat ||
         t->pending_clear_flags || logical_needs_sync(t) || g_active_query || g_export.base ||
         tracing() || resolve_dumping() || g_present_resolve >= 0)
         return nullptr;
-    if (!ps || !bloom_shader_pair(*vs, *ps))
+    if (!bloom_shader_pair(*vs, *ps))
         return nullptr;
     const auto *e = static_cast<const s_xenos_d3d_vertex_element *>(draw.declaration());
     if (!draw.override || t->host_width != t->width || t->host_height != t->height ||
@@ -18958,7 +18959,8 @@ static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs,
     if (!programs[0] || !programs[1] || programs[1]->color_outputs != 1) return nullptr;
     if (g_vk) {
         const uint32_t pack = shader_pack_table_crc(g_pack);
-        if (pack != 0x337d2757 && pack != 0x84021b23 && pack != 0x9870c880 &&
+        if ((!xe_bloom_target(t->logical_target) ||
+             (pack != 0x337d2757 && pack != 0x84021b23 && pack != 0x9870c880)) &&
             !bloom_spirv_pair(programs[0]->module_index, programs[1]->module_index, *ps))
             return nullptr;
     } else {
