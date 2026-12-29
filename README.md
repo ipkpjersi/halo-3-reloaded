@@ -25,8 +25,9 @@
 
 <!-- launcher-release:start -->
 
+<h3 align="center">Halo Reloaded launcher</h3>
+
 <p align="center">
-  <img src="docs/readme/launcher.svg" alt="Halo Reloaded launcher"><br>
   <strong><a href="https://github.com/madebyjordan/halo-reloaded-launcher/releases/tag/v1.6.0">v1.6.0</a></strong> &nbsp;·&nbsp; 26 Dec 2026
 </p>
 
@@ -40,8 +41,9 @@
 
 <!-- standalone-downloads:start -->
 
+<h3 align="center">Standalone · Stable</h3>
+
 <p align="center">
-  <img src="docs/readme/stable.svg" alt="Standalone · Stable"><br>
   <strong><a href="https://github.com/madebyjordan/halo-3-reloaded/releases/tag/v0.20.4">v0.20.4</a></strong> &nbsp;·&nbsp; 10 Dec 2026
 </p>
 
@@ -53,9 +55,10 @@
   <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v0.20.4/Halo3-x86_64.flatpak"><img src="docs/readme/linux-flatpak.svg" alt="Download v0.20.4 for Linux · Flatpak"></a>
 </p>
 
+<h3 align="center">Standalone · Beta</h3>
+
 <p align="center">
-  <img src="docs/readme/beta.svg" alt="Standalone · Beta"><br>
-  <strong><a href="https://github.com/madebyjordan/halo-3-reloaded/releases/tag/v1.0.0-beta.17">v1.0.0-beta.17</a></strong> &nbsp;·&nbsp; 28 Dec 2026 &nbsp; <img src="docs/readme/newest.svg" align="absmiddle" alt="Newest game release">
+  <strong><a href="https://github.com/madebyjordan/halo-3-reloaded/releases/tag/v1.0.0-beta.17">v1.0.0-beta.17</a></strong> &nbsp;·&nbsp; 28 Dec 2026 &nbsp;·&nbsp; <strong>Newest</strong>
 </p>
 
 <p align="center">
@@ -68,8 +71,6 @@
 </p>
 
 <!-- standalone-downloads:end -->
-
-<p align="center"><img src="docs/readme/divider.svg" alt=""></p>
 
 > **Back up your saves before switching versions.** Loading a beta checkpoint in an older release can overwrite your progress.
 
@@ -120,8 +121,6 @@ flatpak run io.github.summers_aaron.Halo3
 
 </details>
 
-<p align="center"><img src="docs/readme/divider.svg" alt=""></p>
-
 ## Play online
 
 1. Press **Home** on the keyboard or the **Guide** button on your controller.
@@ -131,8 +130,6 @@ flatpak run io.github.summers_aaron.Halo3
 Use the same release channel as your friends. Halo 3 Online is for PC players. Players using [other compatible PC ports](https://haloreloaded.net/connect) can join too.
 
 Press **F1** or **Start** to open **Settings**. You can rebind the keyboard and mouse, configure controllers, and adjust graphics and audio.
-
-<p align="center"><img src="docs/readme/divider.svg" alt=""></p>
 
 ## Beta guide
 
@@ -214,8 +211,6 @@ Put trusted Xbox 360 maps in `mods/maps/`. New levels also need a matching `.map
 
 </details>
 
-<p align="center"><img src="docs/readme/divider.svg" alt=""></p>
-
 ## Help
 
 - **Game won’t start?** Update your graphics driver and check the system requirements above. If setup can’t find the disc, select a complete ISO or the folder containing `default.xex`.
@@ -254,8 +249,6 @@ On Windows, **Repair game files** also checks the launcher, updater and setup to
 Back up the data folder before removing a portable copy. Deleting its folder also deletes your saves. To uninstall an installed Windows copy, open **Settings → Apps** and choose **Halo 3 Reloaded**.
 
 </details>
-
-<p align="center"><img src="docs/readme/divider.svg" alt=""></p>
 
 ## About this project
 
