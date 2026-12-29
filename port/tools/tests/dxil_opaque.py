@@ -288,6 +288,9 @@ int main() {
         assert(str_index(s, "xe_fetch_derived[0].x & 8u") >= 0);
         assert(str_index(s, "xe_fetch_derived[0].x & 8u") < str_index(s, "discard;"));
         assert(str_index(s, "discard;") < str_index(s, "r0 = t"));
+        assert(str_contains(s, "xe_alpha_test.x == 6u") && str_contains(s, "xe_fetch_derived[0].y == 0x3f800000u"));
+        assert(str_contains(s, "xe_fetch_derived[0].x == 0u || xe_fetch_derived[0].x == 7u"));
+        assert(str_contains(s, "xe_cutout(xe_in, xe_front_face, false)"));
         assert(!str_contains(grass.text, "abs(r1.w)"));
     }
     p.max_temp = 1;
