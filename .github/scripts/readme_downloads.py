@@ -75,11 +75,10 @@ def release_info(channel, release, newest=False, show_time=False):
     date = f"{when.day} {when:%b %Y}"
     if show_time:
         date += f" at {when:%H:%M} UTC"
-    badge = (' &nbsp; <img src="docs/readme/newest.svg" align="absmiddle" alt="Newest game release">'
-             if newest else "")
-    return (f'<p align="center">\n  <img src="docs/readme/{channel.lower()}.svg" alt="{title}"><br>\n'
+    label = " &nbsp;·&nbsp; <strong>Newest</strong>" if newest else ""
+    return (f'<h3 align="center">{title}</h3>\n\n<p align="center">\n'
             f'  <strong><a href="https://github.com/{repo}/releases/tag/{tag}">'
-            f'{tag}</a></strong> &nbsp;·&nbsp; {date}{badge}\n</p>')
+            f'{tag}</a></strong> &nbsp;·&nbsp; {date}{label}\n</p>')
 
 
 def launcher_info():
