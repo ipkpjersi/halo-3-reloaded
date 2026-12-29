@@ -52,6 +52,29 @@ class DownloadTests(unittest.TestCase):
         self.assertIn("macos-intel.svg", beta)
         self.assertEqual(beta.count("/download/"), 5)
 
+    def test_android_apk_links_only_on_the_channel_that_ships_it(self):
+        apk = "Halo3-Reloaded-Android-arm64.apk"
+        for prerelease in (False, True):
+            with self.subTest(prerelease=prerelease):
+                tag = "v1.0.0-beta.19" if prerelease else "v1.0.0"
+                new = release(tag, "Halo3-Setup.exe", apk, apk + ".sha256", beta=prerelease)
+                stable, beta = downloads.download_rows([self.stable, self.beta, new])
+                row, other = (beta, stable) if prerelease else (stable, beta)
+                self.assertIn(f'/download/{tag}/{apk}"><img src="docs/readme/android-arm64.svg"', row)
+                self.assertIn(f'alt="Download {tag} for Android · ARM64 APK"', row)
+                self.assertEqual(row.count(".apk"), 1)
+                self.assertNotIn("Android", other)
+
+    def test_android_ignores_unfinished_apks_and_other_artifacts(self):
+        apk = "Halo3-Reloaded-Android-arm64.apk"
+        new = release("v1.0.0", "Halo3-Setup.exe", apk, apk + ".sha256",
+                      "halo3-debug.apk", "Halo3-Android-arm64.apk")
+        for state, size in (("starter", 1), ("uploaded", 0)):
+            new["assets"][1].update(state=state, size=size)
+            stable, _ = downloads.download_rows([new, self.beta])
+            self.assertIn("/download/v1.0.0/Halo3-Setup.exe", stable)
+            self.assertNotIn(".apk", stable)
+
     def test_newest_label_follows_publication_dates_not_version_order(self):
         self.beta["published_at"] = "2026-12-28T00:21:23Z"
         backfill = release("v0.19.0", "Halo3-Setup.exe")
