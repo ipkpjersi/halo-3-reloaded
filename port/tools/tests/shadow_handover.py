@@ -17,8 +17,17 @@ def cut(start, end):
     return source[first:source.index(end, first)]
 
 
-exchange = cut("void exchange_resolve_images(", "// Releasing or fully replacing the texture")
-hand_over = cut("constexpr uint32_t k_shadow_map_logical_target", "void PORT_MS_ABI port_vk_resolve(")
+def function(signature):
+    # Top-level functions end at column zero. Adjacent colour resolve helpers
+    # use the full renderer and must not become part of this CPU fixture.
+    return cut(signature, "\n}") + "\n}\n"
+
+
+hand_over = cut("constexpr uint32_t k_shadow_map_logical_target", ";") + ";\n"
+hand_over += "".join(function(sig) for sig in (
+    "void exchange_resolve_images(", "bool can_exchange_resolve_images(",
+    "bool can_exchange_shadow_maps(", "void snapshot_sampleable(",
+    "static bool hand_over_shadow_map("))
 choice = cut("const bool at_origin = ", "for (uint32_t i = 0; i < fill; i++) {")
 
 fixture = r"""
@@ -31,19 +40,23 @@ fixture = r"""
 
 constexpr uint32_t k_side = 8;
 enum { k_undefined, k_attachment, k_sampled };
+enum { k_gpu_backend_vulkan, k_gpu_backend_d3d11, k_gpu_backend_d3d12, k_gpu_backend_other };
+struct s_gpu_backend { struct { int kind; } caps; };
 struct s_gpu_image_desc { uint32_t width, height, usage; };
 struct s_gpu_image { s_gpu_image_desc desc; int layout; uint32_t texels[k_side][k_side]; };
-struct s_target_entry { s_gpu_image *image; uint32_t logical_target; };
+struct s_target_entry { s_gpu_image *image; uint32_t logical_target; bool content; };
 struct s_texture_entry { s_gpu_image *image; uint32_t cpu_read; };
-static int device; static int *g_vk = &device, *g_gpu = &device;
+static s_gpu_backend device, *g_gpu = &device, *g_vk = &device;
+static bool g_frame_stats_window = true;
+static struct { unsigned shadow_exchanges; } g_frame_stats;
 static bool in_pass;
 static unsigned copies;
-static void gpu_image_get_desc(int *, const s_gpu_image *image, s_gpu_image_desc *out) { *out = image->desc; }
+static void gpu_image_get_desc(s_gpu_backend *, const s_gpu_image *image, s_gpu_image_desc *out) { *out = image->desc; }
 static bool gpu_fp_image_layout_is_undefined(const s_gpu_image *image) { return image->layout == k_undefined; }
 static void end_pass() { in_pass = false; }
-static void gpu_fp_flush_memexports(int *) { CHECK(!in_pass); }
-static void gpu_fp_snapshot_sampleable(int *, s_gpu_image *image) { CHECK(!in_pass); image->layout = k_sampled; }
-static void gpu_cmd_copy_depth(int *, s_gpu_image *from, int x, int y, uint32_t w, uint32_t h, s_gpu_image *to, int dx, int dy)
+static void gpu_fp_flush_memexports(s_gpu_backend *vk) { CHECK(vk && !in_pass); }
+static void gpu_fp_snapshot_sampleable(s_gpu_backend *vk, s_gpu_image *image) { CHECK(vk && !in_pass); image->layout = k_sampled; }
+static void gpu_cmd_copy_depth(s_gpu_backend *, s_gpu_image *from, int x, int y, uint32_t w, uint32_t h, s_gpu_image *to, int dx, int dy)
 {
     in_pass = false;
     ++copies;
@@ -52,7 +65,7 @@ static void gpu_cmd_copy_depth(int *, s_gpu_image *from, int x, int y, uint32_t 
             to->texels[dy + j][dx + i] = from->texels[y + j][x + i];
     to->layout = k_sampled;
 }
-""" + exchange + hand_over + r"""
+""" + hand_over + r"""
 static void resolve(s_target_entry *source, s_texture_entry *entry, int x0, int y0, uint32_t hw, uint32_t hh,
                     uint32_t dest_x, uint32_t dest_y, uint32_t fill)
 {
@@ -64,23 +77,37 @@ int main()
 {
     std::mt19937 random(1);
     auto pick = [&](uint32_t n) { return (uint32_t)(random() % n); };
-    // variants: 0 the shadow map; 1 another surface; 2 a texture the processor reads; 3 images of different kinds;
-    // 4 no fast path (Direct3D); 5 the half-pixel fill of a scaled resolve
-    for (uint32_t variant = 0; variant < 6; ++variant) {
+    enum { shadow, other_surface, cpu_read, different_images, scaled_fill, no_content };
+    struct Case { int backend, variant; bool eligible; };
+    const Case cases[] = {
+        {k_gpu_backend_vulkan, shadow, true},
+        {k_gpu_backend_vulkan, other_surface, false},
+        {k_gpu_backend_vulkan, cpu_read, false},
+        {k_gpu_backend_vulkan, different_images, false},
+        {k_gpu_backend_vulkan, scaled_fill, false},
+        {k_gpu_backend_other, shadow, false},
+        {k_gpu_backend_d3d11, shadow, true},
+        {k_gpu_backend_d3d12, shadow, true},
+        {k_gpu_backend_d3d11, no_content, false},
+        {k_gpu_backend_d3d12, no_content, false},
+    };
+    for (const auto &[backend, variant, eligible] : cases) {
+        device.caps.kind = backend;
+        g_vk = device.caps.kind == k_gpu_backend_vulkan ? &device : nullptr;
         for (uint32_t run = 0; run < 200; ++run) {
             s_gpu_image images[2] = {}, model_surface = {}, model_texture = {};
             for (s_gpu_image &image : images)
-                image.desc = {k_side, k_side, variant == 3 ? (uint32_t)(&image - images) : 7u};
-            s_target_entry surface = {&images[0], variant == 1 ? 3u : 2u};
-            s_texture_entry texture = {&images[1], variant == 2};
-            g_vk = variant == 4 ? nullptr : &device;
+                image.desc = {k_side, k_side, variant == different_images ? (uint32_t)(&image - images) : 7u};
+            s_target_entry surface = {&images[0], variant == other_surface ? 3u : 2u, variant != no_content};
+            s_texture_entry texture = {&images[1], variant == cpu_read};
             unsigned whole = 0, resolves = 0;
             copies = 0;
+            g_frame_stats.shadow_exchanges = 0;
             for (uint32_t use = 0; use < 40; ++use) {
                 // rasterizer_setup_targets_shadow_generate, the casters, then the resolve of the same area. A surface that
                 // is not the shadow map is sometimes drawn into again without a clear.
                 const uint32_t size = pick(2) ? k_side : 1 + pick(k_side);
-                if (variant != 1 || pick(2))
+                if (variant != other_surface || pick(2))
                     for (uint32_t y = 0; y < size; ++y)
                         for (uint32_t x = 0; x < size; ++x)
                             surface.image->texels[y][x] = model_surface.texels[y][x] = 0xffffffffu;
@@ -93,21 +120,25 @@ int main()
                 for (uint32_t y = 0; y < size; ++y)
                     for (uint32_t x = 0; x < size; ++x)
                         model_texture.texels[y][x] = model_surface.texels[y][x];
-                resolve(&surface, &texture, 0, 0, size, size, 0, 0, variant == 5 ? 1u : 0u);
+                resolve(&surface, &texture, 0, 0, size, size, 0, 0, variant == scaled_fill ? 1u : 0u);
                 ++resolves;
                 whole += size == k_side;
-                CHECK(surface.image != texture.image && texture.image->layout == k_sampled && !in_pass);
+                CHECK(surface.image != texture.image && !in_pass);
+                // Direct3D transitions an exchanged image on its next use.
+                if (g_vk || !eligible || size != k_side) CHECK(texture.image->layout == k_sampled);
                 CHECK(memcmp(texture.image->texels, model_texture.texels, sizeof(model_texture.texels)) == 0);
             }
-            CHECK(copies == resolves - (variant == 0 ? whole : 0u)); // whole shadow maps are the only ones not copied
+            CHECK(copies == resolves - (eligible ? whole : 0u));
+            CHECK(g_frame_stats.shadow_exchanges == resolves - copies);
         }
     }
 
     // a surface nothing was drawn into has nothing to hand over; an area away from the corner is copied
     s_gpu_image images[2] = {};
     images[0].desc = images[1].desc = {k_side, k_side, 7u};
-    s_target_entry surface = {&images[0], 2};
+    s_target_entry surface = {&images[0], 2, true};
     s_texture_entry texture = {&images[1], 0};
+    device.caps.kind = k_gpu_backend_vulkan;
     g_vk = &device;
     copies = 0;
     resolve(&surface, &texture, 0, 0, k_side, k_side, 0, 0, 0);
