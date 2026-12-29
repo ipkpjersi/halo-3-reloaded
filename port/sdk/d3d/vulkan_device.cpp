@@ -785,6 +785,9 @@ struct s_frame_trace {
     bool on;
     double threshold;
     long long frame_begun;          // counter when begin_frame opened the frame
+    // Render-thread timestamps for the tail of the PREVIOUS frame. first_begin
+    // survives command list splits that reset frame_begun mid-frame.
+    long long first_begin, present_entry, submit_entry, submit_done, present_done, cleanup_done;
     double begin_ms;
     uint32_t pipelines, textures, exports, draws;
     double pipeline_ms;
@@ -2211,6 +2214,25 @@ void frame_trace_present(long long now)
                  t.ring_splits);
         port_write_error(text);
     }
+    if (interval >= t.threshold && t.present_entry && t.submit_entry >= t.present_entry &&
+        t.submit_done >= t.submit_entry && t.present_done >= t.submit_done &&
+        t.cleanup_done >= t.present_done && t.first_begin >= t.cleanup_done) {
+        // The main thread can overlap presentation. Only report a wake point
+        // in this gap, and never add it to the render thread's elapsed time.
+        const long long wake = __atomic_load_n(&g_record.jit_wake_start, __ATOMIC_ACQUIRE);
+        const double after_wake = wake >= t.cleanup_done && wake <= t.first_begin
+                                      ? frame_stats_ms(wake, t.first_begin) : -1.0;
+        char text[224];
+        snprintf(text, sizeof(text),
+                 "ftrace-gap: frame %u tail %.3f submit %.3f present %.3f cleanup %.3f idle %.3f after_wake %.3f split %.3f\n",
+                 g_presented, frame_stats_ms(t.present_entry, t.submit_entry),
+                 frame_stats_ms(t.submit_entry, t.submit_done), frame_stats_ms(t.submit_done, t.present_done),
+                 frame_stats_ms(t.present_done, t.cleanup_done), frame_stats_ms(t.cleanup_done, t.first_begin),
+                 after_wake, frame_stats_ms(t.first_begin, t.frame_begun));
+        port_write_error(text);
+    }
+    t.present_entry = now;
+    t.first_begin = t.submit_entry = t.submit_done = t.present_done = t.cleanup_done = 0;
     if ((interval >= t.threshold && t.textures) || t.textures + t.textures_revived >= 32u) {
         char text[192];
         snprintf(text, sizeof(text),
@@ -2692,6 +2714,8 @@ bool begin_frame()
     if (begun != 0) {
         const long long ended = frame_stats_now();
         if (g_frame_trace.on) {
+            if (!g_frame_trace.first_begin)
+                g_frame_trace.first_begin = begun;
             g_frame_trace.frame_begun = begun;
             g_frame_trace.begin_ms = frame_stats_ms(begun, ended);
         }
@@ -7182,7 +7206,9 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
             n = n * 10u + (uint32_t)(*c - '0');
         g_bloom_trace_frame = n;
     }
-    const char *trace_keys = getenv("HALO3_DX12_TRACE_KEYS");
+    const char *trace_keys = getenv("HALO3_TRACE_PIPELINE_KEYS");
+    if (!trace_keys)
+        trace_keys = getenv("HALO3_DX12_TRACE_KEYS");
     g_trace_pipeline_keys = trace_keys && !strcmp(trace_keys, "1") && getenv("HALO3_PROBE_MAP");
     QueryPerformanceFrequency(&g_frame_stats.frequency);
     if (const char *stats = getenv("HALO3_FRAME_STATS")) {
@@ -11134,7 +11160,11 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
         PD_EVENT(PD_GRAPHICS, port_config_antialiasing(), g_swapchain_fifo, g_xenos, g_frame_stats_window);
     }
     port_profile_step(&g_profile_commands, pp_none);
+    if (g_frame_trace.on)
+        g_frame_trace.submit_entry = frame_stats_now();
     const gpu_result submitted = submit_present_frame(capture || g_resolve_dump_count != 0);
+    if (g_frame_trace.on)
+        g_frame_trace.submit_done = frame_stats_now();
     g_frame_open = 0;
     if (submitted != k_gpu_ok) {
         if (g_perf_active) g_perf_frame = {};
@@ -11164,6 +11194,8 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
         if (result == k_gpu_out_of_date || result == k_gpu_suboptimal)
             create_swapchain();
     }
+    if (g_frame_trace.on)
+        g_frame_trace.present_done = frame_stats_now();
     if (g_perf_active) {
         if (g_perf_frame.ended) {
             s_gpu_stats stats = {};
@@ -11236,6 +11268,8 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
     pipeline_cache_present();
     evict_stale_gpu_resources();
     g_frame_resolve_count = 0;
+    if (g_frame_trace.on)
+        g_frame_trace.cleanup_done = frame_stats_now();
 }
 
 uint32_t PORT_MS_ABI port_vk_frame_count(void)
@@ -16467,6 +16501,7 @@ struct s_xe_library {
     uint32_t worker;               // compiled on a worker
     uint32_t urgent;               // in g_prewarm.urgent (under the monitor)
     float worker_ms;               // published with status, for first-use compute traces
+    long long queued_at;           // trace only, written under the monitor before a part starts building
     gpu_pipeline_handle handle;
 };
 
@@ -16989,6 +17024,8 @@ void xe_library_prewarm(s_xe_library *library, bool first = false)
         if (s_xe_library **slot = first ? g_prewarm.urgent.push() : g_prewarm.queue.push()) {
             *slot = library;
             library->urgent = first ? 1u : 0u;
+            if (g_frame_trace.on)
+                library->queued_at = xe_ticks();
             __atomic_store_n(&library->status, (uint32_t)k_xe_library_queued, __ATOMIC_RELEASE);
             port_gpu_monitor_broadcast(g_prewarm.monitor);
         }
@@ -17003,6 +17040,7 @@ gpu_pipeline_handle xe_library_get(s_xe_library *library, bool worker = false)
         return GPU_NULL_HANDLE;
     if (__atomic_load_n(&library->status, __ATOMIC_ACQUIRE) == k_xe_library_ready)
         return library->handle;
+    const long long requested = !worker && g_frame_trace.on ? xe_ticks() : 0;
     prewarm_lock();
     uint32_t status = __atomic_load_n(&library->status, __ATOMIC_ACQUIRE);
     if (status == k_xe_library_new || status == k_xe_library_queued) {
@@ -17028,6 +17066,21 @@ gpu_pipeline_handle xe_library_get(s_xe_library *library, bool worker = false)
     }
     gpu_pipeline_handle handle = library->handle;
     prewarm_unlock();
+    if (requested && g_gpu->caps.kind == k_gpu_backend_vulkan && status != k_xe_library_ready) {
+        const double elapsed = xe_ticks_ms(requested, xe_ticks());
+        if (elapsed >= 2.0 || g_trace_pipeline_keys) {
+            const char *source = status == k_xe_library_building ? "wait" :
+                                 status == k_xe_library_queued ? "queued" :
+                                 status == k_xe_library_new ? "new" : "failed";
+            const double lead = library->queued_at ? xe_ticks_ms(library->queued_at, requested) : -1.0;
+            char text[192];
+            snprintf(text, sizeof(text),
+                     "ftrace library: frame %u hash %08x part %u key %u %u %u %u source %s lead %.3f worker %.3f cost %.3f\n",
+                     g_presented, library->hash, library->part, library->key[0], library->key[1],
+                     library->key[2], library->key[3], source, lead, (double)library->worker_ms, elapsed);
+            port_write_error(text);
+        }
+    }
     return handle;
 }
 
@@ -17046,6 +17099,8 @@ bool xe_library_async_ready(s_xe_library *library)
         if (s_xe_library **slot = g_prewarm.urgent.push()) {
             *slot = library;
             library->urgent = 1;
+            if (status == k_xe_library_new && g_frame_trace.on)
+                library->queued_at = xe_ticks();
             __atomic_store_n(&library->status, (uint32_t)k_xe_library_queued, __ATOMIC_RELEASE);
             port_gpu_monitor_broadcast(g_prewarm.monitor);
         }
@@ -17118,9 +17173,22 @@ s_gpu_pipeline *xe_link_parts(s_xe_library *const parts[4], const s_gpu_graphics
             return 0;
     }
     s_gpu_pipeline *pipeline;
+    const long long ready = !worker && g_frame_trace.on ? xe_ticks() : 0;
+    long long linking = 0;
     {
         s_xe_layout_lock lock(true);
+        if (ready)
+            linking = xe_ticks();
         pipeline = gpu_pipeline_link(g_gpu, libraries, g_xe_layout, &state, g_xe_fast_link ? 0u : 1u);
+    }
+    if (ready) {
+        const long long done = xe_ticks();
+        if (g_trace_pipeline_keys || xe_ticks_ms(ready, done) >= 2.0) {
+            char text[144];
+            snprintf(text, sizeof(text), "ftrace link: frame %u layout %.3f link %.3f fast %u\n",
+                     g_presented, xe_ticks_ms(ready, linking), xe_ticks_ms(linking, done), g_xe_fast_link ? 1u : 0u);
+            port_write_error(text);
+        }
     }
     if (pipeline != 0 && !worker && g_prewarm.monitor != 0) {
         prewarm_lock();
@@ -18007,7 +18075,8 @@ s_gpu_pipeline *xe_pipeline(uint32_t kind, const s_shader_pack_xenos *vs, const 
         }
     }
     s_xe_replay *replay = g_prewarm.monitor != 0 ? xe_replay_find(key, hash) : 0;
-    const long long trace_start = g_frame_trace.on && g_gpu->caps.kind == k_gpu_backend_d3d12 ? frame_stats_now() : 0;
+    const bool trace_api = g_gpu->caps.kind == k_gpu_backend_d3d12 || g_gpu->caps.kind == k_gpu_backend_vulkan;
+    const long long trace_start = g_frame_trace.on && trace_api ? frame_stats_now() : 0;
     const long long started = pipeline_stats_begin();
     bool pending = false;
     s_gpu_pipeline *pipeline = 0;
@@ -18039,7 +18108,9 @@ s_gpu_pipeline *xe_pipeline(uint32_t kind, const s_shader_pack_xenos *vs, const 
     if (trace_start) {
         const double elapsed = frame_stats_ms(trace_start, frame_stats_now());
         if (elapsed >= 2.0 || g_trace_pipeline_keys) {
-            const uint32_t pixel = !ps ? SHADER_PACK_NOT_FOUND : state.fragcoord_offset[0] ? xe_pixel_module(ps, state) :
+            const uint32_t pixel = !ps ? SHADER_PACK_NOT_FOUND :
+                                   g_gpu->caps.kind == k_gpu_backend_vulkan ? ps->module_index :
+                                   state.fragcoord_offset[0] ? xe_pixel_module(ps, state) :
                                    shader_pack_opaque_pixel_module(g_pack, ps->module_index);
             char text[176];
             snprintf(text, sizeof(text), "ftrace graphics: frame %u key %08x seed %u vs %u ps %u first use %.3f ms\n",
