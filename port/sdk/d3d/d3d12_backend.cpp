@@ -31,7 +31,6 @@
 #include "../../shaders/shader_pack.h"
 #include "../../shaders/xenos_spirv_abi.h"
 #include "d3d12_dispatch_timing.h"
-#include "d3d12_ao.h"
 #include "d3d12_particles.h"
 #include "d3d12_present.h"
 #include "../kernel/win32_host.h"
@@ -592,7 +591,6 @@ struct s_d3d12 {
     };
     s_custom_graphics_pass pcss;
     s_custom_graphics_pass ao_shadow;
-    s_image *ao_depth, *ao_raw;
     // pipeline library (pipeline_cache_d3d12.bin)
     ID3D12PipelineLibrary *library;
     void *library_blob;
@@ -984,12 +982,6 @@ const uint32_t k_read_states = D3D12_RESOURCE_STATE_GENERIC_READ | D3D12_RESOURC
 
 bool is_read_state(uint32_t state) { return state != 0 && (state & ~k_read_states) == 0; }
 
-void invalidate_ao(s_d3d12 *d, const s_image *image)
-{
-    if (image == d->ao_depth || image == d->ao_raw)
-        d->ao_depth = d->ao_raw = nullptr;
-}
-
 void barrier_transition(s_d3d12 *d, ID3D12Resource *resource, uint32_t before, uint32_t after)
 {
     D3D12_RESOURCE_BARRIER *b = d->barriers.push();
@@ -1043,8 +1035,6 @@ void touch(s_d3d12 *d, s_image *image)
 void image_state(s_d3d12 *d, s_image *image, uint32_t state)
 {
     touch(d, image);
-    if (!is_read_state(state))
-        invalidate_ao(d, image);
     if (state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
         d->uavs_ordered = false;
     if (is_read_state(state) && is_read_state(image->state))
@@ -1276,7 +1266,6 @@ void image_release(s_d3d12 *d, s_image *image)
 {
     if (image == 0)
         return;
-    invalidate_ao(d, image);
     if (d->recording && image->touched_serial == d->frame_serial) {
         s_array<s_image *> &touched = d->frames[d->frame_index].touched;
         for (uint32_t i = 0; i < touched.count; i++) {
@@ -2070,7 +2059,6 @@ gpu_result image_upload(s_d3d12 *d, s_image *image, const s_gpu_image_region *re
     // a one-off submission runs before the recording frame: it starts from the image's submitted state, and leaves
     // the image in it again when the recording frame's commands have used the image (they expect that state)
     // (an upload list after a deferred upload: that one left the image ready for sampling)
-    invalidate_ao(d, image);
     const bool in_frame = d->recording && image->touched_serial == d->frame_serial;
     const uint32_t before = !deferred ? image->submitted : pending ? k_state_shader_read : image->state;
     const uint32_t mark = d->barriers.count;
@@ -3047,7 +3035,6 @@ gpu_result frame_begin(s_d3d12 *d)
     }
     frame.upload_recording = 0;
     frame.serial = ++d->frame_serial;
-    d->ao_depth = d->ao_raw = nullptr;
     prepare_pass_timing(d, frame);
     d->recording = 1;
     d->list_serial[k_list_frame]++;
@@ -5979,10 +5966,8 @@ uint32_t op_cmd_dispatch_ao_raw(s_gpu_backend *gpu, s_gpu_image *scene_depth, s_
     if (!helper_pass(d, k_helper_ao_raw, "gpu_cmd_dispatch_ao_raw", from, src_view, 0, to,
                      buffer_of(parameters)->address + parameters_offset, width, height))
         return 0;
-    // Leave the result in UAV state until op_cmd_draw_ao_shadow consumes
-    // it. A replacement dispatch orders its writes through image_state.
-    d->ao_depth = from;
-    d->ao_raw = to;
+    image_state(d, to, k_state_shader_read);
+    flush_barriers(d, frame_list(d));
     return 1u;
 }
 
@@ -6690,12 +6675,6 @@ extern "C" int d3d12_runtime_installed(void)
             host_FreeLibrary(dll);
     }
     return known;
-}
-
-extern "C" bool d3d12_gpu_ao_current(s_gpu_backend *gpu, s_gpu_image *depth, s_gpu_image *raw)
-{
-    const s_d3d12 *d = self_of(gpu);
-    return d->recording && d->ao_depth == image_of(depth) && d->ao_raw == image_of(raw);
 }
 
 extern "C" void d3d12_gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*ranges)[4], uint32_t count)
