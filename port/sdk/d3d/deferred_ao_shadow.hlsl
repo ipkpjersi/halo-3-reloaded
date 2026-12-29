@@ -105,18 +105,10 @@ float4 load_ao(int2 tap)
 
 // x: the taps' weighted visibility, y: their weight, exp(-distance^2 / 18) * exp(-error^2). A tap pass 1 marked as not
 // valid (the sky) holds a view distance beyond every surface: its weight is 0 by itself.
-#ifdef __spirv__
 float2 weighted_taps(AoTaps t, bool at_edge)
-#else
-float3 weighted_taps(AoTaps t, bool at_edge)
-#endif
 {
     float2 sums = 0.0f;
 #ifndef __spirv__
-    // Keep the thin-surface fallback as we visit the taps. One thin
-    // pixel would otherwise send the whole wave back for 25 more loads.
-    float nearest = 1.0f;
-    float nearest_error = 8.0f;
     // In each 2x2 host block, only the phase within the block varies.
     // Reuse each row and column's integer distance across five taps.
     const float2 phase = float2(t.px - 2 * t.base_half);
@@ -141,31 +133,30 @@ float3 weighted_taps(AoTaps t, bool at_edge)
             const float error = plane_error(s.z, offset, t);
             const float distance2 = offset.x * offset.x + offset.y * offset.y;
             const float w = exp2(-1.44269504f * (error * error + distance2 * (1.0f / 18.0f)));
-            // Strict comparison keeps the first valid tap in row order.
-            const bool take = (s.w >= 0.5f) & (error < nearest_error);
-            nearest_error = select(take, error, nearest_error);
-            nearest = select(take, s.x, nearest);
 #endif
             sums += float2(s.x, 1.0f) * w;
         }
     }
-#ifdef __spirv__
     return sums;
-#else
-    return float3(sums, nearest);
-#endif
 }
 
-#ifdef __spirv__
 // No tap on this pixel's surface (a thin object): the one closest to it in depth, if it is close at all.
 float nearest_tap(AoTaps t)
 {
     float nearest = 1.0f;
     float nearest_error = 1e30f;
+#ifdef __spirv__
     [loop]
+#else
+    // A single thin edge can put the whole wave on this fallback. Keep
+    // the 25 depth reads independent and retain row order for equal errors.
+    const float2 phase = float2(t.px - 2 * t.base_half);
+    [unroll]
+#endif
     for (int i = 0; i < 25; ++i)
     {
         const int2 tap = t.base_half + int2(i % 5 - 2, i / 5 - 2);
+#ifdef __spirv__
         if (outside(tap, t))
             continue;
         const float4 s = load_ao(tap);
@@ -177,10 +168,19 @@ float nearest_tap(AoTaps t)
             nearest_error = error;
             nearest = s.x;
         }
+#else
+        // Load returns zero off the resource. The explicit window check
+        // also excludes taps in other players' windows.
+        const float4 s = load_ao(tap);
+        const float2 offset = float2(2 * (i % 5 - 2), 2 * (i / 5 - 2)) - phase;
+        const float error = plane_error(s.z, offset, t);
+        const bool take = !outside(tap, t) & (s.w >= 0.5f) & (error < nearest_error);
+        nearest_error = select(take, error, nearest_error);
+        nearest = select(take, s.x, nearest);
+#endif
     }
     return (nearest_error < 8.0f) ? nearest : 1.0f;
 }
-#endif
 
 [RootSignature(AO_SHADOW_ROOT_SIGNATURE)]
 PsOut ps_main(float4 sv_pos : SV_Position)
@@ -236,26 +236,18 @@ PsOut ps_main(float4 sv_pos : SV_Position)
     const AoTaps taps = { base_half, px, half_lo, half_hi, view_dist, slope, inv_tolerance };
 
     // away from the window's edges every tap is inside it: no test per tap
-#ifdef __spirv__
     float2 sums;
-#else
-    float3 sums;
-#endif
     [branch]
     if (all(base_half - 2 >= half_lo) && all(base_half + 2 <= half_hi))
         sums = weighted_taps(taps, false);
     else
         sums = weighted_taps(taps, true);
 
-#ifdef __spirv__
     float visibility;
     [branch]
     if (sums.y > 1e-3f)
         visibility = sums.x / sums.y;
     else
         visibility = nearest_tap(taps);
-#else
-    const float visibility = sums.y > 1e-3f ? sums.x / sums.y : sums.z;
-#endif
     return plain(lerp(1.0f, saturate(visibility), near_fade));
 }
