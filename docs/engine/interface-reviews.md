@@ -112,7 +112,7 @@ Each update looks for its words in order: the label of its list entry, a number,
 
 ### A picture on a screen
 
-**Understood** · [`c_gui_bitmap_widget::update_render_state`](../../tu/interfacelibxbox/c_gui_bitmap_widget.cpp#L187)
+**Understood** · [`c_gui_bitmap_widget::update_render_state`](../../tu/interfacelibxbox/c_gui_bitmap_widget.cpp#L189)
 
 Draws one frame of a picture set. The frame can be fixed, or can come from the row it belongs to, which is how one icon place can show a different icon in every row. The size normally comes from the picture and not from the layout. On PC, the grid of extra player colours is drawn here too, dimmed while the grid is not in use.
 
@@ -338,7 +338,7 @@ The common part of the five lobbies. Only the leader's start button starts the c
 
 ### The campaign lobby
 
-**Understood** · [`c_gui_screen_pregame_lobby_campaign::update_status`](../../tu/interfacelibxbox/gui_screen_pregame_lobby_campaign.cpp#L137)
+**Understood** · [`c_gui_screen_pregame_lobby_campaign::update_status`](../../tu/interfacelibxbox/gui_screen_pregame_lobby_campaign.cpp#L141)
 
 Shows the level, difficulty and rally point, and switches its button between starting anew and resuming. Whenever the players change it looks again for a saved game that fits, and loads the settings from it. While that happens, a "loading" message stays up for at least three seconds.
 
@@ -368,7 +368,7 @@ Shows the chosen film with its map, game and length, or says that no film is cho
 
 ### Changing to another lobby
 
-**Understood** · [`c_gui_screen_pregame_switch_lobby::handle_list_item_chosen`](../../tu/interfacelibxbox/gui_screen_pregame_switch_lobby.cpp#L63)
+**Understood** · [`c_gui_screen_pregame_switch_lobby::handle_list_item_chosen`](../../tu/interfacelibxbox/gui_screen_pregame_switch_lobby.cpp#L69)
 
 The list of the five kinds of lobby. Choosing the present one does nothing. The party stays together, because only its mode changes.
 

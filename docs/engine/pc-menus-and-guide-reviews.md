@@ -113,6 +113,16 @@ The main menu's two logos come from the game disc in console size. This file fin
 
 It is left out in the 32-bit version and with the Mythic main menu. If a picture cannot be prepared, the original logo stays.
 
+### The campaign in the Mythic main menu
+
+**Understood** · [`mythic_menu_rows`](../../port/probe/extra/mythic_menu.cpp#L116), [`mythic_menu_fit_main_menu`](../../port/probe/extra/mythic_menu.cpp#L125), [`mythic_menu_draw_channel`](../../port/probe/extra/mythic_menu.cpp#L217)
+
+The Mythic main menu comes from a disc without the campaign. Its lists leave out the campaign lines, and its panels are laid out without them. This file holds the missing lines, which the lists ask for by their name and their number of lines on the disc. It then gives the main menu, the campaign lobby and the list of lobbies the layout they have on the Halo 3 disc.
+
+The picture behind the main menu's list is shorter on that disc. [`mythic_menu_draw_channel`](../../port/probe/extra/mythic_menu.cpp#L217) draws it in three parts and stretches only the plain middle, so that its lines stay where the Halo 3 disc has them.
+
+Nothing happens with the Classic main menu, which is the default.
+
 ## Smooth motion between game steps
 
 ### Blending two game steps into the pictures in between

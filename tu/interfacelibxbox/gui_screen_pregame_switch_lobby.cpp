@@ -24,6 +24,9 @@
 #include "interface/gui_screens/pregame_lobby/gui_screen_pregame_switch_lobby.h"
 #include "interface/gui_screens/pregame_lobby/gui_screen_pregame_lobby.h"
 #include "tag_files/string_ids.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "interface/main_menu_scene.h"
+#endif
 #include "networking/logic/logic_matchmaking_seeker_search_types.h"
 
 // switches the lobby's start options for alpha builds
@@ -56,6 +59,9 @@ void c_gui_screen_pregame_switch_lobby::post_initialize()
             break;
         }
     }
+#if !defined(_XBOX) || defined(__clang__)
+    mythic_menu_fit_switch_lobby(this);
+#endif
     c_gui_screen_widget::post_initialize();
 }
 
