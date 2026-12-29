@@ -115,16 +115,21 @@ void hl_stage_outputs(H *h, bool alpha_test) {
         break;
     }
     case Model_Fragment: {
+        auto &order = h->foliage;
+        order.after_test = 0;
         if (alpha_test && (h->meta.color_outputs & 1)) {
+            const bool early = order.after_opacity && !h->meta.depth_output && !h->meta.kills;
+            order.test = h->body.b.len;
             // alpha test on oC0.a: Xenos CompareFunction bits (1 less, 2 equal, 4 greater), 7 = always
             Str fn = hl_tmp(h, "uint", "xe_alpha_test.x");
             Str ref = hl_tmp(h, "float", "asfloat(xe_alpha_test.y)");
-            Str a = hl_tmp(h, "float", "oC0.w");
+            Str a = hl_tmp(h, "float", early ? "r0.w" : "oC0.w");
             Str lt = hl_tmp(h, "bool", tfmt("(%s < %s) && ((%s & 1u) != 0u)", a, ref, fn));
             Str eq = hl_tmp(h, "bool", tfmt("(%s == %s) && ((%s & 2u) != 0u)", a, ref, fn));
             Str gt = hl_tmp(h, "bool", tfmt("(%s > %s) && ((%s & 4u) != 0u)", a, ref, fn));
             Str pass = hl_tmp(h, "bool", tfmt("((%s || %s) || %s) || (%s == 7u)", lt, eq, gt, fn));
             hl_line(h, "if (!%s) discard;", pass);
+            if (early) order.after_test = h->body.b.len;
         }
         if (h->meta.color_outputs != 0 || h->meta.depth_output) hl_line(h, "XePSOutput xe_out;");
         for (u32 i = 0; i < 4; i++) {
@@ -563,6 +568,7 @@ static Str hl_sel(H *h, Str c, Str x, Str y) { return hl_tmp(h, "float", tfmt("%
 
 void hl_emit_tfetch(H *h, Instr *in) {
     Texture_Fetch *f = &in->tf;
+    const isize begin = h->body.b.len;
     Str src = hl_tmp(h, "float4", hl_reg(h, f->src_reg, f->src_rel));
     Str cx = hl_tmp(h, "float", hl_comp(src, f->src_swz & 3));
     Str cy = hl_tmp(h, "float", hl_comp(src, (f->src_swz >> 2) & 3));
@@ -685,6 +691,20 @@ void hl_emit_tfetch(H *h, Instr *in) {
     // the fetch constant's exp_adjust as the scale 2^exp_adjust (XeFetch.derived[n].y)
     r = hl_tmp(h, "float4", tfmt("%s * asfloat(xe_fetch_derived[%d].y)", r, fc));
     hl_store_fetch_result(h, f->dst_reg, f->dst_rel, f->dst_swz, r);
+    // In this exact program the r0.w written by tf2 is exported verbatim
+    // to oC0.w. Only move the contiguous r3 -> r3.xyz and r0 -> r0.w
+    // reads. The albedo read that tf2 can reuse remains before both.
+    if (h->foliage_albedo && h->foliage_sample.n && !h->reg_array && !h->p->has_labels &&
+        !h->p->memexport && h->p->tfetch_count == 3 && !f->predicated && !f->src_rel && !f->dst_rel &&
+        f->op == Fetch_Texture_Fetch && !f->use_reg_lod && !f->use_reg_gradients) {
+        auto &order = h->foliage;
+        if (fc == 1 && f->src_reg == 3 && f->dst_reg == 3 && f->dst_swz == 0xe88u) {
+            order.normal = begin;
+            order.opacity = h->body.b.len;
+        } else if (fc == 2 && order.opacity == begin && f->src_reg == 0 && f->dst_reg == 0 && f->dst_swz == 0x7ffu) {
+            order.after_opacity = h->body.b.len;
+        }
+    }
 }
 
 // float4 xe_pwl_gamma_to_linear(float4 gamma): as pwl_gamma_to_linear
@@ -983,7 +1003,21 @@ Str hl_assemble(H *h) {
         sb.str("[numthreads(64, 1, 1)]\nvoid main(uint3 xe_global_id : SV_DispatchThreadID) {\n");
         break;
     }
-    sb.str(h->body.view());
+    const auto &order = h->foliage;
+    const Str body = h->body.view();
+    if (order.after_test) {
+        // DXIL discard keeps helper lanes for the implicit derivatives in
+        // the normal sample. The opaque variant keeps its original order.
+        const auto emit = [&](isize a, isize b) { sb.str(Str{body.p + a, b - a}); };
+        emit(0, order.normal);
+        emit(order.opacity, order.after_opacity);
+        emit(order.test, order.after_test);
+        emit(order.normal, order.opacity);
+        emit(order.after_opacity, order.test);
+        emit(order.after_test, body.n);
+    } else {
+        sb.str(body);
+    }
     sb.str("}\n");
     return sb.view(); // the caller frees text.p
 }

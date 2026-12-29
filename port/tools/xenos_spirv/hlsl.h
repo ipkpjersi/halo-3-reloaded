@@ -30,6 +30,11 @@ struct H {
     bool particle_address;
     const xe_mesh_layout::declaration *mesh;
     Str foliage_sample;
+    // Byte ranges in the generated body. Only the alpha-tested DXIL variant
+    // of the known foliage program reorders these independent reads.
+    struct {
+        isize normal, opacity, after_opacity, test, after_test;
+    } foliage;
     bool reg_array; // aL-relative temp addressing: `float4 r[64]`, else r0..rN
     Map<u32, u32> int_defs;
     Map<u32, bool> tex;

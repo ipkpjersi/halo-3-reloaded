@@ -298,6 +298,41 @@ int main() {
     p.instrs[1].tf.lod_bias = 0;
     p.instrs[0].tf.unnormalized = true;
     assert(!str_contains(translate_hlsl(&c, &p, true, foliage).text, "asuint(xe_c[235])"));
+
+    // Independent normal and opacity fetches. Only the recognised DXIL
+    // shader with alpha testing may move the normal past the discard.
+    p.instrs[0].tf.unnormalized = false;
+    p.tfetch_count = 3;
+    p.cf[0].count = 4;
+    read.tf.const_index = 1;
+    read.tf.src_reg = read.tf.dst_reg = 3;
+    read.tf.dst_swz = 0xe88;
+    p.instrs[1] = read;
+    read.tf.const_index = 2;
+    read.tf.src_reg = read.tf.dst_reg = 0;
+    read.tf.dst_swz = 0x7ff;
+    p.instrs[2] = read;
+    out.alu.vec_op = Vec_Max;
+    out.alu.vec_src[0].reg = 0;
+    out.alu.vec_src[1] = out.alu.vec_src[0];
+    p.instrs.push(out);
+    auto early = translate_hlsl(&c, &p, true, foliage);
+    const char *normal_read = "xe_tf1_2d.Sample(";
+    const char *opacity_read = "xe_tf2_2d.Sample(";
+    assert(!early.error.n && str_index(early.text, opacity_read) >= 0);
+    assert(str_index(early.text, opacity_read) < str_index(early.text, "discard;"));
+    assert(str_index(early.text, "discard;") < str_index(early.text, normal_read));
+    assert(str_index(early.opaque_text, normal_read) < str_index(early.opaque_text, opacity_read));
+    assert(!str_contains(early.opaque_text, "discard;"));
+    assert(write_entire_file(S("early.hlsl"), early.text));
+    auto late = [&](const HLSL_Result &s) {
+        assert(!s.error.n && str_index(s.text, normal_read) >= 0);
+        assert(str_index(s.text, normal_read) < str_index(s.text, "discard;"));
+    };
+    late(translate_hlsl(&c, &p, false, foliage));
+    late(translate_hlsl(&c, &p, true));
+    p.instrs[2].tf.src_reg = 3;
+    late(translate_hlsl(&c, &p, true, foliage));
 }
 """
 
@@ -363,11 +398,11 @@ def main():
                        cwd=tmp, check=True)
         subprocess.run([exe], cwd=tmp, check=True)
         check_packing(tmp)
-        for name in ("tested", "opaque", "sample", "offset", "product", "paired"):
+        for name in ("tested", "opaque", "sample", "offset", "product", "paired", "early"):
             subprocess.run(["dxc", "-T", "ps_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
                             "-Fo", name + ".dxil", "-Fc", name + ".asm", name + ".hlsl"], cwd=tmp, check=True)
             asm = (tmp / (name + ".asm")).read_text()
-            assert ("call void @dx.op.discard" in asm) == (name == "tested")
+            assert ("call void @dx.op.discard" in asm) == (name in ("tested", "early"))
             assert "call void @dx.op.storeOutput" in asm
             if name == "paired":
                 body = asm.split("define void @main()")[1].split("ret void")[0]
