@@ -18,12 +18,19 @@
 
 <h2 align="center">Downloads</h2>
 
-<p align="center">Use your own <strong>Halo 3 Xbox 360 ISO</strong> or extracted disc folder. Game files aren’t included.</p>
+<p align="center">
+  You’ll need your own <strong>Halo 3 Xbox 360 ISO</strong> or extracted disc folder. Game files aren’t included.<br>
+  Use the launcher to install, update and switch versions, or choose a standalone build below.
+</p>
+
+<!-- launcher-release:start -->
 
 <p align="center">
-  <strong>Halo Reloaded launcher</strong><br>
-  Install Halo 3, switch between stable and beta, and keep the game up to date.
+  <img src="docs/readme/launcher.svg" alt="Halo Reloaded launcher"><br>
+  <strong><a href="https://github.com/madebyjordan/halo-reloaded-launcher/releases/tag/v1.6.0">v1.6.0</a></strong> &nbsp;·&nbsp; 26 Dec 2026
 </p>
+
+<!-- launcher-release:end -->
 
 <p align="center">
   <a href="https://github.com/madebyjordan/halo-reloaded-launcher/releases/latest/download/HaloReloaded-Setup.exe"><img src="docs/readme/launcher-windows.svg" alt="Download Halo Reloaded for Windows"></a>
@@ -34,7 +41,8 @@
 <!-- standalone-downloads:start -->
 
 <p align="center">
-  <strong>Standalone · Stable</strong> &nbsp; <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/tag/v0.20.4">v0.20.4</a>
+  <img src="docs/readme/stable.svg" alt="Standalone · Stable"><br>
+  <strong><a href="https://github.com/madebyjordan/halo-3-reloaded/releases/tag/v0.20.4">v0.20.4</a></strong> &nbsp;·&nbsp; 10 Dec 2026
 </p>
 
 <p align="center">
@@ -46,7 +54,8 @@
 </p>
 
 <p align="center">
-  <strong>Standalone · Beta</strong> &nbsp; <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/tag/v1.0.0-beta.17">v1.0.0-beta.17</a>
+  <img src="docs/readme/beta.svg" alt="Standalone · Beta"><br>
+  <strong><a href="https://github.com/madebyjordan/halo-3-reloaded/releases/tag/v1.0.0-beta.17">v1.0.0-beta.17</a></strong> &nbsp;·&nbsp; 28 Dec 2026 &nbsp; <img src="docs/readme/newest.svg" align="absmiddle" alt="Newest game release">
 </p>
 
 <p align="center">
@@ -59,6 +68,8 @@
 </p>
 
 <!-- standalone-downloads:end -->
+
+<p align="center"><img src="docs/readme/divider.svg" alt=""></p>
 
 > **Back up your saves before switching versions.** Loading a beta checkpoint in an older release can overwrite your progress.
 
@@ -109,6 +120,8 @@ flatpak run io.github.summers_aaron.Halo3
 
 </details>
 
+<p align="center"><img src="docs/readme/divider.svg" alt=""></p>
+
 ## Play online
 
 1. Press **Home** on the keyboard or the **Guide** button on your controller.
@@ -118,6 +131,8 @@ flatpak run io.github.summers_aaron.Halo3
 Use the same release channel as your friends. Halo 3 Online is for PC players. Players using [other compatible PC ports](https://haloreloaded.net/connect) can join too.
 
 Press **F1** or **Start** to open **Settings**. You can rebind the keyboard and mouse, configure controllers, and adjust graphics and audio.
+
+<p align="center"><img src="docs/readme/divider.svg" alt=""></p>
 
 ## Beta guide
 
@@ -199,6 +214,8 @@ Put trusted Xbox 360 maps in `mods/maps/`. New levels also need a matching `.map
 
 </details>
 
+<p align="center"><img src="docs/readme/divider.svg" alt=""></p>
+
 ## Help
 
 - **Game won’t start?** Update your graphics driver and check the system requirements above. If setup can’t find the disc, select a complete ISO or the folder containing `default.xex`.
@@ -237,6 +254,8 @@ On Windows, **Repair game files** also checks the launcher, updater and setup to
 Back up the data folder before removing a portable copy. Deleting its folder also deletes your saves. To uninstall an installed Windows copy, open **Settings → Apps** and choose **Halo 3 Reloaded**.
 
 </details>
+
+<p align="center"><img src="docs/readme/divider.svg" alt=""></p>
 
 ## About this project
 

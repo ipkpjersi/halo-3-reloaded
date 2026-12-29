@@ -6,7 +6,9 @@
       <stop offset="1" stop-color="#154979"/>
     </linearGradient>
   </defs>
-  <rect x=".5" y=".5" width="179" height="49" rx="8" fill="url(#blue)" stroke="#438ccb"/>
+  <path d="M11 .5h168.5V39L169 49.5H.5V11Z" fill="url(#blue)" stroke="#58b6ef"/>
+  <path d="M1 21V11L11 1h26m106 48h26l10-10V29" stroke="#93deff" stroke-width="2" fill="none"/>
+  <path d="M136 1h3l-9 48h-3Z" fill="#92deff" opacity=".16"/>
   <g transform="translate(14 13)" fill="white"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></g>
   <text x="48" y="31" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="white">macOS</text>
   <path d="M154 17v12m-5-5 5 5 5-5m-12 6v3h14v-3" fill="none" stroke="#cdf0ff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
