@@ -4178,9 +4178,34 @@ void depth_copy_rects(s_d3d12 *d, ID3D12GraphicsCommandList *list, s_image *sour
                        source->desc.height == destination->desc.height &&
                        source->desc.mip_levels == destination->desc.mip_levels &&
                        source->desc.array_layers == destination->desc.array_layers;
-    s_timed_pass timer{begin_timing(d, gather ? "gather_depth" : whole ? "copy_depth" : "draw_depth_copy",
+    // Resolve a single rendered D32S8 surface with one unfiltered load of
+    // each plane. The existing depth/stencil shader writes full float depth
+    // and all eight stencil bits. Keep bit copies for other formats, mip
+    // chains, arrays and devices without pixel shader stencil export.
+    s_pso_entry *resolve = nullptr;
+    if (whole && d->stencil_reference && source != destination &&
+        source->internal_format == k_gpu_format_d32_sfloat_s8_uint &&
+        destination->internal_format == source->internal_format &&
+        (source->desc.usage & k_gpu_image_depth_stencil_attachment) &&
+        source->desc.view_type == k_gpu_view_2d && destination->desc.view_type == k_gpu_view_2d &&
+        source->desc.mip_levels == 1 && source->desc.array_layers == 1 &&
+        source->raw_view.descriptor != k_none && source->stencil_view.descriptor != k_none && destination->dsv != k_none)
+        resolve = copy_pass(d, k_copy_depth_stencil, format_of(destination->internal_format).format, 0);
+    s_timed_pass timer{begin_timing(d, gather ? "gather_depth" : resolve ? "draw_depth_resolve" :
+                                    whole ? "copy_depth" : "draw_depth_copy",
                                     first.width, first.height, destination->desc.format)};
     if (whole) {
+        if (resolve) {
+            image_state(d, source, k_state_shader_read);
+            image_state(d, destination, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+            flush_barriers(d, list);
+            const auto dsv = pool_cpu(&d->dsvs, destination->dsv);
+            list->lpVtbl->OMSetRenderTargets(list, 0, nullptr, 0, &dsv);
+            const int32_t w = (int32_t)first.width, h = (int32_t)first.height;
+            const int32_t constants[12] = { 0, 0, w, h, 0, 0, w, h };
+            if (copy_draw(d, list, resolve, &source->raw_view, &source->stencil_view, constants, { 0, 0, w, h }))
+                return;
+        }
         image_state(d, source, D3D12_RESOURCE_STATE_COPY_SOURCE);
         image_state(d, destination, D3D12_RESOURCE_STATE_COPY_DEST);
         flush_barriers(d, list);
