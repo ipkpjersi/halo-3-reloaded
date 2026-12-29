@@ -4,6 +4,7 @@
 #include "hlsl.h"
 #include "hlsl_text.h"
 #include "../../shaders/xenos_spirv_abi.h"
+#include "../../shaders/xenos_particle_layout.h"
 
 namespace xenos {
 
@@ -203,13 +204,26 @@ void hl_emit_vfetch(H *h, Instr *in) {
         if (h->c->vertex_elements[i].address == in->address) k = (int)i;
     if (k < 0) k = 31; // not in the patch list: element 31 (left unbound = zeros unless the device fills it)
     h->meta.vertex_elements = tmax(h->meta.vertex_elements, k + 1);
-    Str el = hl_tmp(h, "uint4", tfmt("xe_element[%d]", k));
+    Str element = tfmt("xe_element[%d]", k);
+    Str unpack = tfmt("xe_unpack[%d]", k);
+    const bool fixed = h->particle_layout && (u32)k < xe_particle_layout::fields;
+    if (fixed) {
+        const auto &e = xe_particle_layout::elements[k];
+        xe_vertex_unpack u;
+        float den[4];
+        xe_vertex_unpack_fill(e.format, e.flags, &u, den);
+        u.mode_flags |= xe_vertex_word_count(&u) << XE_VF_DXIL_WORDS_SHIFT;
+        element = tfmt("uint4(%du, %du, %du, %du)", e.stream, e.offset_bytes, e.format, e.flags);
+        unpack = tfmt("uint4(%du, %du, %du, %du)", u.layout, u.widths, u.mode_flags, u.exp_scale);
+    }
+    Str el = hl_tmp(h, "uint4", element);
     Str stream = hl_tmp(h, "uint", tfmt("%s.x & 15u", el));
     Str st = hl_tmp(h, "uint4", tfmt("xe_stream[%s]", stream));
     Str offset = hl_tmp(h, "uint", tfmt("%s.y", el));
     Str flags = hl_tmp(h, "uint", tfmt("%s.w", el));
     Str size = hl_tmp(h, "uint", tfmt("%s.z", st));
-    Str sw = hl_tmp(h, "uint", tfmt("%s.w", st));
+    Str sw = hl_tmp(h, "uint", fixed ? hl_ulit(xe_particle_layout::stride_endian[xe_particle_layout::elements[k].stream])
+                                     : tfmt("%s.w", st));
     Str stride = hl_tmp(h, "uint", tfmt("%s & 0xFFFFu", sw));
     Str endian = hl_tmp(h, "uint", tfmt("(%s >> 16u) & 3u", sw));
     // index from the source register
@@ -221,11 +235,11 @@ void hl_emit_vfetch(H *h, Instr *in) {
     if (h->dxil) {
         hl_vfetch_decode_fn(h);
         Str fast = hl_mesh_fetch(h, k, el, st, stream, idx, byte_addr, endian);
-        Str words = hl_tmp(h, "uint4", tfmt("xe_load_element(%s, %s, %s, %s, xe_unpack[%d])", stream, st, idx, byte_addr, k));
+        Str words = hl_tmp(h, "uint4", tfmt("xe_load_element(%s, %s, %s, %s, %s)", stream, st, idx, byte_addr, unpack));
         hl_open(h, "[branch] if (%s != 0u) {", endian);
         hl_line(h, "%s = xe_endian_swap(%s, %s);", words, words, endian);
         hl_close(h);
-        Str val = hl_tmp(h, "float4", tfmt("xe_vfetch_decode(%s, xe_unpack[%d], xe_denominator[%d])", words, k, k));
+        Str val = hl_tmp(h, "float4", tfmt("xe_vfetch_decode(%s, %s, xe_denominator[%d])", words, unpack, k));
         // Identity and the usual float2/float3 defaults need no dynamic component indexing.
         Str swizzle = hl_tmp(h, "uint", tfmt("(%s >> %du) & 4095u", flags, VF_SWIZZLE_SHIFT));
         hl_open(h, "[branch] if ((%s & %s) != 0u && %s != 0x688u) {", flags, hl_ulit(VF_HAS_SWIZZLE), swizzle);

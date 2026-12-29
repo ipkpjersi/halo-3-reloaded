@@ -3,6 +3,7 @@
 // library through port/data/data_crt.h; zlib through the port's own z_inflate* (port/sdk/runtime/zlib_shim.cpp).
 #include "shader_pack.h"
 #include "xenos_spirv_abi.h"
+#include "xenos_particle_layout.h"
 
 #include "../data/data_crt.h"
 
@@ -311,6 +312,20 @@ bool validate_v3(s_shader_pack *pack, uint32_t version)
             (x.model != k_shader_pack_xenos_vertex && x.model != k_shader_pack_xenos_tess_eval &&
              x.model != k_shader_pack_xenos_fragment && x.model != k_shader_pack_xenos_compute))
             return fail("shader pack: bad xenos entry");
+        if (x.flags & k_shader_pack_xenos_particle_layout_v1) {
+            const uint32_t variant = x.flags >> 16;
+            if (pack->module_format != SHADER_PACK_MODULE_FORMAT_DXIL || x.stage != k_shader_pack_stage_vertex ||
+                x.model != k_shader_pack_xenos_compute || !(x.flags & k_shader_pack_xenos_memexport) ||
+                !(x.flags & k_shader_pack_xenos_bounded_fetch) || x.element_count != xe_particle_layout::fields ||
+                ((uint64_t)x.hash_hi << 32 | x.hash_lo) != xe_particle_layout::update_hash ||
+                variant <= pack->root_signature_module || variant >= h->module_count || variant == x.module_index)
+                return fail("shader pack: invalid particle layout specialization");
+            for (uint32_t d = 0; d < x.def_count; ++d) {
+                const uint32_t reg = pack->xenos_defs[x.first_def + d].reg;
+                if (reg >= 160 && reg <= 180 && !(reg & 1))
+                    return fail("shader pack: literal overrides particle format");
+            }
+        }
         if (x.module_index < pack->opaque_count && pack->opaque_modules[x.module_index] != SHADER_PACK_NOT_FOUND &&
             (x.stage != k_shader_pack_stage_pixel || x.model != k_shader_pack_xenos_fragment ||
              !(x.color_outputs & 1) ||

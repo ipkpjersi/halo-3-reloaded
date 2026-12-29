@@ -211,6 +211,7 @@ static const u32 XENOS_FLAG_BDA = 32;
 static const u32 XENOS_FLAG_GUEST_GRID_MASK = 64;
 static const u32 XENOS_FLAG_DISPLAY_GRID_MASK = 128;
 static const u32 XENOS_FLAG_BOUNDED_FETCH = 256;
+static const u32 XENOS_FLAG_PARTICLE_LAYOUT_V1 = 512;
 
 void read_game_shaders(Microcode_Set *mc);
 void xenos_build(Microcode_Set *mc, isize maps);
@@ -222,7 +223,7 @@ struct Xenos_Tables {
     Buf xtable, textures, elements, defs, streams;
     u32 ntex, nel, ndef, nstream;
 };
-void xenos_table_row(Xenos_Tables *t, Strings *st, Microcode_Shader *s, xenos::Meta *m, isize module);
+void xenos_table_row(Xenos_Tables *t, Strings *st, Microcode_Shader *s, xenos::Meta *m, isize module, u32 particle = 0);
 // one manifest line's columns up to the memexport streams (no newline), shared by versions 3 and 4
 void xenos_manifest_row(Buf *mb, Microcode_Shader *s, xenos::Meta *m, isize module);
 

@@ -28,6 +28,7 @@
 #include "../../shaders/shader_pack.h"
 #include "../../shaders/managed_shader_abi.h"
 #include "../../shaders/xenos_spirv_abi.h"
+#include "../../shaders/xenos_particle_layout.h"
 #include "../../data/geometry_swap.h"
 #include "../../data/texture_convert.h"
 #include "material_detail.h"
@@ -340,6 +341,7 @@ struct s_shader_entry {
     uint32_t dedup_index;   // 0 unchecked, 1 no literals, otherwise index in g_xe_dedup_literals + 2
     s_shader_pack_xenos xenos_meta;
     s_gpu_pipeline *xenos_compute;
+    s_gpu_pipeline *xenos_particle;
     uint32_t shell_local_fetches; // point fetches of the current framebuffer row
     uint32_t shell_sized_fetches; // those of them normalized by c14.y, which must be the frame's height
     uint32_t shell_loop_mask;
@@ -7897,6 +7899,7 @@ void PORT_MS_ABI port_vk_shader_register(const void *object, uint32_t stage, con
     entry->xenos_cached = 0;
     entry->dedup_index = 0;
     entry->xenos_compute = 0;
+    entry->xenos_particle = 0;
     entry->reported = 0;
     entry->clips = 0;
     entry->pc_scanned = 0;
@@ -13505,6 +13508,7 @@ void xenos_shutdown()
         g_shaders.items[i].xenos_cached = 0;
         g_shaders.items[i].dedup_index = 0;
         g_shaders.items[i].xenos_compute = 0;
+        g_shaders.items[i].xenos_particle = 0;
     }
     memset(&g_xe_sys_cache, 0, sizeof(g_xe_sys_cache));
     g_pass_color_aliases_depth = false;
@@ -16939,9 +16943,12 @@ void xe_prewarm_shader(uint32_t xenos)
     if (g_prewarm.monitor == 0 || !shader_pack_get_xenos(g_pack, xenos, &meta))
         return;
     xe_replay_promote(xenos);
-    if (meta.model == 5) // compute: few, slow to compile, and never deferred (they export memory): first
-        xe_library_prewarm(xe_library(k_xe_part_compute, meta.module_index, 0, 0, 0), true);
-    else if (meta.model == 4 && g_xe_libraries_on) // fragment
+    if (meta.model == k_shader_pack_xenos_compute) {
+        // Warm just the likely layout. A different declaration still uses
+        // the original module on demand, with its own pipeline cache entry.
+        const uint32_t module = meta.flags & k_shader_pack_xenos_particle_layout_v1 ? meta.flags >> 16 : meta.module_index;
+        xe_library_prewarm(xe_library(k_xe_part_compute, module, 0, 0, 0), true);
+    } else if (meta.model == 4 && g_xe_libraries_on) // fragment
         xe_library_prewarm(xe_library(k_xe_part_fragment_shader, meta.module_index, 0, 0, 0));
     else if (meta.model == 0 && g_xe_libraries_on) // vertex
         xe_library_prewarm(xe_library(k_xe_part_pre_rasterization, k_xe_pipeline_vertex, meta.module_index, 0,
@@ -17366,7 +17373,7 @@ void xe_replay_promote(uint32_t xenos)
     prewarm_unlock();
 }
 
-constexpr uint64_t k_particle_update = 0x9b47717aa6a9df19ull, k_particle_spawn = 0xc9c5cf035d1f7f5bull;
+constexpr uint64_t k_particle_update = xe_particle_layout::update_hash, k_particle_spawn = 0xc9c5cf035d1f7f5bull;
 constexpr uint64_t k_water_factors = 0x18c3b2dc019d7b74ull;
 
 void xe_key_cache_load()
@@ -18257,14 +18264,14 @@ void xe_memexport_views_ranges(const s_shader_pack_xenos &cs, const s_shader_ent
 // A memexport vertex shader's compute pipeline (one per module: the same module makes the same pipeline). With the
 // pipeline prewarm, a worker compiled it when the shader was created (or is compiling it: waited for). Never deferred
 // (HALO3_PIPELINE_ASYNC): a skipped dispatch would lose the memory it exports.
-s_gpu_pipeline *xe_compute_pipeline(const s_shader_pack_xenos &cs, s_shader_entry *shader)
+s_gpu_pipeline *xe_compute_pipeline(const s_shader_pack_xenos &cs, uint32_t module, s_gpu_pipeline *&cached)
 {
-    if (shader->xenos_compute != 0)
-        return shader->xenos_compute;
+    if (cached != 0)
+        return cached;
     for (uint32_t i = 0; i < g_xe_compute.count; i++)
-        if (g_xe_compute.items[i].shader_index == cs.module_index)
-            return shader->xenos_compute = g_xe_compute.items[i].pipeline;
-    s_xe_library *library = xe_library(k_xe_part_compute, cs.module_index, 0, 0, 0);
+        if (g_xe_compute.items[i].shader_index == module)
+            return cached = g_xe_compute.items[i].pipeline;
+    s_xe_library *library = xe_library(k_xe_part_compute, module, 0, 0, 0);
     const long long started = pipeline_stats_begin();
     const long long first_use = g_frame_trace.on ? frame_stats_now() : 0;
     // the library's handle becomes the pipeline's (it owns it from now on)
@@ -18278,19 +18285,19 @@ s_gpu_pipeline *xe_compute_pipeline(const s_shader_pack_xenos &cs, s_shader_entr
     if (first_use && library) {
         char text[160];
         snprintf(text, sizeof(text), "ftrace compute: frame %u module %u worker %.2f ms first use %.2f ms\n",
-                 g_presented, cs.module_index, library->worker_ms, frame_stats_ms(first_use, frame_stats_now()));
+                 g_presented, module, library->worker_ms, frame_stats_ms(first_use, frame_stats_now()));
         port_write_error(text);
     }
     if (s_compute_entry *entry = g_xe_compute.push()) {
-        entry->shader_index = cs.module_index;
+        entry->shader_index = module;
         entry->pipeline = pipeline;
     } else if (pipeline != 0) {
         gpu_pipeline_destroy(g_gpu, pipeline);
         pipeline = 0;
     }
-    if (pipeline == 0)
+    if (pipeline == 0 && module == cs.module_index)
         report(cs.index ^ 0x78637069u, "Xenos compute pipeline creation failed (its dispatches are skipped)", cs.name);
-    return shader->xenos_compute = pipeline;
+    return cached = pipeline;
 }
 
 // ---- draws ----
@@ -18320,10 +18327,6 @@ void xenos_memexport_draw(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     s_xe_draw_textures textures = {};
     uint32_t linear_gamma_mask = 0;
     if (g_xe_abi6 && !xe_texture_set(draw.packet, metas, 1, &textures, &linear_gamma_mask))
-        return;
-    const bool trace_layout = g_frame_trace.on && !cs_entry->xenos_compute;
-    s_gpu_pipeline *pipeline = xe_compute_pipeline(cs, cs_entry);
-    if (pipeline == 0)
         return;
     [[clang::uninitialized]] xe_system sys;
     if (draw->clip_plane_enable == 0) {
@@ -18358,23 +18361,14 @@ void xenos_memexport_draw(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     const bool particle_update = !g_vk && export_slots && count && count <= 64 &&
                                  ((uint64_t)cs_entry->hash_hi << 32 | cs_entry->hash_lo) == k_particle_update;
     const bool particle_row = particle_update && g_gpu->caps.kind == k_gpu_backend_d3d12;
-    if (trace_layout && particle_row && cs.element_count == 11) {
-        for (uint32_t i = 0; i < cs.element_count; ++i) {
-            const auto &el = vf_ptr->element[i];
-            if (el.stream >= XE_D3D12_VERTEX_STREAMS) continue;
-            const auto &stream = vf_ptr->stream[el.stream];
-            uint32_t ea[4], step[4];
-            xe_float_register(g_shadows.vertex_float, cs, 160 + 2 * i, ea);
-            xe_float_register(g_shadows.vertex_float, cs, 161 + 2 * i, step);
-            char text[240];
-            snprintf(text, sizeof(text),
-                     "ftrace particle: field %u stream %u stride %08x offset %u format %u flags %08x words %u "
-                     "export %08x %08x %08x step %08x %08x\n", i, el.stream, stream.stride_endian,
-                     el.offset_bytes, el.format, el.flags, xe_vertex_word_count(&vf_ptr->unpack[i]),
-                     ea[1], ea[2], ea[3], step[0], step[1]);
-            port_write_error(text);
-        }
-    }
+    s_gpu_pipeline *pipeline = nullptr;
+    if (particle_row && (cs.flags & k_shader_pack_xenos_particle_layout_v1) &&
+        xe_particle_layout::matches(*vf_ptr, g_shadows.vertex_float))
+        pipeline = xe_compute_pipeline(cs, cs.flags >> 16, cs_entry->xenos_particle);
+    if (!pipeline)
+        pipeline = xe_compute_pipeline(cs, cs.module_index, cs_entry->xenos_compute);
+    if (!pipeline)
+        return;
     if (!g_vk && !particle_row)
         gpu_cmd_memory_barrier(g_gpu);
     if (!xe_bind(pipeline, draw.packet, &sys, &cs, 0, vf_ptr, g_vk ? 0 : stream_views, textures, *live, vf_gen, 0,

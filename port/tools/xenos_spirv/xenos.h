@@ -672,6 +672,7 @@ Array<u32> helper_rect_tess(u32 locations, u32 version = SPIRV_VERSION_1_6);
 struct HLSL_Result {
     Str text;
     Str opaque_text; // optional DXIL variant with only the host alpha test omitted
+    Str particle_text; // optional DXIL variant for the checked particle layout
     Str profile;
     Meta meta;
     Str error;

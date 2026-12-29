@@ -20,6 +20,7 @@
 // in source order (C++ leaves the order of argument evaluation open).
 #define TOOL_LIBRARY // a library of the tools that link it (shaderpack): no entry point here
 #include "hlsl.h"
+#include "../../shaders/xenos_particle_layout.h"
 
 namespace xenos {
 
@@ -111,13 +112,14 @@ static bool hl_terminal_fork(H *h, bool emit) {
 
 // ---- entry ----
 
-HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil, u64 microcode_hash) {
+static HLSL_Result translate_hlsl_program(Container *c, Program *p, bool dxil, u64 microcode_hash, bool particle_layout) {
     HLSL_Result res = {};
     H *h = (H *)mem_zalloc(sizeof(H));
     h->c = c;
     h->p = p;
     h->stage = c->stage;
     h->dxil = dxil;
+    h->particle_layout = particle_layout;
     h->meta.param_gen = -1;
     h->model = exec_model(c, p);
     // This straight-line foliage shader transforms Texcoord0.xy by c99
@@ -261,6 +263,27 @@ HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil, u64 microcode_ha
     return res;
 }
 
+HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil, u64 microcode_hash) {
+    HLSL_Result r = translate_hlsl_program(c, p, dxil, microcode_hash, false);
+    if (!dxil || r.error.n || r.meta.model != Model_Compute || microcode_hash != xe_particle_layout::update_hash ||
+        c->vertex_elements.len != xe_particle_layout::fields)
+        return r;
+    for (const Float_Def &d : c->float_defs)
+        if (d.reg >= 160 && d.reg <= 180 && !(d.reg & 1)) return r;
+    // Only operands differ. Keep the original module and all its metadata
+    // for other layouts and hosts that do not recognise the variant.
+    auto fixed = translate_hlsl_program(c, p, dxil, microcode_hash, true);
+    if (fixed.error.n) r.error = fixed.error;
+    else {
+        r.particle_text = fixed.text;
+        fixed.meta.textures.free_all();
+        fixed.meta.memexport_streams.free_all();
+        fixed.meta.defs.free_all();
+        fixed.meta.elements.free_all();
+    }
+    return r;
+}
+
 // One-call entry, as translate_shader.
 HLSL_Result translate_shader_hlsl(Slice<u8> object, Slice<u8> physical, Stage stage, Guest_Grid guest_grid,
                                   bool dxil) {
@@ -277,7 +300,7 @@ HLSL_Result translate_shader_hlsl(Slice<u8> object, Slice<u8> physical, Stage st
         r.error = p.error;
     } else {
         p.guest_grid = guest_grid;
-        r = translate_hlsl(&c, &p, dxil, dxil && stage == Stage_Pixel ? fnv64a(physical.data, (size_t)physical.len) : 0);
+        r = translate_hlsl(&c, &p, dxil, dxil ? fnv64a(physical.data, (size_t)physical.len) : 0);
     }
     program_destroy(&p);
     container_destroy(&c);
@@ -311,6 +334,9 @@ Str hl_operand_raw(H *h, const Operand *o) {
             lit = tfmt("asfloat(uint4(0x%08Xu, 0x%08Xu, 0x%08Xu, 0x%08Xu))", d.value[0], d.value[1], d.value[2], d.value[3]);
         }
         if (lit.n != 0) return hl_tmp(h, "float4", lit);
+        if (h->particle_layout && o->reg >= 160 && o->reg <= 180 && !(o->reg & 1))
+            return hl_tmp(h, "float4", tfmt("float4(xe_c[%d].xy, asfloat(0x%08Xu), xe_c[%d].w)", o->reg,
+                                             xe_particle_layout::formats[(o->reg - 160) / 2], o->reg));
         return tfmt("xe_c[%d]", o->reg);
     }
     const char *base = o->rel == 2 ? "xe_a0" : "xe_aL.x";

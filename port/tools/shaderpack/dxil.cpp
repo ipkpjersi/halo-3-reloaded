@@ -35,6 +35,8 @@ struct Dxil_Result {
     Array<u32> spirv;
     Str text;
     Str opaque_text;
+    Str particle_text;
+    u32 particle;
     Str profile;
     xenos::Meta meta;
     Str error;
@@ -87,6 +89,8 @@ void dxil_translate_worker(Dxil_Pool *pool) {
         out.spirv = r.words;
         out.text = hr.text;
         out.opaque_text = hr.opaque_text;
+        out.particle_text = hr.particle_text;
+        out.particle = 0;
         out.profile = str_clone(hr.profile);
         out.meta = hr.meta;
         if (r.error.n > 0) {
@@ -410,6 +414,13 @@ void dxil_build(Microcode_Set *mc, isize maps) {
             opaque[r.module] = (u32)modules.add(r.opaque_text, r.profile, S("main"), afmt("opaque PS %d", r.module));
         }
         outfln("shaderpack %s: %d additional opaque pixel shaders", tag, modules.list.len - root_sig - 1);
+        // The original module remains the default for older readers. The
+        // optional variant index fits in the upper half of the entry flags.
+        for (Dxil_Result &r : pool.results) {
+            if (!r.particle_text.n || modules.list.len >= 65536) continue;
+            const isize index = modules.add(r.particle_text, r.profile, S("main"), afmt("particle CS %d", r.module));
+            if (index > root_sig) r.particle = (u32)index;
+        }
     }
 
     // compile
@@ -459,7 +470,10 @@ void dxil_build(Microcode_Set *mc, isize maps) {
     Strings st = {};
     intern(&st, S(""));
     Xenos_Tables t = {};
-    for (isize i : order) xenos_table_row(&t, &st, &mc->shaders[i], &pool.results[i].meta, pool.results[i].module);
+    for (isize i : order) {
+        Dxil_Result &r = pool.results[i];
+        xenos_table_row(&t, &st, &mc->shaders[i], &r.meta, r.module, r.particle);
+    }
     st.data.align4();
     Buf module_table = {}, blob = {};
     u32 blob_off = 0;

@@ -143,7 +143,7 @@ Array<isize> xenos_table_order(Microcode_Set *mc) {
     return order;
 }
 
-void xenos_table_row(Xenos_Tables *t, Strings *st, Microcode_Shader *s, xenos::Meta *m, isize module) {
+void xenos_table_row(Xenos_Tables *t, Strings *st, Microcode_Shader *s, xenos::Meta *m, isize module, u32 particle) {
     u32 flags = 0;
     if (m->kills) flags |= XENOS_FLAG_KILLS;
     if (m->memexport) flags |= XENOS_FLAG_MEMEXPORT;
@@ -156,6 +156,7 @@ void xenos_table_row(Xenos_Tables *t, Strings *st, Microcode_Shader *s, xenos::M
     // Earlier DXIL packs may read four words even for a one-word field.
     if (opts.dxil && !opts.dxbc && !opts.glsl && m->model == xenos::Model_Compute)
         flags |= XENOS_FLAG_BOUNDED_FETCH;
+    if (particle) flags |= XENOS_FLAG_PARTICLE_LAYOUT_V1 | (particle << 16);
     Buf &x = t->xtable;
     x.put32((u32)s->hash);
     x.put32((u32)(s->hash >> 32));

@@ -67,6 +67,8 @@ int main()
         uint32_t extension[3];
         s_shader_pack_file_module modules[4];
         s_shader_pack_file_xenos ps;
+        s_shader_pack_file_xenos_element elements[11];
+        s_shader_pack_file_xenos_def literal;
         uint32_t strings;
     } f = {};
     auto &h = f.header.v3;
@@ -133,4 +135,62 @@ int main()
     check(false);
     f.header.module_format = SHADER_PACK_MODULE_FORMAT_DXBC;
     check(true);
+
+    // Older packs have no particle variant. New ones must identify the
+    // correct compute program and a separate module after the helpers.
+    f.header.module_format = SHADER_PACK_MODULE_FORMAT_DXIL;
+    f.extension[1] = 1;
+    f.extension[2] = SHADER_PACK_NOT_FOUND;
+    h.element_count = f.ps.element_count = xe_particle_layout::fields;
+    h.element_offset = offsetof(fixture, elements);
+    f.ps.stage = k_shader_pack_stage_vertex;
+    f.ps.model = k_shader_pack_xenos_compute;
+    f.ps.hash_hi = uint32_t(xe_particle_layout::update_hash >> 32);
+    f.ps.hash_lo = uint32_t(xe_particle_layout::update_hash);
+    f.ps.flags = k_shader_pack_xenos_memexport | k_shader_pack_xenos_bounded_fetch;
+    check(true);
+    f.ps.flags |= k_shader_pack_xenos_particle_layout_v1 | (3u << 16);
+    check(true);
+    f.ps.flags ^= 1u << 16;
+    check(false);
+    f.ps.flags ^= 1u << 16;
+    ++f.ps.hash_lo;
+    check(false);
+    --f.ps.hash_lo;
+    h.def_count = f.ps.def_count = 1;
+    h.def_offset = offsetof(fixture, literal);
+    f.literal.reg = 160;
+    check(false);
+    f.literal.reg = 161;
+    check(true);
+
+    xe_vertex_fetch fetch = {};
+    float constants[256 * 4] = {};
+    using namespace xe_particle_layout;
+    memcpy(fetch.element, elements, sizeof(elements));
+    for (unsigned i = 0; i < 2; ++i) fetch.stream[i].stride_endian = stride_endian[i];
+    for (unsigned i = 0; i < fields; ++i) memcpy(constants + (160 + 2 * i) * 4 + 2, &formats[i], 4);
+    assert(matches(fetch, constants) && !matches(fetch, nullptr));
+    for (unsigned i = 0; i < fields; ++i) {
+        auto &e = fetch.element[i];
+        for (auto ptr : {&e.stream, &e.offset_bytes, &e.format, &e.flags}) {
+            ++*ptr;
+            assert(!matches(fetch, constants));
+            --*ptr;
+        }
+        const auto c = (160 + 2 * i) * 4;
+        constants[c] = constants[c + 1] = constants[c + 3] = 1.0f;
+        assert(matches(fetch, constants));
+        constants[c + 2] = 0.0f;
+        assert(!matches(fetch, constants));
+        memcpy(constants + c + 2, &formats[i], 4);
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        fetch.stream[i].size_bytes = 17;
+        fetch.stream[i].address_lo = 28;
+        assert(matches(fetch, constants));
+        fetch.stream[i].stride_endian ^= 0x10000;
+        assert(!matches(fetch, constants));
+        fetch.stream[i].stride_endian ^= 0x10000;
+    }
 }

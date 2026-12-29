@@ -75,6 +75,17 @@ static void shared_loop_exit() {
     assert(str_contains(legacy.text, "p2101010"));
     assert(write_entire_file(S("pack-dxil.hlsl"), loop.text));
     assert(write_entire_file(S("pack-reference.hlsl"), legacy.text));
+    const u64 update_hash = 0x9b47717aa6a9df19ull;
+    assert(!translate_hlsl(&c, &p, true, update_hash).particle_text.n);
+    c.vertex_elements.resize(11);
+    assert(translate_hlsl(&c, &p, true, update_hash).particle_text.n);
+    assert(!translate_hlsl(&c, &p, true, update_hash + 1).particle_text.n);
+    assert(!translate_hlsl(&c, &p, false, update_hash).particle_text.n);
+    Float_Def def = {};
+    def.reg = 180;
+    c.float_defs.push(def);
+    assert(!translate_hlsl(&c, &p, true, update_hash).particle_text.n);
+    c.float_defs.len = c.vertex_elements.len = 0;
     p.cf[5].address = 10; // exits the loop
     assert(str_contains(translate_hlsl(&c, &p, true).text, "switch (xe_pc)"));
     p.cf[5].address = 9;
