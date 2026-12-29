@@ -123,6 +123,23 @@ int main() {
     assert(!product.error.n && str_contains(product.text, "select(min(abs("));
     assert(!str_contains(translate_hlsl(&c, &p).text, "select(min(abs("));
     assert(write_entire_file(S("product.hlsl"), product.opaque_text));
+    {
+        Container vc = {};
+        vc.stage = p.stage = Stage_Vertex;
+        vc.vertex_elements.resize(11);
+        p.memexport = true;
+        auto &addr = p.instrs[0].alu;
+        addr.vec_op = Vec_Mad;
+        addr.vec_dest = EXPORT_ADDRESS;
+        addr.vec_src[2].reg = 160;
+        for (unsigned j = 0; j < 4; ++j) addr.vec_src[2].swizzle[j] = j;
+        auto update = translate_hlsl(&vc, &p, true, 0x9b47717aa6a9df19ull);
+        assert(!update.error.n && str_contains(update.particle_text, "asfloat(0x4B072602u)"));
+        assert(str_contains(update.particle_text, " = or(") && !str_contains(update.text, " = or("));
+        assert(str_contains(update.text, "select(min(abs("));
+        p.stage = Stage_Pixel;
+        p.memexport = false;
+    }
     p.instrs[0] = out;
     auto original_only = [&] {
         auto r = translate_hlsl(&c, &p, true);

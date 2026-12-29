@@ -366,11 +366,11 @@ static Str hl_operand_scalar(H *h, Str raw, const Operand *o, int k) {
 
 // Xenos multiplication: 0 * anything (including inf / NaN) = +0. DXIL FMin, like SPIR-V NMin,
 // returns the non-NaN operand if only one input is NaN. Other HLSL targets keep both tests.
-static Str hl_xmul(H *h, int n, Str a, Str x, bool exact = true) {
+static Str hl_xmul(H *h, int n, Str a, Str x, bool exact = true, bool fold_zero = false) {
     const char *ty = hl_vtype(n);
     Str prod = hl_tmp(h, ty, tfmt("%s * %s", a, x));
     if (!exact) return prod;
-    if (h->dxil)
+    if (h->dxil && !fold_zero)
         return hl_tmp(h, ty, tfmt("select(min(abs(%s), abs(%s)) == 0.0, %s, %s)", a, x, hl_splat(n, 0), prod));
     if (n == 1) return hl_tmp(h, ty, tfmt("((%s == 0.0) || (%s == 0.0)) ? 0.0 : %s", a, x, prod));
     Str z = hl_tmp(h, str_cstr(tfmt("bool%d", n)), tfmt("or(%s == 0.0, %s == 0.0)", a, x));
@@ -770,7 +770,11 @@ static Str hl_vector_op(H *h, Alu *a, const Str s[3]) {
     case Vec_Add: return hl_tmp(h, "float4", tfmt("%s + %s", s[0], s[1]));
     case Vec_Mul: return hl_xmul(h, 4, s[0], s[1], zero_rule(defs, &a->vec_src[0], &a->vec_src[1]));
     case Vec_Mad: {
-        Str m = hl_xmul(h, 4, s[0], s[1], zero_rule(defs, &a->vec_src[0], &a->vec_src[1]));
+        // The address MAD multiplies the format lane by a literal zero.
+        // Separate zero comparisons let DXC fold it even with strict NaN
+        // handling, so only the checked format's packer remains live.
+        const bool address = h->particle_layout && a->is_export && a->vec_dest == EXPORT_ADDRESS;
+        Str m = hl_xmul(h, 4, s[0], s[1], zero_rule(defs, &a->vec_src[0], &a->vec_src[1]), address);
         return hl_tmp(h, "float4", tfmt("%s + %s", m, s[2]));
     }
     case Vec_Max: return hl_cmp_select(h, 4, ">=", s[0], s[1], s[0], s[1]);
