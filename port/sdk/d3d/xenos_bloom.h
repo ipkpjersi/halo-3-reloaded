@@ -14,6 +14,13 @@ static inline bool xe_bloom_target(uint32_t target)
     return target >= 30 && target <= 41;
 }
 
+// The first two DX12 bloom reductions also fill aux_star (26, four layouts).
+// These graphics-only targets do not require a storage view to skip a restore.
+static inline bool xe_bloom_overwrite_target(uint32_t target, bool dx12)
+{
+    return xe_bloom_target(target) || (dx12 && target >= 26 && target <= 29);
+}
+
 // Only a DrawVerticesUP rectangle matching draw_fullscreen_quad can replace
 // every pixel. Check the viewport and pixel centres even on split-screen targets.
 static inline bool xe_bloom_fullscreen(const s_port_vk_draw &draw, const s_port_vk_stream &v,

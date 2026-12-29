@@ -744,6 +744,7 @@ struct s_frame_stats {
     double gpu_ms;               // the window's GPU frame times (timestamps; frames that had one)
     uint32_t gpu_frames;
     uint32_t float_exchanges, float_restores, bloom_overwrites, shadow_exchanges;
+    uint32_t pwl_overwrites;
     float *intervals;            // [g_frame_stats_window] milliseconds
 };
 s_frame_stats g_frame_stats;
@@ -2290,6 +2291,11 @@ void frame_stats_present_begin(long long now)
         port_write_error(text);
         s.float_exchanges = s.float_restores = s.bloom_overwrites = 0;
     }
+    if (s.pwl_overwrites) {
+        snprintf(text, sizeof(text), "frame stats: %u full PWL overwrites of snapshots\n", s.pwl_overwrites);
+        port_write_error(text);
+        s.pwl_overwrites = 0;
+    }
     if (s.shadow_exchanges) {
         snprintf(text, sizeof(text), "frame stats: %u whole shadow maps handed to textures\n", s.shadow_exchanges);
         port_write_error(text);
@@ -2896,10 +2902,10 @@ void finish_resolve_conversion(s_gpu_image *image)
 
 static void trace_bloom_snapshot(const s_target_entry *target, const char *action)
 {
-    if (target->host_format != k_gpu_format_r16g16b16a16_sfloat) return;
     char text[144];
-    snprintf(text, sizeof(text), "bloom: %s rt %u %ux%u snapshot %u\n", action, target->logical_target,
-             target->host_width, target->host_height, target->snapshot_texture);
+    snprintf(text, sizeof(text), "%s: %s rt %u %ux%u snapshot %u\n",
+             target->host_format == k_gpu_format_r16g16b16a16_sfloat ? "bloom" : "colour",
+             action, target->logical_target, target->host_width, target->host_height, target->snapshot_texture);
     port_write_error(text);
 }
 
@@ -3645,10 +3651,22 @@ void logical_sync_owner(s_target_entry *entry)
                texel_layout(entry->d3d_format) == k_xenos_format_8_8_8_8 &&
                format_is_gamma(owner->d3d_format) != format_is_gamma(entry->d3d_format)) {
         // One logical target viewed through the other color space (8_8_8_8_GAMMA <-> 8_8_8_8): linearize/encode PWL.
-        restore_color_snapshot(entry);
-        if (!xe_layout_call(gpu_cmd_convert_pwl, g_gpu, from, entry->image, format_is_gamma(owner->d3d_format) ? 1u : 0u))
+        // Both DX12 conversion paths cover the smaller of the two extents.
+        // For a whole replacement, leave the snapshot intact until the
+        // conversion is recorded. A failed conversion still needs its pixels.
+        const bool replace = entry->snapshot_texture && g_gpu->caps.kind == k_gpu_backend_d3d12 &&
+                             from && from != entry->image && entry->host_width == owner->host_width &&
+                             entry->host_height == owner->host_height && !owner->msaa && !entry->msaa;
+        if (!replace) restore_color_snapshot(entry);
+        if (!xe_layout_call(gpu_cmd_convert_pwl, g_gpu, from, entry->image, format_is_gamma(owner->d3d_format) ? 1u : 0u)) {
+            if (replace) restore_color_snapshot(entry);
             report(owner->host_format * 0x10001u ^ entry->host_format ^ 0x70776cu,
                    "a logical target view between gamma and linear 8_8_8_8 the device cannot convert (not carried)");
+        } else if (replace) {
+            if (g_frame_stats_window) ++g_frame_stats.pwl_overwrites;
+            if (g_presented == g_bloom_trace_frame) trace_bloom_snapshot(entry, "PWL overwrite");
+            unlink_color_snapshot(entry);
+        }
     } else if (!owner->depth && !entry->depth && owner_bytes == entry_bytes && owner_bytes != 0) {
         report(owner->host_format * 0x10001u ^ entry->host_format, "a logical target view between two formats copied by value");
         gpu_cmd_copy_image(g_gpu, from, 0, 0, owner->width * os, owner->height * os,
@@ -18449,7 +18467,7 @@ bool xe_graphics_pipeline(s_xe_pipeline_fast_cache &cache, const s_xe_rows_memo 
     return cache.pipeline != 0;
 }
 
-// These seven retail pairs all fetch Position0.xy unchanged and export one
+// These retail pairs all fetch Position0.xy unchanged and export one
 // color unconditionally. Only the exact DrawVerticesUP screen rectangle with
 // D3D integer pixel centers covers the right and bottom sample of odd extents.
 static bool bloom_shader_pair(const s_shader_entry &vs, const s_shader_entry &ps)
@@ -18464,6 +18482,8 @@ static bool bloom_shader_pair(const s_shader_entry &vs, const s_shader_entry &ps
     case 0xf65766a3a32882c2ull: return p == 0xa945c48bb5adbdebull; // LDR variant
     case 0xd1f3fe5c30902d90ull: return p == 0x7172237315bd1e7dull; // bloom_add_alpha1
     case 0x9fa07c779d717fe9ull: return p == 0x6e18e399ae6acb82ull; // downsample_4x4_gaussian
+    case 0x7fcf0b8ff80ce96aull: // downsample_4x4_block, same translated VS as the two bloom reductions
+        return g_gpu->caps.kind == k_gpu_backend_d3d12 && p == 0x9d3b8f4b6acbb1d0ull;
     default: return false;
     }
 }
@@ -18473,7 +18493,7 @@ static void trace_bloom_draw(s_draw_geometry draw, s_shader_entry *vs, s_shader_
                              uint32_t primitive, uint32_t indexed, uint32_t start, uint32_t count, bool accepted)
 {
     const auto *t = g_bound_color[0];
-    if (!t || t->host_format != k_gpu_format_r16g16b16a16_sfloat) return;
+    if (!t || (t->host_format != k_gpu_format_r16g16b16a16_sfloat && !t->snapshot_texture)) return;
     const auto &rs = draw->state;
     const auto &v = draw.stream(0);
     const auto *e = static_cast<const s_xenos_d3d_vertex_element *>(draw.declaration());
@@ -18484,11 +18504,12 @@ static void trace_bloom_draw(s_draw_geometry draw, s_shader_entry *vs, s_shader_
             memcpy(pos[i], static_cast<const uint8_t *>(v.data) + i * v.stride, sizeof(pos[i]));
     char line[768];
     snprintf(line, sizeof(line),
-             "bloom: rt %u %ux%u scale %u msaa %u snapshot %u slots %u depth %d clear %u sync %d query %d export %d "
+             "%s: rt %u %ux%u scale %u msaa %u snapshot %u slots %u depth %d clear %u sync %d query %d export %d "
              "vs %08x%08x ps %08x%08x known %d opaque %d primitive %u indexed %u start %u count %u "
              "write %x blend %x alpha %u scissor %u z %u stencil %u cull %u clip %u fill %u "
              "viewport %.2f %.2f %.2f %.2f center %.2f shift %d %d "
              "override %d key %d endian %u stride %u offset %u bytes %u type %x declaration %u/%u/%u/%u/%u xy %.8f %.8f %.8f %.8f %.8f %.8f overwrite %d\n",
+             t->host_format == k_gpu_format_r16g16b16a16_sfloat ? "bloom" : "colour",
              t->logical_target, t->host_width, t->host_height, t->scale, t->msaa, t->snapshot_texture, slots,
              !!g_bound_depth, t->pending_clear_flags, logical_needs_sync(t), !!g_active_query, !!g_export.base,
              vs->hash_hi, vs->hash_lo, ps ? ps->hash_hi : 0, ps ? ps->hash_lo : 0, ps && bloom_shader_pair(*vs, *ps),
@@ -18548,7 +18569,7 @@ static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs,
     }();
     auto *t = g_bound_color[0];
     if (!enabled || !can_exchange_float_targets() || !t || !t->snapshot_texture || slots != 1 || g_bound_depth ||
-        !xe_bloom_target(t->logical_target) ||
+        !xe_bloom_overwrite_target(t->logical_target, g_gpu->caps.kind == k_gpu_backend_d3d12) ||
         t->scale != 1 || t->msaa || t->host_format != k_gpu_format_r16g16b16a16_sfloat ||
         t->pending_clear_flags || logical_needs_sync(t) || g_active_query || g_export.base ||
         tracing() || resolve_dumping() || g_present_resolve >= 0)

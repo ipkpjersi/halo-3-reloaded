@@ -1,4 +1,4 @@
-// Run from dxil_opaque.py. Match the three Guardian bloom levels at 960x540.
+// Run from dxil_opaque.py. Cover Guardian at 960x540 and Sierra 117 at 2560x1440.
 #include "../../sdk/runtime/port_abi.h"
 #include "../../sdk/d3d/xenos_bloom.h"
 #include <assert.h>
@@ -6,7 +6,7 @@
 
 static void check_level(uint32_t target, uint32_t width, uint32_t height)
 {
-    assert(xe_bloom_target(target));
+    assert(xe_bloom_overwrite_target(target, true));
     s_port_vk_draw draw = {};
     draw.state.color_write_enable[0] = 15;
     draw.state.blend_control[0] = 0x10001;
@@ -46,6 +46,8 @@ static void check_level(uint32_t target, uint32_t width, uint32_t height)
 
 int main()
 {
+    check_level(26, 640, 360);
+    check_level(30, 284, 160);
     check_level(30, 240, 135);
     check_level(34, 60, 34);
     check_level(38, 15, 8);
@@ -55,6 +57,10 @@ int main()
         }
     }
     assert(!xe_bloom_target(29)); // aux_star
+    for (unsigned target = 0; target < 64; ++target) {
+        assert(xe_bloom_overwrite_target(target, false) == xe_bloom_target(target));
+        assert(xe_bloom_overwrite_target(target, true) == (target >= 26 && target <= 41));
+    }
     assert(!xe_bloom_target(42)); // exposure
     assert(!xe_bloom_target(~0u));
 }
