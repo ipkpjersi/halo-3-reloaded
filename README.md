@@ -180,6 +180,8 @@ With the game closed and setup complete, choose **Import 360 content** on Window
 
 Start the game and sign in to import Forge maps, game variants and screenshots. Xbox 360 films and clips can be copied but may appear damaged in Theater and cannot be played. See [Xbox 360 save imports](MODDING.md#xbox-360-save-imports) for supported files and profile behaviour.
 
+If some saves are missing from a large collection, turn on **Settings → Gameplay / HUD → Expanded Save Catalogue** and restart the game. This raises the per-profile limit from 151 to 2,048 items. Built-in maps and game types have their own menu space when enabled. Turning the setting off leaves your files intact.
+
 ### Xbox 360 Forge maps
 
 Put an original Xbox 360 Halo 3 `usermap…` save or a plain Forge `.blf` in **`forge/` inside your Halo 3 data folder**, then restart and choose the variant in Forge or Custom Games. The game extracts a `.blf` beside the original save automatically. Install its base map first. **Save As** creates a single big-endian `.blf` you can share. See [Forge map locations and formats](MODDING.md#xbox-360-forge-maps).

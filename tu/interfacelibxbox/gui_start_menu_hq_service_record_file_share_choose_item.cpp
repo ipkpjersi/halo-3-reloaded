@@ -451,7 +451,7 @@ void c_gui_content_item_datasource::update_enumeration()
     if (!content_catalogue_has_storage_device(catalogue) || !catalogue->m_flags.test(c_content_catalogue::_enumeration_completed_bit))
         return;
     for (long item_index = content_catalogue_first_content_item_index(catalogue);
-        item_index != -1 && m_content_item_count < NUMBEROF(m_content_items);
+        item_index != -1 && m_content_item_count < SAVED_ITEM_LIST_CAPACITY(m_content_items);
         item_index = content_catalogue_next_content_item_index(catalogue, item_index))
     {
         s_saved_game_item_metadata metadata;

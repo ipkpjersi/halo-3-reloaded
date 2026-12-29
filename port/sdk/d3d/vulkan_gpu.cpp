@@ -493,6 +493,7 @@ void op_get_stats(const s_gpu_backend *gpu, s_gpu_stats *out)
     out->memory_allocations = v->memory_allocations;
     out->buffers_reused = v->buffers_reused;
     out->gpu_frame_ms = v->gpu_frame_ms;
+    out->slot_wait_us = v->slot_wait_us;
     out->frame_serial = v->frame_serial;
     out->timed_serial = v->timed_serial;
     out->timed_pass = v->timed_pass;
@@ -508,6 +509,21 @@ void op_get_stats(const s_gpu_backend *gpu, s_gpu_stats *out)
     out->barriers = b.barriers;
     out->transitions_skipped = b.transitions_skipped;
     out->memory_failures = __atomic_load_n(&v->memory_failures, __ATOMIC_RELAXED);
+    // Reuse the allocator's last budget sample, including allocations made
+    // since then. Only dedicated memory can retain idle texture conversions.
+    out->local_used_mib = out->local_budget_mib = 0;
+    out->pooled_kib = out->gpu_upload_rings = 0;
+    if (gpu->caps.dedicated_memory && v->vram_budget_percent) {
+        for (uint32_t i = 0; i < v->memory_properties.memoryHeapCount; ++i) {
+            if (!(v->memory_properties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT))
+                continue;
+            const uint32_t budget = (uint32_t)((v->budget_heap[i] / 100u * v->vram_budget_percent) >> 20);
+            if (budget > out->local_budget_mib) {
+                out->local_budget_mib = budget;
+                out->local_used_mib = (uint32_t)((v->budget_usage[i] + v->budget_added[i]) >> 20);
+            }
+        }
+    }
 }
 
 int op_rendering(const s_gpu_backend *gpu, uint32_t *out_width, uint32_t *out_height)
@@ -1546,6 +1562,14 @@ extern "C" gpu_result vulkan_gpu_backend_create(const s_gpu_backend_create_info 
     caps.pipeline_library = device.pipeline_library;
     caps.pipeline_library_fast_link = device.pipeline_library_fast_link;
     caps.scene_effects = 1;
+    caps.dedicated_memory = self->vk->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    if (self->vk->storage_extended_formats) {
+        VkFormatProperties properties = {};
+        self->vk->vk.vkGetPhysicalDeviceFormatProperties(self->vk->physical_device, VK_FORMAT_R16G16_SFLOAT,
+                                                         &properties);
+        const VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+        caps.compact_ao = (properties.optimalTilingFeatures & needed) == needed;
+    }
     caps.dynamic_draw_state = device.dynamic_draw_state;
     caps.max_stage_samplers = limits.maxPerStageDescriptorSamplers < limits.maxDescriptorSetSamplers
                                   ? limits.maxPerStageDescriptorSamplers : limits.maxDescriptorSetSamplers;

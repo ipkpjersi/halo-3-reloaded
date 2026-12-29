@@ -21,6 +21,13 @@ jobs:
             & ".\$test.exe"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
+      - name: Check shared Vulkan and DirectX shader translation
+        shell: pwsh
+        run: |
+          $sources = (Get-ChildItem -Path port/tools/xenos_spirv -Filter '*.cpp').FullName
+          clang++ -std=c++17 -D_CRT_SECURE_NO_WARNINGS -fno-exceptions -fno-rtti -ffp-contract=off -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter -Iport/tools/xenos_spirv port/tools/tests/xenos_shared_opt.cpp $sources -o xenos_shared_opt.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\xenos_shared_opt.exe
       - name: Check campaign and multiplayer event lookup
         run: python -B port/tools/tests/campaign_events.py
       - name: Check bot navigation, decision making and local recording
@@ -105,6 +112,10 @@ jobs:
           clang++ -std=c++17 -Wall -Wextra -Werror port/tools/tests/variable_refresh.cpp -o variable_refresh.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\variable_refresh.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          clang++ -std=c++17 -Wall -Wextra -Werror port/tools/tests/pipeline_prewarm.cpp -o pipeline_prewarm.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\pipeline_prewarm.exe
       - name: Check shared Zoom and Vehicle Boost inputs
         run: |
           clang -Wall -Wextra -Werror port/tools/tests/kbm_shared.c port/sdk/input/kbm_bindings.c port/sdk/input/kbm_context.c -o kbm_shared.exe
@@ -119,6 +130,8 @@ jobs:
       - name: Check Xbox 360 packages and Forge saves
         run: |
           python -B port/tools/tests/forge_maps.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B port/tools/tests/saved_catalogue.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B port/tools/tests/shader_packages.py
       - name: Recover interrupted campaign checkpoint writes

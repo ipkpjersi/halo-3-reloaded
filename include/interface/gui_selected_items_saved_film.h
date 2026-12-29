@@ -8,6 +8,7 @@
 #include "interface/gui_selected_item_metadata.h"
 #include "tag_files/file_reference.h"
 #include "saved_games/saved_game_collect_files.h"
+#include "saved_games/saved_item_list.h"
 #include "interface/gui_data.h"
 #include "interface/gui_simple_selected_item.h"
 #include "memory/static_arrays.h"
@@ -51,7 +52,7 @@ protected:
  virtual long get_current_item_count_internal();
 public:
  int unused;
- c_gui_saved_film_selected_item m_saved_films[151]; int m_saved_film_count,m_category,m_controller_index; bool m_enumeration_complete; c_autosave_queue_enumerator m_autosave_enumerator;
+ SAVED_ITEM_LIST(c_gui_saved_film_selected_item, m_saved_films); int m_saved_film_count,m_category,m_controller_index; bool m_enumeration_complete; c_autosave_queue_enumerator m_autosave_enumerator;
  c_gui_saved_film_subitem_datasource(int,int);
 
 };

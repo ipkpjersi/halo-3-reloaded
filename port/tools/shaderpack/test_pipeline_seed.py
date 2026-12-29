@@ -9,24 +9,26 @@ import zlib
 from pipeline_seed import build, fnv
 
 
-def capture(directory, name, extra=False):
+def capture(directory, name, extra=False, version=3):
     # Inserting an unrelated shader moves both table indices and module IDs.
     shaders = [(21, 0, 0), (42, 1, 4)]
     if extra:
         shaders.insert(0, (7, 1, 4))
     count = len(shaders)
     table = bytearray()
-    mapping = bytearray(struct.pack("<6I", 3, 5, count, count, 0, 0))
+    mapping = bytearray(struct.pack("<6I", version, 5, count, count, 0, 0))
     for i, (identity, stage, model) in enumerate(shaders):
         table.extend(struct.pack("<IIIBBBBIIIII24x", identity, 1, i, stage, model, 0, 0, 0, 0, 0, 4, 0))
         mapping.extend(struct.pack("<7I", i, stage, model, 0, 0, 0, 4) + b"test\0")
+    extension = struct.pack("<4sII", b"DXIL", 0xffffffff, 0xffffffff) if version == 4 else b""
+    size = 104 + len(extension)
     header = [0] * 26
-    header[:9] = [0x50533348, 3, 104, 104 + len(table) + 5, 5, count, 0, count, 104]
-    header[17:19] = [5, 104 + len(table)]
+    header[:9] = [0x50533348, version, size, size + len(table) + 5, 5, count, 0, count, size]
+    header[17:19] = [5, size + len(table)]
     table.extend(b"test\0")
     header[20:22] = [header[3], zlib.crc32(table)]
     pack, keys = directory / (name + ".pack.tmp"), directory / (name + ".keys")
-    pack.write_bytes(struct.pack("<26I", *header) + table)
+    pack.write_bytes(struct.pack("<26I", *header) + extension + table)
     # The same geometry helper and no-pixel-shader variant on the two packs.
     entries = b"".join(struct.pack("<4I308x", count - 2, pixel, 0x80000001, count + 11)
                        for pixel in (count - 1, 0xffffffff))
@@ -35,6 +37,32 @@ def capture(directory, name, extra=False):
 
 
 class PipelineSeedTest(unittest.TestCase):
+    def test_dxil_and_vulkan_share_portable_entries_but_not_pack_indices(self):
+        with TemporaryDirectory() as tmp:
+            vk = capture(Path(tmp), "vk")
+            dx = capture(Path(tmp), "dx", version=4)
+            remapped = capture(Path(tmp), "remapped", extra=True, version=4)
+            self.assertEqual(build([dx]), build([vk]))
+            self.assertEqual(build([vk, dx, remapped]), build([vk]))
+            with self.assertRaisesRegex(ValueError, "requires pack"):
+                build([(dx[0], vk[1])])
+
+    def test_dxil_header_and_key_bounds(self):
+        with TemporaryDirectory() as tmp:
+            pack, keys = capture(Path(tmp), "dx", version=4)
+            raw = pack.read_bytes()
+            for invalid in (raw[:105], raw[:104] + b"DXBC" + raw[108:]):
+                pack.write_bytes(invalid)
+                with self.assertRaisesRegex(ValueError, "v4 DXIL"):
+                    build([(pack, keys)])
+            pack.write_bytes(raw)
+            payload = bytearray(keys.read_bytes())
+            struct.pack_into("<I", payload, 28, 2)
+            struct.pack_into("<I", payload, 20, fnv(payload[24:]))
+            keys.write_bytes(payload)
+            with self.assertRaisesRegex(ValueError, "invalid shader indices"):
+                build([(pack, keys)])
+
     def test_remaps_and_deduplicates(self):
         with TemporaryDirectory() as tmp:
             a = capture(Path(tmp), "base")

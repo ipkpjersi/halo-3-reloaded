@@ -321,7 +321,7 @@ void c_gui_map_subitem_selectable_item_datasource::update_autosave_enumeration(l
     while (m_autosave_enumerator.are_items_available() && m_autosave_enumerator.dequeue_item(&item)) {
         if (item.state != s_saved_game_item_enumeration_data::_item_state_ready)
             continue;
-        if (m_map_count >= 151)
+        if (m_map_count >= SAVED_ITEM_LIST_CAPACITY(m_maps))
             continue;
         s_ui_saved_game_item_metadata metadata;
         ui_saved_game_item_metadata_set(&metadata, &item.metadata);
@@ -413,7 +413,7 @@ void c_gui_map_subitem_selectable_item_datasource::update_content_enumeration(lo
         if (content_catalogue_has_storage_device(session) && (unsigned char)((session->m_flags.value >> c_content_catalogue::_enumeration_completed_bit) & 1))
         {
             int handle = content_catalogue_first_content_item_index(session);
-            while (handle != -1 && m_map_count < 151)
+            while (handle != -1 && m_map_count < SAVED_ITEM_LIST_CAPACITY(m_maps))
             {
                 s_saved_game_item_metadata metadata;
                 s_file_reference file;
@@ -493,6 +493,10 @@ bool c_gui_map_subitem_selectable_item_datasource::initialize(long name, e_map_i
     m_enumeration_map_id = map_id;
     m_map_count = 0;
     m_controller_index = controller_index;
+#if defined(HALO3_64BIT) && (!defined(_XBOX) || defined(__clang__))
+    if (!m_maps.initialize(map_id == -1 ? 0 : 1))
+        return false;
+#endif
     bool success = true;
     if (map_id != -1)
     {

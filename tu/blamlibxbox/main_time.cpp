@@ -243,10 +243,15 @@ void main_time_throttle(__int64 target_display_vblank_index)
 }
 
 #if !defined(_XBOX) || defined(__clang__)
+// Main thread only. A resource or zone update between polling input and
+// main_time_update can reset the game clock to the blank we just waited for.
+static __int64 g_waited_vblank;
+
 // Above 30 frames a second, waits here for the blank main_time_update would otherwise wait for once input has been
 // read, so a frame uses input read after the wait and not up to a whole frame before it. True if it waited.
 bool main_time_wait_for_frame()
 {
+    g_waited_vblank = 0;
     bool waited = false;
     while (port_d3d_frames_between_ticks() && main_time_is_throttled() &&
         rasterizer_get_vblank_index() == g_main_time_globals->last_vblank_index) {
@@ -255,6 +260,11 @@ bool main_time_wait_for_frame()
         if (event)
             WaitForSingleObjectEx(event, 0xffffffff, 0);
         waited = true;
+    }
+    if (waited) {
+        const __int64 current = rasterizer_get_vblank_index();
+        if (current > 0 && g_main_time_globals->last_vblank_index == current - 1)
+            g_waited_vblank = current;
     }
     return waited;
 }
@@ -282,6 +292,12 @@ float main_time_update()
     static long long s_last_counter = 0;
     static bool s_was_wall_clock = false;
     const bool wall_clock = port_d3d_main_wall_clock();
+    // Honour a single pre-input wait once. If loading crossed even one
+    // further blank, respect the reset and resume on the normal schedule.
+    const bool reset_after_wait = g_waited_vblank > 0 && g_waited_vblank == vblank &&
+        globals->last_vblank_index == vblank && !wall_clock && !s_was_wall_clock &&
+        port_d3d_frames_between_ticks() && port_d3d_frame_blanks() == 1 && main_time_is_throttled();
+    g_waited_vblank = 0;
     if (wall_clock) {
         __int64 now = 0;
         if (!s_counter_frequency)
@@ -293,6 +309,8 @@ float main_time_update()
         vblank = rasterizer_get_vblank_index();
         s_was_wall_clock = true;
     } else {
+        if (reset_after_wait)
+            target_vblank = vblank;
         while (main_time_is_throttled() && vblank < target_vblank) {
             publish_waiting_gamestate();
             void *event = g_synch_globals.sync_event[k_event_main_time_update_vblank].handle;
@@ -308,7 +326,7 @@ float main_time_update()
             if (now > s_last_counter)
                 elapsed = (float)((double)(now - s_last_counter) / (double)s_counter_frequency);
         } else {
-            float elapsed_vblanks = (float)(vblank - g_main_time_globals->last_vblank_index);
+            float elapsed_vblanks = reset_after_wait ? 1.0f : (float)(vblank - g_main_time_globals->last_vblank_index);
             elapsed = elapsed_vblanks / (float)vblank_rate;
         }
         s_was_wall_clock = false;

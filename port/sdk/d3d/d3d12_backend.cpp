@@ -23,16 +23,24 @@
 #ifdef _WIN32
 
 #include "gpu_backend.h"
+#include "../online/lan_host.h"
 #include "../runtime/diagnostics.h"
+#include "../runtime/performance.h"
 #include "gpu_crt.h"
 #include "d3d12_mini.h"
+#include "d3d12_memory.h"
 #include "../../shaders/shader_pack.h"
 #include "../../shaders/xenos_spirv_abi.h"
+#include "d3d12_dispatch_timing.h"
+#include "d3d12_particles.h"
+#include "d3d12_present.h"
+#include "d3d12_stipple.h"
 #include "../kernel/win32_host.h"
 #include "../runtime/port_runtime.h"
 
 #include "edram_7e3_dxil.h"
 #include "pwl_convert_dxil.h"
+#include "d3d12_color_dxil.h"
 #include "depth_pack_dxil.h"
 #include "display_gamma_dxil.h"
 #include "resolve_scale_dxil.h"
@@ -207,8 +215,19 @@ enum e_list_kind {
     k_list_kinds = 3,
 };
 
+struct s_resource_page {
+    ID3D12Heap *heap;
+    s_resource_page *next;
+    uint64_t used;
+};
+struct s_placement {
+    s_resource_page *page;
+    uint64_t mask;
+};
+
 struct s_buffer {
     ID3D12Resource *resource;
+    s_placement placement;
     D3D12_GPU_VIRTUAL_ADDRESS address;
     uint32_t size;       // as asked for
     uint32_t allocated;  // the resource's
@@ -237,6 +256,7 @@ struct s_view {
 // frame, finds and must leave it in).
 struct s_image {
     ID3D12Resource *resource;
+    s_placement placement;
     s_gpu_image_desc desc;    // as made (defaults filled in)
     uint32_t internal_format; // the e_gpu_format the resource holds (desc.format, or bc_decoded_format)
     uint32_t decode_bc;       // uploads decode its blocks into internal_format
@@ -360,12 +380,25 @@ struct s_occlusion_record {
     uint32_t query_count;
 };
 
+// Optional probe only. The query tail is shared with compute detail, never both
+// in one run. Keep pairs separate from the normal pass timestamps.
+struct s_draw_trace {
+    ID3D12QueryHeap *statistics;
+    s_buffer *readback;
+    struct s_draw {
+        uint32_t vs[4], ps[4], pass;
+    } draws[dx12_timing::query_limit / 2];
+    uint32_t count;
+    bool overflow;
+};
+
 struct s_frame {
     ID3D12CommandAllocator *allocator;
     ID3D12GraphicsCommandList *list;
     ID3D12CommandAllocator *upload_allocator;
     ID3D12GraphicsCommandList *upload_list;
     uint32_t upload_recording;
+    bool submitted_upload;
     uint32_t serial;          // the frame's serial; the frame fence reaches it when the frame is done
     s_array<s_retired> retired;
     s_array<s_group *> groups; // frame-lifetime groups
@@ -389,6 +422,11 @@ struct s_frame {
     ID3D12QueryHeap *timestamp_heap;
     s_buffer *timestamp_readback;
     uint32_t timestamps_written;
+    port_profile_pass passes[PORT_PROFILE_PASSES];
+    uint32_t pass_count, pass_capacity;
+    dx12_timing::trace *dispatch_detail;
+    s_draw_trace *draw_detail;
+    bool pass_attempted, pass_active, pass_overflow, full_profile;
     uint32_t acquired_image;
 };
 
@@ -403,6 +441,12 @@ struct s_bind_state {
     const s_group *textures;         // the texture group bound (images to check before draws)
     s_buffer *streams[XE_D3D12_VERTEX_STREAMS];
     s_buffer *exports[XE_D3D12_MEMEXPORT_BUFFERS];
+    // One snapshot per distinct export also used as a vertex stream. Empty ranges mean the whole buffer.
+    struct s_export_read {
+        s_buffer *copy;
+        uint32_t first, end;
+    } reads[XE_D3D12_MEMEXPORT_BUFFERS];
+    dx12_particles::access particle_row;
     uint32_t memory_base;            // the last memory table (view heap index), k_none
     uint32_t memory_frame;
 };
@@ -440,6 +484,14 @@ struct s_d3d12 {
     IDXGIFactory6 *factory5; // QueryInterface'd: CheckFeatureSupport; NULL without
     IDXGIFactory6 *factory6; // QueryInterface'd: EnumAdapterByGpuPreference; NULL without
     IDXGIAdapter1 *adapter;
+    IDXGIAdapter3 *budget_adapter;
+    s_d3d12_memory_budget memory;
+    s_resource_page *pages[2]; // heap tier 1: buffers and ordinary textures stay separate
+    uint32_t page_slack, heaps_created, placed_buffers, placed_images;
+    bool placement_disabled;
+    uint32_t budget_frame, budget_allocations, budget_failures;
+    uint32_t pooled_bytes;
+    bool gpu_upload;
     ID3D12Device *device;
     ID3D12Device1 *device1;
     ID3D12InfoQueue *info_queue;
@@ -459,6 +511,12 @@ struct s_d3d12 {
     uint32_t tearing;
     uint32_t stencil_reference; // pixel shaders can write the stencil (SV_StencilRef)
     uint64_t timestamp_frequency;
+    struct {
+        uint64_t last_end;
+        double sum_us, tail_us;
+        uint32_t last_serial, count, bins[6], uploads;
+        bool enabled;
+    } gpu_gap;
     // descriptors
     s_descriptor_pool views, samplers, rtvs, dsvs;
     ID3D12DescriptorHeap *view_heap;
@@ -479,8 +537,11 @@ struct s_d3d12 {
     uint32_t rtv_ring_first, rtv_ring_next; // k_rtv_ring render target views made at record time (transient_rtv)
     uint32_t depth_format;              // e_gpu_format of depth / stencil targets (caps.depth_stencil_format)
     s_buffer *zero_buffer;              // root CBVs nothing has set (zeros)
+    s_buffer *export_reads[XE_D3D12_MEMEXPORT_BUFFERS]; // shared in command-list order, grown on demand
     // frames
     s_frame frames[GPU_FRAMES_MAX];
+    s_frame *pass_frame; // null outside a sampled command list
+    s_frame *draw_frame; // a sparse sample of Xenos draws in an offline probe
     uint32_t frame_count, frame_index, frame_serial;
     uint32_t recording;
     uint32_t list_serial[k_list_kinds];
@@ -499,6 +560,21 @@ struct s_d3d12 {
     s_buffer *index_buffer;
     uint32_t index_offset, index_type, index_valid;
     s_array<D3D12_RESOURCE_BARRIER> barriers;
+    struct {
+        s_stipple_contents contents;
+        s_stipple_inputs inputs;
+        D3D12_VIEWPORT viewport;
+        D3D12_RECT scissor;
+        uint32_t sampler, hits, draws;
+    } stipple;
+    bool uavs_ordered; // a global barrier with no subsequent UAV use on this list
+    // A non-null source means the batch's global UAV barrier is still queued.
+    s_buffer *particle_source, *particle_copy;
+    dx12_particles::batch particles;
+    uint32_t particle_rows, particle_shared, particle_refreshes;
+    uint32_t particle_binding_changes[256];
+    const s_group *particle_textures;
+    uint64_t particle_saved_bytes;
     // rendering
     uint32_t rendering, rendering_width, rendering_height;
     s_image *colors[GPU_MAX_COLOR_ATTACHMENTS];
@@ -937,14 +1013,15 @@ void barrier_transition(s_d3d12 *d, ID3D12Resource *resource, uint32_t before, u
     b->Transition.StateAfter = (D3D12_RESOURCE_STATES)after;
 }
 
-void barrier_uav(s_d3d12 *d, ID3D12Resource *resource)
+bool barrier_uav(s_d3d12 *d, ID3D12Resource *resource)
 {
     D3D12_RESOURCE_BARRIER *b = d->barriers.push();
     if (b == 0)
-        return;
+        return false;
     b->Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
     b->Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
     b->UAV.pResource = resource;
+    return true;
 }
 
 // Records the barriers queued from `mark` on into `list`. The frame's list takes them all (mark 0). An upload or
@@ -957,6 +1034,7 @@ void flush_barriers(s_d3d12 *d, ID3D12GraphicsCommandList *list, uint32_t mark =
     list->lpVtbl->ResourceBarrier(list, d->barriers.count - mark, d->barriers.items + mark);
     d->stats.barriers++;
     d->barriers.count = mark;
+    if (!mark) d->particle_source = nullptr;
 }
 
 // Notes that the recording frame's lists change an image's state (its submitted state follows at frame_end).
@@ -972,9 +1050,13 @@ void touch(s_d3d12 *d, s_image *image)
 
 // An image into `state` (whole resource) in the recording frame's lists. A read state the image is in already needs
 // nothing; UNORDERED_ACCESS to itself is a UAV barrier (the writes before and after are ordered).
-void image_state(s_d3d12 *d, s_image *image, uint32_t state)
+void image_state(s_d3d12 *d, s_image *image, uint32_t state, bool load_pattern = false)
 {
     touch(d, image);
+    if (!load_pattern && !is_read_state(state))
+        d->stipple.contents.invalidate(image);
+    if (state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+        d->uavs_ordered = false;
     if (is_read_state(state) && is_read_state(image->state))
         state |= image->state; // one command may read it two ways (sampled and depth-tested, say): both
     if (image->state == state) {
@@ -996,6 +1078,8 @@ void buffer_state(s_d3d12 *d, s_buffer *buffer, uint32_t kind, uint32_t state)
 {
     if (buffer == 0 || buffer->memory != k_gpu_memory_gpu)
         return;
+    if (state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+        d->uavs_ordered = false;
     if (buffer->serial[kind] != d->list_serial[kind]) {
         buffer->serial[kind] = d->list_serial[kind];
         buffer->state[kind] = state;
@@ -1100,6 +1184,24 @@ const uint32_t k_buffer_pool_max = 64;            // retired buffers kept for re
 const uint32_t k_buffer_pool_bytes = 4u << 20;    // larger ones are released
 const uint32_t k_buffer_pool_frames = 120;        // pooled longer than this: released
 
+// A placed resource owns its slots for its entire lifetime, including the
+// retirement fence. No other resource accesses them in the same submission.
+void release_slots(s_d3d12 *d, s_placement &placement, bool texture)
+{
+    s_resource_page *page = placement.page;
+    if (!page) return;
+    page->used &= ~placement.mask;
+    d->page_slack += __builtin_popcountll(placement.mask) * d3d12_pages::unit;
+    placement = {};
+    if (page->used) return;
+    s_resource_page **link = &d->pages[texture];
+    while (*link != page) link = &(*link)->next;
+    *link = page->next;
+    d->page_slack -= d3d12_pages::bytes;
+    release(page->heap);
+    free(page);
+}
+
 void buffer_release(s_d3d12 *d, s_buffer *buffer)
 {
     if (buffer == 0)
@@ -1109,14 +1211,17 @@ void buffer_release(s_d3d12 *d, s_buffer *buffer)
     if (buffer->mapped != 0)
         buffer->resource->lpVtbl->Unmap(buffer->resource, 0, 0);
     release(buffer->resource);
+    release_slots(d, buffer->placement, false);
     free(buffer);
 }
 
 // A buffer no submitted command uses any more: into the pool of reusable ones, or released.
 void buffer_recycle(s_d3d12 *d, s_buffer *buffer)
 {
-    if (buffer->allocated <= k_buffer_pool_bytes && d->buffer_pool.count < k_buffer_pool_max) {
+    if (!buffer->placement.page && buffer->allocated <= k_buffer_pool_bytes && d->buffer_pool.count < k_buffer_pool_max &&
+        d->pooled_bytes + d3d12_pool_cost(buffer->allocated) <= d->memory.pool_limit()) {
         if (s_buffer **slot = d->buffer_pool.push()) {
+            d->pooled_bytes += d3d12_pool_cost(buffer->allocated);
             buffer->pool_frame = d->frame_serial;
             *slot = buffer;
             return;
@@ -1130,12 +1235,45 @@ void buffer_pool_trim(s_d3d12 *d, bool all)
     uint32_t kept = 0;
     for (uint32_t i = 0; i < d->buffer_pool.count; i++) {
         s_buffer *buffer = d->buffer_pool.items[i];
-        if (all || buffer->pool_frame + k_buffer_pool_frames < d->frame_serial)
+        if (all || d->pooled_bytes > d->memory.pool_limit() ||
+            d->frame_serial - buffer->pool_frame > k_buffer_pool_frames) {
+            d->pooled_bytes -= d3d12_pool_cost(buffer->allocated);
             buffer_release(d, buffer);
-        else
+        } else {
             d->buffer_pool.items[kept++] = buffer;
+        }
     }
     d->buffer_pool.count = kept;
+}
+
+// Only the render thread samples DXGI and owns the retired buffer pool. A worker
+// allocating a pipeline can report a failure through the existing atomic counter.
+void refresh_memory_budget(s_d3d12 *d, bool force = false)
+{
+    const uint32_t failures = __atomic_load_n(&d->memory_failures, __ATOMIC_RELAXED);
+    const bool failed = failures != d->budget_failures;
+    if (!force && !failed && d->frame_serial - d->budget_frame < 60u &&
+        d->stats.memory_allocations - d->budget_allocations < 32u)
+        return;
+    d->budget_frame = d->frame_serial;
+    d->budget_allocations = d->stats.memory_allocations;
+    d->budget_failures = failures;
+    const bool was_tight = d->memory.pressure;
+    DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
+    if (d->budget_adapter &&
+        SUCCEEDED(d->budget_adapter->lpVtbl->QueryVideoMemoryInfo(d->budget_adapter, 0,
+                                                                  DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
+        d->memory.sample(info.Budget, info.CurrentUsage);
+        if (!info.Budget) d->memory.pressure = true;
+    } else {
+        d->memory.sample(0, 0);
+    }
+    if (was_tight != d->memory.pressure)
+        log_text(d, "d3d12: local memory %u of %u MiB, retired buffer pool %s",
+                 (uint32_t)(d->memory.usage >> 20), (uint32_t)(d->memory.budget >> 20),
+                 d->memory.pressure ? "suspended" : "resumed");
+    if (failed || d->pooled_bytes > d->memory.pool_limit())
+        buffer_pool_trim(d, failed);
 }
 
 void view_release(s_d3d12 *d, s_view *view)
@@ -1148,6 +1286,7 @@ void image_release(s_d3d12 *d, s_image *image)
 {
     if (image == 0)
         return;
+    d->stipple.contents.invalidate(image);
     if (d->recording && image->touched_serial == d->frame_serial) {
         s_array<s_image *> &touched = d->frames[d->frame_index].touched;
         for (uint32_t i = 0; i < touched.count; i++) {
@@ -1167,6 +1306,7 @@ void image_release(s_d3d12 *d, s_image *image)
     pool_free(&d->dsvs, image->dsv);
     pool_free(&d->views, image->uav);
     release(image->resource);
+    release_slots(d, image->placement, true);
     free(image);
 }
 
@@ -1232,6 +1372,73 @@ D3D12_HEAP_PROPERTIES heap_properties(D3D12_HEAP_TYPE type)
     return heap;
 }
 
+// A heap can fail where the smaller committed allocation still fits.
+// Stop allocating pages, report memory pressure, and propagate device loss.
+HRESULT placement_failure(s_d3d12 *d, HRESULT result)
+{
+    if (result_of(result) == k_gpu_device_lost)
+        return result;
+    note_memory_failure(d, result);
+    d->placement_disabled = true;
+    log_text(d, "d3d12: shared heaps unavailable (%s 0x%08x), using committed resources",
+             hresult_text(result), (uint32_t)result);
+    return S_FALSE;
+}
+
+// First use of streamed geometry and textures used to allocate an entire
+// committed heap per object. Query the device footprint, never infer it from
+// source data. Return S_FALSE for the original committed allocation path.
+HRESULT place_resource(s_d3d12 *d, const D3D12_RESOURCE_DESC &desc, s_placement &placement, ID3D12Resource **resource)
+{
+    using namespace d3d12_pages;
+    if (d->placement_disabled || !d->memory.budget || d->memory.pressure) return S_FALSE;
+    const bool texture = desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER;
+    D3D12_RESOURCE_ALLOCATION_INFO info = {};
+    d->device->lpVtbl->GetResourceAllocationInfo(d->device, &info, 0, 1, &desc);
+    const uint32_t count = slots(info.SizeInBytes, info.Alignment);
+    if (!count) return S_FALSE;
+    uint64_t mask = 0;
+    s_resource_page *page = d->pages[texture];
+    for (; page; page = page->next)
+        if ((mask = find(page->used, count)) != 0) break;
+    if (!page) {
+        // Bound both fragmentation and growth when nearing the local budget.
+        if (d->page_slack + bytes > d->memory.pool_limit() || !d->memory.fits_rings(bytes, 1))
+            return S_FALSE;
+        page = (s_resource_page *)calloc(1, sizeof(*page));
+        if (!page) return E_OUTOFMEMORY;
+        D3D12_HEAP_DESC heap = {};
+        heap.SizeInBytes = bytes;
+        heap.Properties = heap_properties(D3D12_HEAP_TYPE_DEFAULT);
+        heap.Flags = texture ? D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES : D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+        const HRESULT result = d->device->lpVtbl->CreateHeap(d->device, &heap, IID_ID3D12Heap, (void **)&page->heap);
+        if (FAILED(result)) {
+            free(page);
+            return placement_failure(d, result);
+        }
+        page->next = d->pages[texture];
+        d->pages[texture] = page;
+        d->page_slack += bytes;
+        ++d->heaps_created;
+        mask = find(0, count);
+    }
+    page->used |= mask;
+    d->page_slack -= count * unit;
+    placement = {page, mask};
+    const UINT64 offset = (UINT64)__builtin_ctzll(mask) * unit;
+    const HRESULT result = d->device->lpVtbl->CreatePlacedResource(d->device, page->heap, offset, &desc,
+        D3D12_RESOURCE_STATE_COMMON, nullptr, IID_ID3D12Resource, (void **)resource);
+    if (FAILED(result)) {
+        release_slots(d, placement, texture);
+        return placement_failure(d, result);
+    }
+    if (texture)
+        ++d->placed_images;
+    else
+        ++d->placed_buffers;
+    return result;
+}
+
 D3D12_RESOURCE_DESC buffer_desc(uint32_t size, uint32_t flags)
 {
     D3D12_RESOURCE_DESC desc = {};
@@ -1254,18 +1461,27 @@ s_buffer *buffer_make(s_d3d12 *d, uint32_t size, uint32_t usage, uint32_t memory
     const uint32_t allocated = align_up(size != 0 ? size : 4u, 256u);
     if (memory == k_gpu_memory_gpu)
         usage |= k_gpu_buffer_transfer_dst;
+    // Keep larger buffers for the next large upload instead of consuming the first fit.
+    uint32_t best = k_none;
     for (uint32_t i = 0; i < d->buffer_pool.count; i++) {
-        s_buffer *pooled = d->buffer_pool.items[i];
-        if (pooled->memory == memory && pooled->usage == usage && pooled->allocated >= allocated &&
-            pooled->allocated / 2u <= allocated) {
-            d->buffer_pool.items[i] = d->buffer_pool.items[--d->buffer_pool.count];
-            pooled->size = size;
-            pooled->uploads = 0;
-            pooled->upload_serial = 0;
-            memset(pooled->serial, 0, sizeof(pooled->serial));
-            d->stats.buffers_reused++;
-            return pooled;
+        const s_buffer *candidate = d->buffer_pool.items[i];
+        if (candidate->memory == memory && candidate->usage == usage && candidate->allocated >= allocated &&
+            candidate->allocated / 2u <= allocated &&
+            (best == k_none || candidate->allocated < d->buffer_pool.items[best]->allocated)) {
+            best = i;
+            if (candidate->allocated == allocated) break;
         }
+    }
+    if (best != k_none) {
+        s_buffer *pooled = d->buffer_pool.items[best];
+        d->buffer_pool.items[best] = d->buffer_pool.items[--d->buffer_pool.count];
+        d->pooled_bytes -= d3d12_pool_cost(pooled->allocated);
+        pooled->size = size;
+        pooled->uploads = 0;
+        pooled->upload_serial = 0;
+        memset(pooled->serial, 0, sizeof(pooled->serial));
+        d->stats.buffers_reused++;
+        return pooled;
     }
     s_buffer *buffer = (s_buffer *)calloc(1, sizeof(s_buffer));
     if (buffer == 0)
@@ -1277,23 +1493,45 @@ s_buffer *buffer_make(s_d3d12 *d, uint32_t size, uint32_t usage, uint32_t memory
     buffer->srv = buffer->uav = k_none;
     const bool device = memory == k_gpu_memory_gpu;
     const bool storage = (usage & k_gpu_buffer_storage) != 0;
-    const D3D12_HEAP_PROPERTIES heap = heap_properties(device                        ? D3D12_HEAP_TYPE_DEFAULT
-                                                       : memory == k_gpu_memory_upload ? D3D12_HEAP_TYPE_UPLOAD
-                                                                                       : D3D12_HEAP_TYPE_READBACK);
+    // Only the persistently mapped frame rings are repeatedly read by shaders.
+    // Staging, readback, zero buffers and shared-memory adapters keep their ordinary heaps.
+    const uint32_t ring_usage = k_gpu_buffer_vertex | k_gpu_buffer_index | k_gpu_buffer_uniform | k_gpu_buffer_storage;
+    const bool ring = memory == k_gpu_memory_upload && (usage & ring_usage) == ring_usage;
+    if (ring || d->stats.memory_allocations - d->budget_allocations >= 32u)
+        refresh_memory_budget(d, ring);
+    const bool local = ring && d->gpu_upload && d->memory.fits_rings(allocated, d->frame_count);
     const D3D12_RESOURCE_DESC desc =
         buffer_desc(allocated, device && storage ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE);
     const uint32_t initial = device                          ? D3D12_RESOURCE_STATE_COMMON
                              : memory == k_gpu_memory_upload ? D3D12_RESOURCE_STATE_GENERIC_READ
                                                              : D3D12_RESOURCE_STATE_COPY_DEST;
-    HRESULT result = d->device->lpVtbl->CreateCommittedResource(d->device, &heap, D3D12_HEAP_FLAG_NONE, &desc,
+    auto allocate = [&](D3D12_HEAP_TYPE type) {
+        if (device && allocated <= d3d12_pages::bytes / 4 && !(usage & k_gpu_buffer_transfer_src)) {
+            const HRESULT result = place_resource(d, desc, buffer->placement, &buffer->resource);
+            if (result != S_FALSE) return result;
+        }
+        const D3D12_HEAP_PROPERTIES heap = heap_properties(type);
+        HRESULT hr = d->device->lpVtbl->CreateCommittedResource(d->device, &heap, D3D12_HEAP_FLAG_NONE, &desc,
                                                                 (D3D12_RESOURCE_STATES)initial, 0, IID_ID3D12Resource,
                                                                 (void **)&buffer->resource);
-    if (SUCCEEDED(result) && !device) {
-        const D3D12_RANGE nothing = { 0, 0 };
-        void *mapped = 0;
-        result = buffer->resource->lpVtbl->Map(buffer->resource, 0,
-                                               memory == k_gpu_memory_upload ? &nothing : 0, &mapped);
-        buffer->mapped = (uint8_t *)mapped;
+        if (SUCCEEDED(hr) && !device) {
+            const D3D12_RANGE nothing = { 0, 0 };
+            void *mapped = 0;
+            hr = buffer->resource->lpVtbl->Map(buffer->resource, 0, memory == k_gpu_memory_upload ? &nothing : 0, &mapped);
+            if (SUCCEEDED(hr)) buffer->mapped = (uint8_t *)mapped;
+        }
+        return hr;
+    };
+    HRESULT result = allocate(local ? D3D12_HEAP_TYPE_GPU_UPLOAD : device ? D3D12_HEAP_TYPE_DEFAULT :
+                              memory == k_gpu_memory_upload ? D3D12_HEAP_TYPE_UPLOAD : D3D12_HEAP_TYPE_READBACK);
+    if (local && SUCCEEDED(result)) {
+        ++d->stats.gpu_upload_rings;
+    } else if (local && result_of(result) != k_gpu_device_lost) {
+        // A constrained BAR or a failed mapping must not prevent startup.
+        release(buffer->resource);
+        d->gpu_upload = false;
+        log_text(d, "d3d12: local frame upload unavailable (%08x), using the system upload heap", (uint32_t)result);
+        result = allocate(D3D12_HEAP_TYPE_UPLOAD);
     }
     if (FAILED(result)) {
         note_memory_failure(d, result);
@@ -1514,6 +1752,7 @@ s_image *image_make(s_d3d12 *d, const s_gpu_image_desc *in)
         image->decode_bc = 1;
     }
     const s_format &internal = format_of(image->internal_format);
+    const bool upload_only = desc.usage == (k_gpu_image_sampled | k_gpu_image_transfer_dst | k_gpu_image_upload_only);
     uint32_t flags = D3D12_RESOURCE_FLAG_NONE;
     if ((format.aspect & k_aspect_depth) != 0) {
         flags |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL; // every depth image: copies into it draw (SV_Depth)
@@ -1525,7 +1764,7 @@ s_image *image_make(s_d3d12 *d, const s_gpu_image_desc *in)
                 return 0;
             }
             flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-        } else if ((desc.usage & k_gpu_image_transfer_dst) != 0 && format_renderable(d, image->internal_format)) {
+        } else if (!upload_only && (desc.usage & k_gpu_image_transfer_dst) != 0 && format_renderable(d, image->internal_format)) {
             flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET; // a scaling or converting copy into it draws
         }
         if ((desc.usage & k_gpu_image_storage) != 0) {
@@ -1549,10 +1788,24 @@ s_image *image_make(s_d3d12 *d, const s_gpu_image_desc *in)
     resource.SampleDesc.Count = 1;
     resource.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     resource.Flags = (D3D12_RESOURCE_FLAGS)flags;
+    if (d->stats.memory_allocations - d->budget_allocations >= 32u)
+        refresh_memory_budget(d);
     const D3D12_HEAP_PROPERTIES heap = heap_properties(D3D12_HEAP_TYPE_DEFAULT);
-    const HRESULT result = d->device->lpVtbl->CreateCommittedResource(d->device, &heap, D3D12_HEAP_FLAG_NONE, &resource,
-                                                                      D3D12_RESOURCE_STATE_COMMON, 0, IID_ID3D12Resource,
-                                                                      (void **)&image->resource);
+    HRESULT result = S_FALSE;
+    // Hint the common clears using the typed view format, including for
+    // typeless depth resources. The commands still supply the actual value.
+    D3D12_CLEAR_VALUE clear = {};
+    clear.Format = internal.format;
+    if (flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
+        clear.DepthStencil.Depth = 1.0f;
+    const bool attachment = (desc.usage & (k_gpu_image_color_attachment | k_gpu_image_depth_stencil_attachment)) != 0;
+    if (!flags && (upload_only || desc.usage == (k_gpu_image_sampled | k_gpu_image_transfer_dst)))
+        result = place_resource(d, resource, image->placement, &image->resource);
+    if (result == S_FALSE)
+        result = d->device->lpVtbl->CreateCommittedResource(d->device, &heap, D3D12_HEAP_FLAG_NONE, &resource,
+                                                            D3D12_RESOURCE_STATE_COMMON, attachment ? &clear : nullptr,
+                                                            IID_ID3D12Resource,
+                                                            (void **)&image->resource);
     if (FAILED(result)) {
         note_memory_failure(d, result);
         log_text(d, "d3d12: a %ux%ux%u %s image (%u levels, %u layers) could not be made: %s %08x", desc.width,
@@ -1714,6 +1967,7 @@ struct s_upload_copy {
 gpu_result image_upload(s_d3d12 *d, s_image *image, const s_gpu_image_region *regions, uint32_t region_count,
                         const void *data, uint32_t size)
 {
+    d->stipple.contents.invalidate(image);
     uint32_t block_width, block_height, block_bytes;
     if (!gpu_format_block_info(image->desc.format, &block_width, &block_height, &block_bytes)) {
         log_text(d, "d3d12: image upload: format %s has no block size", gpu_format_name(image->desc.format));
@@ -1809,6 +2063,8 @@ gpu_result image_upload(s_d3d12 *d, s_image *image, const s_gpu_image_region *re
             if (image->decode_bc) {
                 decode_bc_blocks(image->desc.format, source, row_pitch, region.width, region.height, target,
                                  copy.footprint.Footprint.RowPitch);
+            } else if (row_pitch == row_bytes && row_pitch == copy.footprint.Footprint.RowPitch) {
+                memcpy(target, source, (size_t)row_bytes * rows);
             } else {
                 for (uint32_t y = 0; y < rows; y++)
                     memcpy(target + (size_t)copy.footprint.Footprint.RowPitch * y, source + (size_t)row_pitch * y,
@@ -2542,6 +2798,242 @@ uint64_t occlusion_sum(const s_frame &frame, const s_occlusion_record &record)
     return total;
 }
 
+// Queries 0/1 always measure the submission. Upgrade a slot only after its fence has
+// retired. A failed optional allocation leaves the original frame timer intact.
+void prepare_pass_timing(s_d3d12 *d, s_frame &f)
+{
+    f.pass_count = 0;
+    if (f.dispatch_detail) f.dispatch_detail->count = 0;
+    if (f.draw_detail) {
+        f.draw_detail->count = 0;
+        f.draw_detail->overflow = false;
+    }
+    f.pass_overflow = false;
+    f.full_profile = port_profile_enabled() != 0;
+    const bool sample = f.full_profile || (f.serial % 300u == 0 && port_diag_enabled());
+    if (sample && f.timestamp_heap && !f.pass_attempted) {
+        f.pass_attempted = true;
+        D3D12_QUERY_HEAP_DESC desc = {};
+        desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+        const char *option = getenv("HALO3_DX12_DISPATCH_TIMING");
+        const bool detail = option && !strcmp(option, "1") && getenv("HALO3_BENCHMARK_PASSES");
+        const char *draw_option = getenv("HALO3_DX12_DRAW_TIMING");
+        const bool draws = !detail && draw_option && !strcmp(draw_option, "1") && getenv("HALO3_PROBE_MAP");
+        desc.Count = dx12_timing::query_base + (detail || draws ? dx12_timing::query_limit : 0);
+        ID3D12QueryHeap *heap = nullptr;
+        if (SUCCEEDED(d->device->lpVtbl->CreateQueryHeap(d->device, &desc, IID_ID3D12QueryHeap, (void **)&heap))) {
+            s_buffer *readback = buffer_make(d, desc.Count * 8u, k_gpu_buffer_transfer_dst, k_gpu_memory_readback);
+            if (readback) {
+                release(f.timestamp_heap);
+                buffer_release(d, f.timestamp_readback);
+                f.timestamp_heap = heap;
+                f.timestamp_readback = readback;
+                f.pass_capacity = PORT_PROFILE_PASSES;
+                if (draws)
+                    f.draw_detail = (s_draw_trace *)calloc(1, sizeof(s_draw_trace));
+                // Pipeline statistics can serialize draws. Keep these opt-in
+                // even for the offline timestamp probe and read after its fence.
+                const char *statistics = getenv("HALO3_DX12_DRAW_STATS");
+                if (f.draw_detail && statistics && !strcmp(statistics, "1")) {
+                    auto &trace = *f.draw_detail;
+                    desc.Type = D3D12_QUERY_HEAP_TYPE_PIPELINE_STATISTICS;
+                    desc.Count = dx12_timing::query_limit / 2;
+                    if (SUCCEEDED(d->device->lpVtbl->CreateQueryHeap(d->device, &desc, IID_ID3D12QueryHeap,
+                                                                    (void **)&trace.statistics))) {
+                        trace.readback = buffer_make(d, desc.Count * sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS),
+                                                     k_gpu_buffer_transfer_dst, k_gpu_memory_readback);
+                        if (!trace.readback)
+                            release(trace.statistics);
+                    }
+                }
+                if (detail) {
+                    f.dispatch_detail = (dx12_timing::trace *)calloc(1, sizeof(dx12_timing::trace));
+                    const char *shaders = getenv("HALO3_DX12_SHADER_TIMING");
+                    if (f.dispatch_detail)
+                        f.dispatch_detail->by_shader = shaders && !strcmp(shaders, "1");
+                }
+            } else {
+                release(heap);
+            }
+        }
+    }
+    d->pass_frame = sample && f.pass_capacity ? &f : nullptr;
+    d->draw_frame = f.draw_detail && f.full_profile && f.serial % 60u == 0 ? &f : nullptr;
+}
+
+// The renderer closes attachments before a transfer or compute helper. Only
+// completed pairs enter the contiguous range passed to ResolveQueryData.
+s_frame *begin_timing(s_d3d12 *d, const char *kind, uint32_t width, uint32_t height, uint32_t format)
+{
+    s_frame *f = d->pass_frame;
+    if (!f || f->pass_active)
+        return nullptr;
+    if (f->pass_count == f->pass_capacity) {
+        f->pass_overflow = true;
+        return nullptr;
+    }
+    f->passes[f->pass_count] = {kind, width, height, format, 0, 0};
+    f->pass_active = true;
+    f->list->lpVtbl->EndQuery(f->list, f->timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP, 2 + 2 * f->pass_count);
+    return f;
+}
+
+void end_timing(s_frame *f)
+{
+    if (!f || !f->pass_active)
+        return;
+    f->list->lpVtbl->EndQuery(f->list, f->timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP, 3 + 2 * f->pass_count);
+    ++f->pass_count;
+    f->pass_active = false;
+}
+
+struct s_timed_pass {
+    s_frame *frame;
+    ~s_timed_pass() { end_timing(frame); }
+};
+
+void count_draw(s_d3d12 *d)
+{
+    d->stipple.contents.write();
+    s_frame *f = d->pass_frame;
+    if (f && f->pass_active)
+        ++f->passes[f->pass_count].draws;
+}
+
+// Timestamp only the draw itself. These diagnostic frames can run more
+// slowly, so their serials are logged for exclusion from throughput numbers.
+struct s_timed_draw {
+    s_frame *frame;
+    explicit s_timed_draw(s_d3d12 *d) : frame(d->draw_frame)
+    {
+        if (!frame) return;
+        auto &trace = *frame->draw_detail;
+        if (!frame->pass_active || trace.count >= dx12_timing::query_limit / 2) {
+            trace.overflow = true;
+            frame = nullptr;
+            return;
+        }
+        auto &draw = trace.draws[trace.count];
+        const auto &key = d->bind[k_gpu_bind_graphics].pipeline->entry->key;
+        memcpy(draw.vs, key.digests[0], sizeof(draw.vs));
+        memcpy(draw.ps, key.digests[1], sizeof(draw.ps));
+        draw.pass = frame->pass_count;
+        if (trace.readback)
+            frame->list->lpVtbl->BeginQuery(frame->list, trace.statistics, D3D12_QUERY_TYPE_PIPELINE_STATISTICS, trace.count);
+        frame->list->lpVtbl->EndQuery(frame->list, frame->timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP,
+                                      dx12_timing::query_base + 2 * trace.count);
+    }
+    ~s_timed_draw()
+    {
+        if (!frame) return;
+        frame->list->lpVtbl->EndQuery(frame->list, frame->timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP,
+                                      dx12_timing::query_base + 2 * frame->draw_detail->count + 1);
+        if (frame->draw_detail->readback)
+            frame->list->lpVtbl->EndQuery(frame->list, frame->draw_detail->statistics,
+                                          D3D12_QUERY_TYPE_PIPELINE_STATISTICS, frame->draw_detail->count);
+        ++frame->draw_detail->count;
+    }
+};
+
+static void report_draws(s_d3d12 *d, const s_frame &f, const uint64_t *stamps)
+{
+    const auto &trace = *f.draw_detail;
+    const uint64_t *pairs = stamps + dx12_timing::query_base;
+    bool valid = !trace.overflow && !f.pass_overflow;
+    for (uint32_t i = 0; valid && i < trace.count; ++i) {
+        const uint32_t pass = trace.draws[i].pass;
+        valid = pass < f.pass_count && pairs[2 * i] >= stamps[2 + 2 * pass] &&
+                pairs[2 * i + 1] >= pairs[2 * i] && pairs[2 * i + 1] <= stamps[3 + 2 * pass];
+    }
+    log_text(d, "dx12-draws %u %u %u", f.serial, trace.count, valid ? 1u : 0u);
+    if (!valid) return;
+    // Collapse adjacent draws of the same shader pair within a pass.
+    for (uint32_t i = 0; i < trace.count;) {
+        const auto &draw = trace.draws[i];
+        const auto &p = f.passes[draw.pass];
+        const uint32_t start = i;
+        uint64_t elapsed = 0;
+        do {
+            elapsed += pairs[2 * i + 1] - pairs[2 * i];
+            ++i;
+        } while (i < trace.count && !memcmp(&draw, &trace.draws[i], sizeof(draw)));
+        const auto *v = draw.vs, *s = draw.ps;
+        if (trace.readback) {
+            const auto *stats = (const D3D12_QUERY_DATA_PIPELINE_STATISTICS *)trace.readback->mapped;
+            unsigned long long vertices = 0, vs = 0, ps = 0;
+            for (uint32_t j = start; j < i; ++j) {
+                vertices += stats[j].IAVertices;
+                vs += stats[j].VSInvocations;
+                ps += stats[j].PSInvocations;
+            }
+            log_text(d, "dx12-stats %u %u %u %llu %llu %llu %08x%08x%08x%08x %08x%08x%08x%08x",
+                     f.serial, draw.pass, i - start, vertices, vs, ps, v[0], v[1], v[2], v[3], s[0], s[1], s[2], s[3]);
+        }
+        log_text(d, "dx12-draw %u %u %ux%u %u %llu %08x%08x%08x%08x %08x%08x%08x%08x", f.serial, draw.pass,
+                 p.width, p.height, i - start, (unsigned long long)(elapsed * 1.e9 / d->timestamp_frequency + 0.5),
+                 v[0], v[1], v[2], v[3], s[0], s[1], s[2], s[3]);
+    }
+}
+
+void read_pass_times(s_d3d12 *d, s_frame &f, const uint64_t *stamps)
+{
+    const double us = 1.0e6 / (double)d->timestamp_frequency;
+    for (uint32_t i = 0; i < f.pass_count; ++i) {
+        port_profile_pass &p = f.passes[i];
+        const uint64_t first = stamps[2 + 2 * i], last = stamps[3 + 2 * i];
+        if (last < first || first < stamps[0] || last > stamps[1]) {
+            f.pass_overflow = true;
+            continue;
+        }
+        const double elapsed = (double)(last - first) * us;
+        p.us = elapsed > 0xffffffffu ? 0xffffffffu : (uint32_t)(elapsed + 0.5);
+        if (p.us > d->stats.timed_pass_us) {
+            d->stats.timed_pass = p.kind;
+            d->stats.timed_pass_us = p.us;
+            d->stats.timed_pass_draws = p.draws;
+        }
+    }
+    if (f.full_profile && f.pass_count) {
+        uint32_t count = f.pass_count;
+        if (f.dispatch_detail && !f.pass_overflow &&
+            !dx12_timing::summarize(f.passes, count, *f.dispatch_detail, stamps, us))
+            f.pass_overflow = true;
+        port_profile_gpu(f.serial, f.passes, count, f.pass_overflow);
+    }
+    if (f.serial % 300u == 0 && port_diag_enabled() && d->stats.timed_pass) {
+        // Same fixed-label hash as the Vulkan diagnostic event.
+        unsigned id = 2166136261u;
+        for (const char *s = d->stats.timed_pass; *s; ++s) id = (id ^ (unsigned char)*s) * 16777619u;
+        PD_MAX(PM_GPU_PASS_WORST_US, d->stats.timed_pass_us);
+        PD_EVENT(PD_GPU_PASS, f.serial, id, d->stats.timed_pass_draws, d->stats.timed_pass_us);
+        (void)id;
+    }
+}
+
+// Reuse the two existing timestamps. The gap also includes presentation,
+// uploads and query resolves, so it isn't necessarily time spent idle.
+void report_gpu_gap(s_d3d12 *d, uint32_t serial, const uint64_t *stamps, bool uploaded)
+{
+    auto &gap = d->gpu_gap;
+    if (gap.last_end && serial == gap.last_serial + 1u && stamps[0] >= gap.last_end) {
+        const double us = (stamps[0] - gap.last_end) * 1.e6 / d->timestamp_frequency;
+        gap.sum_us += us;
+        gap.uploads += uploaded;
+        if (us >= 500.0) gap.tail_us += us;
+        ++gap.bins[us < 50 ? 0 : us < 100 ? 1 : us < 200 ? 2 : us < 500 ? 3 : us < 1000 ? 4 : 5];
+        if (++gap.count == 600) {
+            log_text(d, "d3d12: GPU gap through %u mean %.2f us tail %.2f us bins %u %u %u %u %u %u upload lists %u",
+                     serial, gap.sum_us / gap.count, gap.tail_us / gap.count,
+                     gap.bins[0], gap.bins[1], gap.bins[2], gap.bins[3], gap.bins[4], gap.bins[5], gap.uploads);
+            gap.count = gap.uploads = 0;
+            gap.sum_us = gap.tail_us = 0;
+            memset(gap.bins, 0, sizeof(gap.bins));
+        }
+    }
+    gap.last_serial = serial;
+    gap.last_end = stamps[1];
+}
+
 gpu_result frame_begin(s_d3d12 *d)
 {
     if (d->recording) {
@@ -2550,8 +3042,11 @@ gpu_result frame_begin(s_d3d12 *d)
     }
     d->frame_index = (d->frame_index + 1u) % d->frame_count;
     s_frame &frame = d->frames[d->frame_index];
+    const auto wait_start = lan_host_microseconds();
     if (!wait_fence(d, d->frame_fence, frame.serial, "waiting for a frame slot"))
         return k_gpu_device_lost;
+    d->stats.slot_wait_us = (uint32_t)(lan_host_microseconds() - wait_start);
+    refresh_memory_budget(d);
     destroy_retired(d, frame);
     buffer_pool_trim(d, false);
     // the slot's frame is done: its occlusion results and GPU time, before its queries are used again
@@ -2562,8 +3057,16 @@ gpu_result frame_begin(s_d3d12 *d)
     if (frame.timestamps_written && frame.timestamp_readback != 0 && d->timestamp_frequency != 0) {
         const uint64_t *stamps = (const uint64_t *)frame.timestamp_readback->mapped;
         if (stamps[1] >= stamps[0]) {
+            if (d->gpu_gap.enabled)
+                report_gpu_gap(d, frame.serial, stamps, frame.submitted_upload);
             d->stats.gpu_frame_ms = (float)((double)(stamps[1] - stamps[0]) * 1000.0 / (double)d->timestamp_frequency);
             d->stats.timed_serial = frame.serial;
+            d->stats.timed_pass = nullptr;
+            d->stats.timed_pass_us = d->stats.timed_pass_draws = 0;
+            if (frame.pass_count)
+                read_pass_times(d, frame, stamps);
+            if (frame.draw_detail && frame.draw_detail->count)
+                report_draws(d, frame, stamps);
         }
         if (port_diag_enabled() && d->stats.gpu_frame_ms >= 0 && d->stats.gpu_frame_ms < 1000000.0f)
             PD_MAX(PM_GPU_WORST_US, (unsigned)(d->stats.gpu_frame_ms * 1000.0f));
@@ -2585,8 +3088,11 @@ gpu_result frame_begin(s_d3d12 *d)
     }
     frame.upload_recording = 0;
     frame.serial = ++d->frame_serial;
+    prepare_pass_timing(d, frame);
     d->recording = 1;
     d->list_serial[k_list_frame]++;
+    d->uavs_ordered = false;
+    d->particle_source = nullptr;
     memset(d->bind, 0, sizeof(d->bind));
     for (uint32_t i = 0; i < 2; i++)
         d->bind[i].memory_base = k_none;
@@ -2628,14 +3134,28 @@ gpu_result frame_end(s_d3d12 *d, uint32_t wait)
                                        frame.occlusion_queries, frame.occlusion_readback->resource, 0);
     if (frame.timestamp_heap != 0) {
         list->lpVtbl->EndQuery(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
-        list->lpVtbl->ResolveQueryData(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2,
+        list->lpVtbl->ResolveQueryData(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2 + 2 * frame.pass_count,
                                        frame.timestamp_readback->resource, 0);
+        if (frame.draw_detail && frame.draw_detail->count)
+            list->lpVtbl->ResolveQueryData(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP,
+                                           dx12_timing::query_base, 2 * frame.draw_detail->count,
+                                           frame.timestamp_readback->resource, 8u * dx12_timing::query_base);
+        if (frame.draw_detail && frame.draw_detail->count && frame.draw_detail->readback)
+            list->lpVtbl->ResolveQueryData(list, frame.draw_detail->statistics, D3D12_QUERY_TYPE_PIPELINE_STATISTICS,
+                                           0, frame.draw_detail->count, frame.draw_detail->readback->resource, 0);
+        if (frame.dispatch_detail && frame.dispatch_detail->count)
+            list->lpVtbl->ResolveQueryData(list, frame.timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP,
+                                           dx12_timing::query_base, frame.dispatch_detail->count,
+                                           frame.timestamp_readback->resource, 8u * dx12_timing::query_base);
         frame.timestamps_written = 1;
     }
+    d->pass_frame = nullptr;
+    d->draw_frame = nullptr;
     flush_barriers(d, list);
     d->recording = 0;
     // the upload list first, in a submission of its own (buffers decay to COMMON between them)
     HRESULT result = S_OK;
+    frame.submitted_upload = frame.upload_recording != 0;
     if (frame.upload_recording) {
         frame.upload_recording = 0; // its operations flushed their barriers (from their mark)
         result = frame.upload_list->lpVtbl->Close(frame.upload_list);
@@ -2731,8 +3251,7 @@ s_render_target *render_target_make(s_d3d12 *d, uint32_t width, uint32_t height,
         desc.usage = k_gpu_image_depth_stencil_attachment;
         target->depth = image_make(d, &desc);
     }
-    target->readback = buffer_make(d, target->row_pitch * height, k_gpu_buffer_transfer_dst, k_gpu_memory_readback);
-    if (target->color == 0 || ((flags & k_gpu_render_target_depth) != 0 && target->depth == 0) || target->readback == 0) {
+    if (target->color == 0 || ((flags & k_gpu_render_target_depth) != 0 && target->depth == 0)) {
         render_target_destroy(d, target);
         return 0;
     }
@@ -2794,7 +3313,18 @@ void end_rendering(s_d3d12 *d)
     // only recorded inside one. The open occlusion query ends here and the next rendering begins another (Vulkan's
     // rule), so the backend's own copy and present passes, drawn between renderings, are never counted
     occlusion_suspend(d, d->frames[d->frame_index].list);
+    if (d->rendering)
+        end_timing(d->pass_frame);
     d->rendering = 0;
+    d->stipple.contents.attached = false;
+}
+
+// A Xenos render area is the intersection of its attachments. Only use a whole-view
+// clear when that particular view is fully covered, including on mixed-size passes.
+bool full_clear(const s_image *image, uint32_t count, const D3D12_RECT *areas)
+{
+    return count == 1 && areas[0].left == 0 && areas[0].top == 0 &&
+           areas[0].right == (int32_t)image->desc.width && areas[0].bottom == (int32_t)image->desc.height;
 }
 
 void begin_rendering(s_d3d12 *d, s_gpu_image *const *colors_in, uint32_t color_count, s_gpu_image *depth_in,
@@ -2830,7 +3360,12 @@ void begin_rendering(s_d3d12 *d, s_gpu_image *const *colors_in, uint32_t color_c
         if (!sized || image->desc.height < height)
             height = image->desc.height;
         sized = true;
-        image_state(d, image, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        // A plain load preserves the prior contents up to the first
+        // draw. Other uses (including clears and copies) invalidate them.
+        const bool load_pattern = image == d->stipple.contents.target &&
+                                  color_count == 1 && !depth_in && !flags;
+        image_state(d, image, D3D12_RESOURCE_STATE_RENDER_TARGET, load_pattern);
+        if (load_pattern) d->stipple.contents.attached = true;
         targets[i] = pool_cpu(&d->rtvs, image->rtv);
     }
     s_image *depth = (s_image *)depth_in;
@@ -2851,21 +3386,34 @@ void begin_rendering(s_d3d12 *d, s_gpu_image *const *colors_in, uint32_t color_c
         log_text(d, "d3d12: begin rendering without attachments");
         return;
     }
+    if (d->pass_frame) {
+        uint32_t format = depth ? depth->desc.format : 0;
+        for (uint32_t i = 0; i < color_count; ++i)
+            if (d->colors[i]) {
+                format = d->colors[i]->desc.format;
+                break;
+            }
+        begin_timing(d, color_count ? "render_pass" : "depth_pass", width, height, format);
+    }
     const D3D12_CPU_DESCRIPTOR_HANDLE dsv = depth != 0 ? pool_cpu(&d->dsvs, depth->dsv) : D3D12_CPU_DESCRIPTOR_HANDLE();
     list->lpVtbl->OMSetRenderTargets(list, color_count, color_count != 0 ? targets : 0, 0, depth != 0 ? &dsv : 0);
     const D3D12_RECT area = { 0, 0, (int32_t)width, (int32_t)height };
     if ((flags & k_gpu_clear_color) != 0) {
         for (uint32_t i = 0; i < color_count; i++)
-            if (d->colors[i] != 0 && (clear->color_mask & (1u << i)) != 0)
-                list->lpVtbl->ClearRenderTargetView(list, targets[i], clear->color, 1, &area);
+            if (d->colors[i] != 0 && (clear->color_mask & (1u << i)) != 0) {
+                const bool full = full_clear(d->colors[i], 1, &area);
+                list->lpVtbl->ClearRenderTargetView(list, targets[i], clear->color, full ? 0 : 1, full ? nullptr : &area);
+            }
     }
     if (depth != 0) {
         uint32_t clears = (flags & k_gpu_clear_depth) != 0 ? (uint32_t)D3D12_CLEAR_FLAG_DEPTH : 0u;
         if ((flags & k_gpu_clear_stencil) != 0 && (depth->aspect & k_aspect_stencil) != 0)
             clears |= D3D12_CLEAR_FLAG_STENCIL;
-        if (clears != 0)
+        if (clears != 0) {
+            const bool full = full_clear(depth, 1, &area);
             list->lpVtbl->ClearDepthStencilView(list, dsv, (D3D12_CLEAR_FLAGS)clears, clear->depth,
-                                                (UINT8)clear->stencil, 1, &area);
+                                                (UINT8)clear->stencil, full ? 0 : 1, full ? nullptr : &area);
+        }
     }
     d->rendering = 1;
     occlusion_resume(d, list);
@@ -2886,6 +3434,7 @@ void clear_attachments(s_d3d12 *d, const s_gpu_clear *clear, const int32_t *rect
         log_text(d, "d3d12: gpu_cmd_clear_attachments outside rendering");
         return;
     }
+    d->stipple.contents.write();
     D3D12_RECT local[16];
     D3D12_RECT *areas = rect_count <= 16u ? local : (D3D12_RECT *)malloc(rect_count * sizeof(D3D12_RECT));
     if (areas == 0)
@@ -2907,18 +3456,22 @@ void clear_attachments(s_d3d12 *d, const s_gpu_clear *clear, const int32_t *rect
     if (count != 0) {
         if ((clear->flags & k_gpu_clear_color) != 0) {
             for (uint32_t i = 0; i < d->color_count; i++)
-                if (d->colors[i] != 0 && (clear->color_mask & (1u << i)) != 0)
+                if (d->colors[i] != 0 && (clear->color_mask & (1u << i)) != 0) {
+                    const bool full = full_clear(d->colors[i], count, areas);
                     list->lpVtbl->ClearRenderTargetView(list, pool_cpu(&d->rtvs, d->colors[i]->rtv), clear->color,
-                                                        count, areas);
+                                                        full ? 0 : count, full ? nullptr : areas);
+                }
         }
         uint32_t clears = 0;
         if ((clear->flags & k_gpu_clear_depth) != 0 && d->depth != 0)
             clears |= D3D12_CLEAR_FLAG_DEPTH;
         if ((clear->flags & k_gpu_clear_stencil) != 0 && d->depth != 0 && (d->depth->aspect & k_aspect_stencil) != 0)
             clears |= D3D12_CLEAR_FLAG_STENCIL;
-        if (clears != 0)
+        if (clears != 0) {
+            const bool full = full_clear(d->depth, count, areas);
             list->lpVtbl->ClearDepthStencilView(list, pool_cpu(&d->dsvs, d->depth->dsv), (D3D12_CLEAR_FLAGS)clears,
-                                                clear->depth, (UINT8)clear->stencil, count, areas);
+                                                clear->depth, (UINT8)clear->stencil, full ? 0 : count, full ? nullptr : areas);
+        }
     }
     if (areas != local)
         free(areas);
@@ -2972,7 +3525,19 @@ void bind_group(s_d3d12 *d, const s_pipeline *pipeline, uint32_t set, gpu_bind_g
 
 // The draw's or dispatch's bindings onto the recording list: root signature, pipeline, the root arguments that
 // changed, the resource states its descriptors need. NULL when it cannot be drawn.
-ID3D12GraphicsCommandList *prepare(s_d3d12 *d, uint32_t bind_point, const char *caller)
+void dispatch_marker(s_frame *frame)
+{
+    dx12_timing::trace &detail = *frame->dispatch_detail;
+    if (detail.count >= dx12_timing::query_limit) {
+        frame->pass_overflow = true;
+        return;
+    }
+    frame->list->lpVtbl->EndQuery(frame->list, frame->timestamp_heap, D3D12_QUERY_TYPE_TIMESTAMP,
+                                  dx12_timing::query_base + detail.count++);
+}
+
+ID3D12GraphicsCommandList *prepare(s_d3d12 *d, uint32_t bind_point, const char *caller, s_frame *detail = nullptr,
+                                   bool reuse_particle_snapshot = false)
 {
     ID3D12GraphicsCommandList *list = recording_list(d, caller);
     if (list == 0)
@@ -3020,6 +3585,9 @@ ID3D12GraphicsCommandList *prepare(s_d3d12 *d, uint32_t bind_point, const char *
         tables[0] = view_heap_gpu(d, textures != 0 ? textures->srv_base : 0u);
         tables[1] = d->sampler_heap->gpu.ptr +
                     (uint64_t)(textures != 0 ? textures->sampler_base : 0u) * d->sampler_increment;
+        // A failed allocation must never execute an update with stale streams or null exports.
+        if (b.memory_frame == d->frame_serial && b.memory_base == k_none)
+            return 0;
         const uint32_t memory = b.memory_base != k_none && b.memory_frame == d->frame_serial ? b.memory_base : k_group_srvs;
         tables[2] = view_heap_gpu(d, memory);
         tables[3] = view_heap_gpu(d, memory + XE_D3D12_VERTEX_STREAMS);
@@ -3053,17 +3621,39 @@ ID3D12GraphicsCommandList *prepare(s_d3d12 *d, uint32_t bind_point, const char *
             }
         }
         if (b.memory_base != k_none && b.memory_frame == d->frame_serial) {
+            // An update can fetch the records it rewrites. DX12 cannot use one resource as
+            // both SRV and UAV. A descriptor hit alone never authorizes reusing a snapshot.
+            for (uint32_t e = 0; e < XE_D3D12_MEMEXPORT_BUFFERS; ++e) {
+                auto &read = b.reads[e];
+                if (!read.copy) continue;
+                if (reuse_particle_snapshot && e == 0) {
+                    read.first = read.end = 0;
+                    continue;
+                }
+                s_buffer *source = b.exports[e];
+                buffer_state(d, source, k_list_frame, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                buffer_state(d, read.copy, k_list_frame, D3D12_RESOURCE_STATE_COPY_DEST);
+                if (detail) dispatch_marker(detail);
+                flush_barriers(d, list);
+                if (detail) dispatch_marker(detail);
+                const uint32_t end = read.end ? read.end : source->allocated;
+                list->lpVtbl->CopyBufferRegion(list, read.copy->resource, read.first, source->resource,
+                                               read.first, end - read.first);
+                if (detail) {
+                    dispatch_marker(detail);
+                    auto &job = detail->dispatch_detail->jobs[detail->pass_count];
+                    job.bytes += end - read.first;
+                    ++job.copies;
+                    job.fallback |= !read.end;
+                }
+                read.first = read.end = 0; // range hints apply to one dispatch
+            }
             for (uint32_t s = 0; s < XE_D3D12_VERTEX_STREAMS; s++)
                 buffer_state(d, b.streams[s], k_list_frame, k_state_shader_read);
             for (uint32_t e = 0; e < XE_D3D12_MEMEXPORT_BUFFERS; e++) {
                 s_buffer *exported = b.exports[e];
                 if (exported == 0)
                     continue;
-                for (uint32_t s = 0; s < XE_D3D12_VERTEX_STREAMS; s++) {
-                    if (b.streams[s] == exported && report_once(d, k_report_stream_export_alias))
-                        log_text(d, "d3d12: a draw reads a vertex stream from the buffer it exports to (bound for "
-                                    "the export: the stream reads are undefined)");
-                }
                 buffer_state(d, exported, k_list_frame, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             }
         }
@@ -3101,7 +3691,9 @@ ID3D12GraphicsCommandList *prepare(s_d3d12 *d, uint32_t bind_point, const char *
             d->scissor_valid = 1;
         }
     }
+    if (detail) dispatch_marker(detail);
     flush_barriers(d, list);
+    if (detail) dispatch_marker(detail);
     return list;
 }
 
@@ -3143,23 +3735,51 @@ void draw_indexed(s_d3d12 *d, uint32_t index_count, uint32_t instance_count, uin
         list->lpVtbl->IASetIndexBuffer(list, &view);
         d->index_valid = 1;
     }
+    count_draw(d);
+    s_timed_draw timer(d);
     list->lpVtbl->DrawIndexedInstanced(list, index_count, instance_count, first_index, vertex_offset, first_instance);
 }
 
-void draw(s_d3d12 *d, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance)
+bool draw(s_d3d12 *d, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance)
 {
     if (!d->rendering) {
         log_text(d, "d3d12: gpu_cmd_draw outside rendering");
-        return;
+        return false;
     }
-    if (ID3D12GraphicsCommandList *list = prepare(d, k_gpu_bind_graphics, "gpu_cmd_draw"))
+    if (ID3D12GraphicsCommandList *list = prepare(d, k_gpu_bind_graphics, "gpu_cmd_draw")) {
+        count_draw(d);
+        s_timed_draw timer(d);
         list->lpVtbl->DrawInstanced(list, vertex_count, instance_count, first_vertex, first_instance);
+        return true;
+    }
+    return false;
 }
 
-void dispatch(s_d3d12 *d, uint32_t x, uint32_t y, uint32_t z)
+bool dispatch(s_d3d12 *d, uint32_t x, uint32_t y, uint32_t z, bool reuse_particle_snapshot = false)
 {
-    if (ID3D12GraphicsCommandList *list = prepare(d, k_gpu_bind_compute, "gpu_cmd_dispatch"))
+    s_timed_pass timer{begin_timing(d, "dispatch", x, y, z)};
+    s_frame *detail = timer.frame;
+    if (detail && detail->dispatch_detail && detail->full_profile && x == 1 && y == 1 && z == 1) {
+        auto &job = detail->dispatch_detail->jobs[detail->pass_count];
+        job = {};
+        job.start = detail->dispatch_detail->count;
+    } else {
+        detail = nullptr;
+    }
+    if (ID3D12GraphicsCommandList *list = prepare(d, k_gpu_bind_compute, "gpu_cmd_dispatch", detail,
+                                                 reuse_particle_snapshot)) {
+        if (detail && detail->dispatch_detail->by_shader) {
+            // Capture the actual CS bytecode identity before this slot retires.
+            // A cached PSO can outlive the shader object that created it.
+            const auto &key = d->bind[k_gpu_bind_compute].pipeline->entry->key;
+            auto &id = detail->dispatch_detail->digests[detail->pass_count];
+            memcpy(id, key.digests[0], sizeof(id));
+        }
         list->lpVtbl->Dispatch(list, x, y, z);
+        return true;
+    }
+    if (detail) detail->pass_overflow = true;
+    return false;
 }
 
 // The vertex-stream and memexport views of the next draws or dispatch: a 20-descriptor table of the frame (raw buffer
@@ -3170,39 +3790,79 @@ void xenos_bind_memory(s_d3d12 *d, const s_pipeline *pipeline, s_buffer *const *
         return;
     s_bind_state &b = d->bind[pipeline->bind_point == k_gpu_bind_compute ? 1 : 0];
     uintptr_t key[k_memory_views];
+    // Adjacent graphics draws often share their vertex streams. Only skip
+    // descriptor lookup for read-only bindings. prepare() still checks
+    // resource states and binds the tables after a command-list reset.
+    static s_buffer *const empty[XE_D3D12_MEMEXPORT_BUFFERS] = {};
+    if (pipeline->bind_point == k_gpu_bind_graphics && b.memory_frame == d->frame_serial &&
+        b.memory_base != k_none && streams && (!exports || !memcmp(exports, empty, sizeof(empty))) &&
+        !memcmp(b.exports, empty, sizeof(empty)) && !memcmp(b.streams, streams, sizeof(b.streams)))
+        return;
+    b.memory_frame = d->frame_serial;
+    b.memory_base = k_none;
+    b.particle_row = {};
     for (uint32_t s = 0; s < XE_D3D12_VERTEX_STREAMS; s++) {
         b.streams[s] = streams != 0 ? streams[s] : 0;
         key[s] = (uintptr_t)b.streams[s];
     }
     for (uint32_t e = 0; e < XE_D3D12_MEMEXPORT_BUFFERS; e++) {
-        b.exports[e] = exports != 0 ? exports[e] : 0;
-        key[XE_D3D12_VERTEX_STREAMS + e] = (uintptr_t)b.exports[e];
+        s_buffer *out = exports != 0 ? exports[e] : 0;
+        b.exports[e] = out;
+        key[XE_D3D12_VERTEX_STREAMS + e] = (uintptr_t)out;
+        b.reads[e].copy = nullptr;
+        if (!out) continue;
+        for (uint32_t s = 0; s < XE_D3D12_VERTEX_STREAMS; ++s) {
+            if (b.streams[s] != out) continue;
+            s_buffer *&copy = d->export_reads[e];
+            if (!copy || copy->allocated < out->allocated) {
+                s_buffer *larger = buffer_make(d, out->allocated, k_gpu_buffer_storage, k_gpu_memory_gpu);
+                if (!larger || larger->srv == k_none) {
+                    buffer_release(d, larger);
+                    return;
+                }
+                if (copy) retire(d, k_retired_buffer, copy);
+                copy = larger;
+            }
+            if (report_once(d, k_report_stream_export_alias))
+                log_text(d, "d3d12: reading a vertex stream from a snapshot before updating the same buffer");
+            b.reads[e] = {copy, 0, 0};
+            b.streams[s] = copy;
+            key[s] = (uintptr_t)copy;
+        }
     }
     s_frame &frame = d->frames[d->frame_index];
-    const uint32_t slot = gpu_hash_bytes(2166136261u, key, sizeof(key)) & 255u;
+    // Hash whole pointers. The full key determines
+    // equality even on a collision. This index lives only for one frame.
+    uint64_t hash = 0;
+    for (uintptr_t address : key)
+        hash = (hash ^ address) * 0x9e3779b97f4a7c15ull;
+    const uint32_t slot = (uint32_t)(hash >> 56);
     if (frame.memory_bases[slot] != k_none && memcmp(frame.memory_keys[slot], key, sizeof(key)) == 0) {
         b.memory_base = frame.memory_bases[slot];
-        b.memory_frame = d->frame_serial;
         return;
     }
     const uint32_t base = frame_descriptors(d, k_memory_views);
     b.memory_base = base;
-    b.memory_frame = d->frame_serial;
     if (base == k_none)
         return;
+    D3D12_CPU_DESCRIPTOR_HANDLE sources[k_memory_views];
     for (uint32_t s = 0; s < XE_D3D12_VERTEX_STREAMS; s++) {
         const s_buffer *buffer = b.streams[s];
         if (buffer != 0 && buffer->srv == k_none && report_once(d, k_report_storage_view))
             log_text(d, "d3d12: a vertex stream in a buffer without storage use (read as zeros)");
-        copy_view(d, base + s, buffer != 0 && buffer->srv != k_none ? buffer->srv : d->null_srv_buffer);
+        sources[s] = pool_cpu(&d->views, buffer && buffer->srv != k_none ? buffer->srv : d->null_srv_buffer);
     }
     for (uint32_t e = 0; e < XE_D3D12_MEMEXPORT_BUFFERS; e++) {
         const s_buffer *buffer = b.exports[e];
         if (buffer != 0 && buffer->uav == k_none && report_once(d, k_report_storage_view))
             log_text(d, "d3d12: a memexport into a buffer without storage use in device memory (dropped)");
-        copy_view(d, base + XE_D3D12_VERTEX_STREAMS + e,
-                  buffer != 0 && buffer->uav != k_none ? buffer->uav : d->null_uav_buffer);
+        sources[XE_D3D12_VERTEX_STREAMS + e] =
+            pool_cpu(&d->views, buffer && buffer->uav != k_none ? buffer->uav : d->null_uav_buffer);
     }
+    // One contiguous destination, one descriptor per CPU-only source.
+    const auto destination = view_heap_cpu(d, base);
+    d->device->lpVtbl->CopyDescriptors(d->device, 1, &destination, &k_memory_views, k_memory_views, sources,
+                                       nullptr, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     memcpy(frame.memory_keys[slot], key, sizeof(key));
     frame.memory_bases[slot] = base;
 }
@@ -3393,6 +4053,13 @@ void readback(s_d3d12 *d, s_render_target *target)
     ID3D12GraphicsCommandList *list = recording_list(d, "gpu_cmd_readback");
     if (list == 0 || target == 0)
         return;
+    // Ordinary presentation never reads the back buffer or display target on the CPU.
+    if (!target->readback) {
+        const uint64_t bytes = (uint64_t)target->row_pitch * target->height;
+        if (bytes > 0xffffffffu - 255u) return;
+        target->readback = buffer_make(d, (uint32_t)bytes, k_gpu_buffer_transfer_dst, k_gpu_memory_readback);
+        if (!target->readback) return;
+    }
     if (d->rendering)
         end_rendering(d);
     image_state(d, target->color, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -3409,6 +4076,10 @@ void readback(s_d3d12 *d, s_render_target *target)
 enum e_copy_pass {
     k_copy_color = 0,
     k_copy_present,
+    k_copy_pwl_decode,
+    k_copy_pwl_encode,
+    k_copy_7e3,
+    k_copy_present_gamma,
     k_copy_depth,
     k_copy_stencil,
     k_copy_depth_stencil, // (options: stencil_reference)
@@ -3426,9 +4097,13 @@ s_pso_entry *copy_pass(s_d3d12 *d, uint32_t pass, DXGI_FORMAT format, uint32_t b
         const uint8_t *code;
         size_t size;
     };
-    static const s_code k_pixel[5] = {
+    static const s_code k_pixel[] = {
         { k_d3d12_copy_color_dxil, sizeof(k_d3d12_copy_color_dxil) },
         { k_d3d12_copy_present_dxil, sizeof(k_d3d12_copy_present_dxil) },
+        { k_d3d12_copy_pwl_decode_dxil, sizeof(k_d3d12_copy_pwl_decode_dxil) },
+        { k_d3d12_copy_pwl_encode_dxil, sizeof(k_d3d12_copy_pwl_encode_dxil) },
+        { k_d3d12_copy_7e3_dxil, sizeof(k_d3d12_copy_7e3_dxil) },
+        { k_d3d12_copy_present_gamma_dxil, sizeof(k_d3d12_copy_present_gamma_dxil) },
         { k_d3d12_copy_depth_dxil, sizeof(k_d3d12_copy_depth_dxil) },
         { k_d3d12_copy_stencil_dxil, sizeof(k_d3d12_copy_stencil_dxil) },
         { k_d3d12_copy_depth_stencil_dxil, sizeof(k_d3d12_copy_depth_stencil_dxil) },
@@ -3454,7 +4129,7 @@ s_pso_entry *copy_pass(s_d3d12 *d, uint32_t pass, DXGI_FORMAT format, uint32_t b
     desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
     desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     desc.SampleDesc.Count = 1;
-    if (pass == k_copy_color || pass == k_copy_present) {
+    if (pass < k_copy_depth) {
         desc.NumRenderTargets = 1;
         desc.RTVFormats[0] = format;
     } else {
@@ -3484,7 +4159,7 @@ s_pso_entry *copy_pass(s_d3d12 *d, uint32_t pass, DXGI_FORMAT format, uint32_t b
             }
         }
     }
-    if (pass == k_copy_color || pass == k_copy_present) {
+    if (pass < k_copy_depth) {
         D3D12_DEPTH_STENCILOP_DESC *faces[2] = { &desc.DepthStencilState.FrontFace, &desc.DepthStencilState.BackFace };
         for (uint32_t f = 0; f < 2; f++) {
             faces[f]->StencilFailOp = faces[f]->StencilDepthFailOp = faces[f]->StencilPassOp = D3D12_STENCIL_OP_KEEP;
@@ -3545,6 +4220,7 @@ bool copy_draw(s_d3d12 *d, ID3D12GraphicsCommandList *list, s_pso_entry *pass, c
     D3D12_GPU_DESCRIPTOR_HANDLE table;
     table.ptr = view_heap_gpu(d, base);
     list->lpVtbl->SetGraphicsRootDescriptorTable(list, 1, table);
+    count_draw(d);
     list->lpVtbl->DrawInstanced(list, 3, 1, 0, 0);
     return true;
 }
@@ -3563,7 +4239,34 @@ void depth_copy_rects(s_d3d12 *d, ID3D12GraphicsCommandList *list, s_image *sour
                        source->desc.height == destination->desc.height &&
                        source->desc.mip_levels == destination->desc.mip_levels &&
                        source->desc.array_layers == destination->desc.array_layers;
+    // Resolve a single rendered D32S8 surface with one unfiltered load of
+    // each plane. The existing depth/stencil shader writes full float depth
+    // and all eight stencil bits. Keep bit copies for other formats, mip
+    // chains, arrays and devices without pixel shader stencil export.
+    s_pso_entry *resolve = nullptr;
+    if (whole && d->stencil_reference && source != destination &&
+        source->internal_format == k_gpu_format_d32_sfloat_s8_uint &&
+        destination->internal_format == source->internal_format &&
+        (source->desc.usage & k_gpu_image_depth_stencil_attachment) &&
+        source->desc.view_type == k_gpu_view_2d && destination->desc.view_type == k_gpu_view_2d &&
+        source->desc.mip_levels == 1 && source->desc.array_layers == 1 &&
+        source->raw_view.descriptor != k_none && source->stencil_view.descriptor != k_none && destination->dsv != k_none)
+        resolve = copy_pass(d, k_copy_depth_stencil, format_of(destination->internal_format).format, 0);
+    s_timed_pass timer{begin_timing(d, gather ? "gather_depth" : resolve ? "draw_depth_resolve" :
+                                    whole ? "copy_depth" : "draw_depth_copy",
+                                    first.width, first.height, destination->desc.format)};
     if (whole) {
+        if (resolve) {
+            image_state(d, source, k_state_shader_read);
+            image_state(d, destination, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+            flush_barriers(d, list);
+            const auto dsv = pool_cpu(&d->dsvs, destination->dsv);
+            list->lpVtbl->OMSetRenderTargets(list, 0, nullptr, 0, &dsv);
+            const int32_t w = (int32_t)first.width, h = (int32_t)first.height;
+            const int32_t constants[12] = { 0, 0, w, h, 0, 0, w, h };
+            if (copy_draw(d, list, resolve, &source->raw_view, &source->stencil_view, constants, { 0, 0, w, h }))
+                return;
+        }
         image_state(d, source, D3D12_RESOURCE_STATE_COPY_SOURCE);
         image_state(d, destination, D3D12_RESOURCE_STATE_COPY_DEST);
         flush_barriers(d, list);
@@ -3644,16 +4347,63 @@ void copy_image(s_d3d12 *d, s_image *source, int32_t source_x, int32_t source_y,
         }
         return;
     }
-    if (same_size && source->internal_format == destination->internal_format && source != destination) {
+    const bool exact = same_size && source->internal_format == destination->internal_format && source != destination;
+    const auto &a = source->desc;
+    const auto &b = destination->desc;
+    const bool single = exact && !level && !layer && a.view_type == k_gpu_view_2d && b.view_type == k_gpu_view_2d &&
+        a.mip_levels == 1 && b.mip_levels == 1 && a.array_layers == 1 && b.array_layers == 1 &&
+        a.depth == 1 && b.depth == 1;
+    const bool full = single && !source_x && !source_y && !destination_x && !destination_y &&
+                      width == a.width && width == b.width && height == a.height && height == b.height;
+    // A colour snapshot is typically already sampled, and its destination
+    // will immediately be drawn into. Keep them in those states instead of
+    // taking both through COPY and decompressing the destination for a read.
+    // The unswizzled Load and unblended RTV round-trip every UNORM8/16 code
+    // via float32. Other formats (in particular half-float NaNs) stay bit copies.
+    // Keep the one-texel border fills that follow a shadow resolve in this
+    // same render target. The viewport and scissor preserve the interior.
+    const bool unorm = source->internal_format == k_gpu_format_r16g16b16a16_unorm ||
+                       source->internal_format == k_gpu_format_b8g8r8a8_unorm ||
+                       source->internal_format == k_gpu_format_r8g8b8a8_unorm;
+    const auto inside = [](int32_t x, uint32_t w, uint32_t limit) {
+        return x >= 0 && w <= limit && uint32_t(x) <= limit - w;
+    };
+    if (single && unorm && source->rtv != k_none && destination->rtv != k_none &&
+        source->raw_view.descriptor != k_none && inside(source_x, width, a.width) && inside(source_y, height, a.height) &&
+        inside(destination_x, width, b.width) && inside(destination_y, height, b.height)) {
+        s_pso_entry *pass = copy_pass(d, k_copy_color, format_of(destination->internal_format).format, 0);
+        if (pass) {
+            s_timed_pass timer{begin_timing(d, "draw_restore", width, height, b.format)};
+            image_state(d, source, k_state_shader_read);
+            image_state(d, destination, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            flush_barriers(d, list);
+            const D3D12_CPU_DESCRIPTOR_HANDLE rtv = pool_cpu(&d->rtvs, destination->rtv);
+            list->lpVtbl->OMSetRenderTargets(list, 1, &rtv, 0, nullptr);
+            const int32_t constants[12] = { source_x, source_y, (int32_t)width, (int32_t)height,
+                                            destination_x, destination_y, (int32_t)width, (int32_t)height };
+            const D3D12_RECT rect = { destination_x, destination_y, destination_x + (int32_t)width,
+                                      destination_y + (int32_t)height };
+            if (copy_draw(d, list, pass, &source->raw_view, nullptr, constants, rect))
+                return;
+        }
+    }
+    s_timed_pass timer{begin_timing(d, exact ? "copy_image" : "blit_image", out_width, out_height, destination->desc.format)};
+    if (exact) {
         // an exact copy (a blit of equal sizes and formats)
         image_state(d, source, D3D12_RESOURCE_STATE_COPY_SOURCE);
         image_state(d, destination, D3D12_RESOURCE_STATE_COPY_DEST);
         flush_barriers(d, list);
-        const D3D12_TEXTURE_COPY_LOCATION to = texture_location(destination, subresource(destination, level, layer, 0));
-        const D3D12_TEXTURE_COPY_LOCATION from = texture_location(source, 0);
-        const D3D12_BOX box = { (UINT)source_x, (UINT)source_y, 0, (UINT)(source_x + (int32_t)width),
-                                (UINT)(source_y + (int32_t)height), 1 };
-        list->lpVtbl->CopyTextureRegion(list, &to, (UINT)destination_x, (UINT)destination_y, 0, &from, &box);
+        // A single, complete 2D subresource needs no box. Keep the per-region
+        // path for mip chains, arrays, volumes, border fills and partial resolves.
+        if (full) {
+            list->lpVtbl->CopyResource(list, destination->resource, source->resource);
+        } else {
+            const D3D12_TEXTURE_COPY_LOCATION to = texture_location(destination, subresource(destination, level, layer, 0));
+            const D3D12_TEXTURE_COPY_LOCATION from = texture_location(source, 0);
+            const D3D12_BOX box = { (UINT)source_x, (UINT)source_y, 0, (UINT)(source_x + (int32_t)width),
+                                    (UINT)(source_y + (int32_t)height), 1 };
+            list->lpVtbl->CopyTextureRegion(list, &to, (UINT)destination_x, (UINT)destination_y, 0, &from, &box);
+        }
     } else {
         // scaled (nearest) or converted by value: a draw into the destination
         if ((destination->flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) == 0 ||
@@ -3726,6 +4476,8 @@ void copy_rects(s_d3d12 *d, s_image *source, s_image *destination, const s_gpu_c
     if (source->aspect != k_aspect_color) {
         depth_copy_rects(d, list, source, destination, rects, count);
     } else {
+        s_timed_pass timer{begin_timing(d, "copy_rects", destination->desc.width, destination->desc.height,
+                                        destination->desc.format)};
         image_state(d, source, D3D12_RESOURCE_STATE_COPY_SOURCE);
         image_state(d, destination, D3D12_RESOURCE_STATE_COPY_DEST);
         flush_barriers(d, list);
@@ -3803,6 +4555,7 @@ bool helper_pass(s_d3d12 *d, uint32_t helper, const char *name, s_image *source,
     copy_view(d, base + 2u, destination->uav);
     if (d->rendering)
         end_rendering(d);
+    s_timed_pass timer{begin_timing(d, name, width, height, destination->desc.format)};
     image_state(d, source, k_state_shader_read);
     image_state(d, destination, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     flush_barriers(d, list);
@@ -3820,7 +4573,8 @@ bool helper_pass(s_d3d12 *d, uint32_t helper, const char *name, s_image *source,
     table.ptr = view_heap_gpu(d, base);
     list->lpVtbl->SetComputeRootDescriptorTable(list, 0, table);
     list->lpVtbl->SetComputeRootConstantBufferView(list, 1, constants != 0 ? constants : d->zero_buffer->address);
-    list->lpVtbl->Dispatch(list, (width + 7u) / 8u, (height + 7u) / 8u, 1);
+    const uint32_t tile = helper == k_helper_ao_raw ? 16u : 8u;
+    list->lpVtbl->Dispatch(list, (width + tile - 1u) / tile, (height + tile - 1u) / tile, 1);
     return true;
 }
 
@@ -4087,27 +4841,29 @@ gpu_result swapchain_acquire(s_d3d12 *d, uint32_t *out_image_index)
     return k_gpu_ok;
 }
 
-void blit_to_swapchain(s_d3d12 *d, s_render_target *target)
+bool blit_to_swapchain(s_d3d12 *d, s_image *source, uint32_t tw, uint32_t th,
+                       const s_view *ramp = nullptr, uint32_t ramp_offset = 0)
 {
     ID3D12GraphicsCommandList *list = recording_list(d, "gpu_cmd_blit_to_swapchain");
-    if (list == 0 || target == 0)
-        return;
+    if (!list || !source || !tw || !th)
+        return false;
     const uint32_t image = d->frames[d->frame_index].acquired_image;
     if (image == k_none) {
         log_text(d, "d3d12: gpu_cmd_blit_to_swapchain before gpu_swapchain_acquire");
-        return;
+        return false;
     }
     if (d->rendering)
         end_rendering(d);
+    s_timed_pass timer{begin_timing(d, ramp ? "present_gamma" : "present_blit", d->swapchain_width,
+                                    d->swapchain_height, source->desc.format)};
     ID3D12Resource *back_buffer = d->back_buffers[image];
-    image_state(d, target->color, k_state_shader_read);
+    image_state(d, source, k_state_shader_read);
     if (d->back_buffer_states[image] != D3D12_RESOURCE_STATE_RENDER_TARGET) {
         barrier_transition(d, back_buffer, d->back_buffer_states[image], D3D12_RESOURCE_STATE_RENDER_TARGET);
         d->back_buffer_states[image] = D3D12_RESOURCE_STATE_RENDER_TARGET;
     }
     flush_barriers(d, list);
     const uint32_t sw = d->swapchain_width, sh = d->swapchain_height;
-    const uint32_t tw = target->width != 0 ? target->width : 1u, th = target->height != 0 ? target->height : 1u;
     // the display's aspect ratio kept in a resized window (vulkan_backend.cpp vulkan_cmd_blit_to_swapchain): 1:1 when
     // the window matches the target, else centred 16:9 (a 9:5 target, Halo 3's 1152x640) or the target's own aspect
     // with black bars
@@ -4134,13 +4890,14 @@ void blit_to_swapchain(s_d3d12 *d, s_render_target *target)
         list->lpVtbl->ClearRenderTargetView(list, rtv, k_black, 0, 0);
     }
     const int32_t constants[12] = { 0, 0, (int32_t)tw, (int32_t)th, (int32_t)dst_x, (int32_t)dst_y, (int32_t)dst_w,
-                                    (int32_t)dst_h };
+                                    (int32_t)dst_h, (int32_t)ramp_offset };
     const D3D12_RECT rect = { (int32_t)dst_x, (int32_t)dst_y, (int32_t)(dst_x + dst_w), (int32_t)(dst_y + dst_h) };
-    copy_draw(d, list, copy_pass(d, k_copy_present, k_back_buffer_format, 0), &target->color->raw_view, 0, constants,
-              rect);
+    auto *pass = copy_pass(d, ramp ? k_copy_present_gamma : k_copy_present, k_back_buffer_format, 0);
+    const bool drawn = copy_draw(d, list, pass, ramp ? &source->view : &source->raw_view, ramp, constants, rect);
     barrier_transition(d, back_buffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
     d->back_buffer_states[image] = D3D12_RESOURCE_STATE_PRESENT;
     flush_barriers(d, list);
+    return drawn;
 }
 
 gpu_result swapchain_present(s_d3d12 *d)
@@ -4219,6 +4976,9 @@ void op_get_stats(const s_gpu_backend *gpu, s_gpu_stats *out)
     const s_d3d12 *d = self_of(gpu);
     *out = d->stats;
     out->frame_serial = d->frame_serial;
+    out->local_budget_mib = (uint32_t)(d->memory.budget >> 20);
+    out->local_used_mib = (uint32_t)(d->memory.usage >> 20);
+    out->pooled_kib = d->pooled_bytes >> 10;
     out->memory_failures = __atomic_load_n(&d->memory_failures, __ATOMIC_RELAXED);
 }
 
@@ -4818,7 +5578,8 @@ s_gpu_image *op_render_target_color_image(s_gpu_backend *, s_gpu_render_target *
 
 const void *op_render_target_read(s_gpu_backend *, s_gpu_render_target *target)
 {
-    return target_of(target)->readback->mapped;
+    const s_buffer *readback = target ? target_of(target)->readback : nullptr;
+    return readback ? readback->mapped : nullptr;
 }
 
 // commands
@@ -4951,7 +5712,10 @@ void op_cmd_memory_barrier(s_gpu_backend *gpu)
     ID3D12GraphicsCommandList *list = recording_list(d, "gpu_cmd_memory_barrier");
     if (list == 0)
         return;
-    barrier_uav(d, 0);
+    // Consecutive memexports ask for a barrier both after the first and before the
+    // next. Keep the first, and always flush any pending resource transitions.
+    if (!d->uavs_ordered)
+        d->uavs_ordered = barrier_uav(d, 0);
     flush_barriers(d, list);
 }
 
@@ -4979,11 +5743,42 @@ void op_cmd_readback(s_gpu_backend *gpu, s_gpu_render_target *target) { readback
 // HALO3_D3D12_DEBUG, the debug layer's messages say what happened.
 void op_cmd_checkpoint(s_gpu_backend *, const void *) {}
 
+// The same transfer functions as the compute path, without making the
+// destination render target switch to unordered access for the conversion.
+bool draw_color_conversion(s_d3d12 *d, s_image *from, s_image *to, e_copy_pass kind)
+{
+    if (!from || from == to || to->rtv == k_none || from->view.descriptor == k_none)
+        return false;
+    const char *name = kind == k_copy_7e3 ? "draw_reinterpret_7e3" : "draw_convert_pwl";
+    ID3D12GraphicsCommandList *list = recording_list(d, name);
+    if (!list) return false;
+    s_pso_entry *pass = copy_pass(d, kind, format_of(to->internal_format).format, 0);
+    if (!pass) return false;
+    if (d->rendering) end_rendering(d);
+    // The PWL kernel clips against both extents. The 7e3 kernel covers the destination.
+    const uint32_t width = kind != k_copy_7e3 && from->desc.width < to->desc.width ? from->desc.width : to->desc.width;
+    const uint32_t height = kind != k_copy_7e3 && from->desc.height < to->desc.height ? from->desc.height : to->desc.height;
+    s_timed_pass timer{begin_timing(d, name, width, height, to->desc.format)};
+    image_state(d, from, k_state_shader_read);
+    image_state(d, to, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    flush_barriers(d, list);
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv = pool_cpu(&d->rtvs, to->rtv);
+    list->lpVtbl->OMSetRenderTargets(list, 1, &rtv, 0, nullptr);
+    const D3D12_RECT rect = {0, 0, (int32_t)width, (int32_t)height};
+    const int32_t constants[12] = {};
+    return copy_draw(d, list, pass, &from->view, nullptr, constants, rect);
+}
+
 void op_cmd_reinterpret_7e3(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination)
 {
     s_image *to = image_of(destination);
     if (to == 0 || source == 0)
         return;
+    if (to->uav == k_none && to->rtv != k_none) {
+        if (!draw_color_conversion(self_of(gpu), image_of(source), to, k_copy_7e3))
+            log_text(self_of(gpu), "d3d12: 7e3 conversion draw failed");
+        return;
+    }
     helper_pass(self_of(gpu), k_helper_7e3, "gpu_cmd_reinterpret_7e3", image_of(source), &image_of(source)->view, 0, to,
                 0, to->desc.width, to->desc.height);
 }
@@ -4991,8 +5786,10 @@ void op_cmd_reinterpret_7e3(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image
 uint32_t op_cmd_convert_pwl(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination, uint32_t encode)
 {
     s_image *to = image_of(destination);
-    if (to == 0 || source == 0 || to->uav == k_none)
+    if (to == 0 || source == 0)
         return 0;
+    if (to->uav == k_none)
+        return draw_color_conversion(self_of(gpu), image_of(source), to, encode ? k_copy_pwl_encode : k_copy_pwl_decode);
     return helper_pass(self_of(gpu), encode ? k_helper_pwl_encode : k_helper_pwl_decode, "gpu_cmd_convert_pwl",
                        image_of(source), &image_of(source)->view, 0, to, 0, to->desc.width, to->desc.height)
                ? 1u : 0u;
@@ -5136,6 +5933,7 @@ uint32_t op_cmd_draw_pcss_shadow(s_gpu_backend *gpu, const s_gpu_graphics_state 
     table.ptr = view_heap_gpu(d, base);
     list->lpVtbl->SetGraphicsRootDescriptorTable(list, 0, table);
     list->lpVtbl->SetGraphicsRootConstantBufferView(list, 1, buffer_of(parameters)->address + parameters_offset);
+    count_draw(d);
     list->lpVtbl->DrawInstanced(list, 3, 1, 0, 0);
     return 1u;
 }
@@ -5211,6 +6009,7 @@ uint32_t op_cmd_draw_ao_shadow(s_gpu_backend *gpu, const s_gpu_graphics_state *s
     table.ptr = view_heap_gpu(d, base);
     list->lpVtbl->SetGraphicsRootDescriptorTable(list, 0, table);
     list->lpVtbl->SetGraphicsRootConstantBufferView(list, 1, buffer_of(parameters)->address + parameters_offset);
+    count_draw(d);
     list->lpVtbl->DrawInstanced(list, 3, 1, 0, 0);
     return 1u;
 }
@@ -5281,7 +6080,8 @@ gpu_result op_swapchain_acquire(s_gpu_backend *gpu, uint32_t *out_image_index)
 
 void op_cmd_blit_to_swapchain(s_gpu_backend *gpu, s_gpu_render_target *target)
 {
-    blit_to_swapchain(self_of(gpu), target_of(target));
+    if (auto *t = target_of(target))
+        blit_to_swapchain(self_of(gpu), t->color, t->width, t->height);
 }
 
 gpu_result op_swapchain_present(s_gpu_backend *gpu) { return swapchain_present(self_of(gpu)); }
@@ -5537,6 +6337,17 @@ gpu_result create_device(s_d3d12 *d, const s_gpu_backend_create_info *info)
                  wanted);
         return k_gpu_unsupported;
     }
+    if (FAILED(d->adapter->lpVtbl->QueryInterface(d->adapter, IID_IDXGIAdapter3, (void **)&d->budget_adapter)))
+        d->budget_adapter = nullptr;
+    refresh_memory_budget(d, true);
+    D3D12_FEATURE_DATA_ARCHITECTURE architecture = {};
+    D3D12_FEATURE_DATA_D3D12_OPTIONS16 options16 = {};
+    d->base.caps.dedicated_memory = d->budget_adapter && !warp &&
+        SUCCEEDED(d->device->lpVtbl->CheckFeatureSupport(d->device, D3D12_FEATURE_ARCHITECTURE,
+                                                          &architecture, sizeof(architecture))) && !architecture.UMA;
+    d->gpu_upload = d->base.caps.dedicated_memory && environment_number("HALO3_D3D12_UPLOAD_VRAM", 1) != 0 &&
+        SUCCEEDED(d->device->lpVtbl->CheckFeatureSupport(d->device, D3D12_FEATURE_D3D12_OPTIONS16,
+                                                          &options16, sizeof(options16))) && options16.GPUUploadHeapSupported;
     // what the Xenos layout needs: 192 samplers a stage (resource binding tier 2)
     D3D12_FEATURE_DATA_D3D12_OPTIONS options = {};
     d->device->lpVtbl->CheckFeatureSupport(d->device, D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options));
@@ -5641,6 +6452,8 @@ gpu_result create_device(s_d3d12 *d, const s_gpu_backend_create_info *info)
     }
     if (FAILED(d->queue->lpVtbl->GetTimestampFrequency(d->queue, &d->timestamp_frequency)))
         d->timestamp_frequency = 0;
+    const char *gap_option = getenv("HALO3_DX12_GPU_GAPS");
+    d->gpu_gap.enabled = gap_option && !strcmp(gap_option, "1");
     d->stats.gpu_frame_ms = -1.0f;
     // descriptors
     if (!pool_init(d, &d->views, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4096) ||
@@ -5803,6 +6616,19 @@ void backend_destroy(s_d3d12 *d)
 {
     if (d == 0)
         return;
+    if (d->stipple.draws)
+        log_text(d, "d3d12: reused %u of %u stipple fills", d->stipple.hits, d->stipple.draws);
+    if (d->particle_rows)
+        log_text(d, "d3d12: particle rows sharing a snapshot: %u of %u", d->particle_shared, d->particle_rows);
+    for (uint32_t i = 0; i < 256; ++i)
+        if (d->particle_binding_changes[i])
+            log_text(d, "d3d12: independent particle rows changing bindings %02x: %u", i, d->particle_binding_changes[i]);
+    if (d->particle_refreshes)
+        log_text(d, "d3d12: partial particle snapshot refreshes: %u, %llu KiB avoided",
+                 d->particle_refreshes, (unsigned long long)(d->particle_saved_bytes >> 10));
+    if (d->heaps_created)
+        log_text(d, "d3d12: placed %u buffers and %u images in %u heaps",
+                 d->placed_buffers, d->placed_images, d->heaps_created);
     if (d->queue != 0 && d->frame_fence != 0)
         queue_idle(d);
     surface_destroy(d);
@@ -5820,6 +6646,12 @@ void backend_destroy(s_d3d12 *d)
         release(frame.upload_allocator);
         release(frame.occlusion_heap);
         release(frame.timestamp_heap);
+        free(frame.dispatch_detail);
+        if (frame.draw_detail) {
+            release(frame.draw_detail->statistics);
+            buffer_release(d, frame.draw_detail->readback);
+            free(frame.draw_detail);
+        }
         buffer_release(d, frame.occlusion_readback);
         buffer_release(d, frame.timestamp_readback);
         buffer_release(d, frame.staging);
@@ -5858,6 +6690,8 @@ void backend_destroy(s_d3d12 *d)
     release(d->xenos_layout.root);
     release(d->helper_layout.root);
     release(d->copy_layout.root);
+    for (auto *buffer : d->export_reads)
+        buffer_release(d, buffer);
     buffer_release(d, d->zero_buffer);
     for (uint32_t i = 0; i < d->sampler_heaps.count; i++) {
         release(d->sampler_heaps.items[i]->heap);
@@ -5884,6 +6718,7 @@ void backend_destroy(s_d3d12 *d)
     release(d->info_queue);
     release(d->device1);
     release(d->device);
+    release(d->budget_adapter);
     release(d->adapter);
     release(d->factory6);
     release(d->factory5);
@@ -5912,21 +6747,188 @@ extern "C" int d3d12_runtime_installed(void)
     return known;
 }
 
+extern "C" void d3d12_gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*ranges)[4], uint32_t count)
+{
+    auto &b = self_of(gpu)->bind[k_gpu_bind_compute];
+    if (b.memory_base == k_none || !ranges || count > 64) return;
+    if (b.reads[0].copy)
+        b.particle_row = dx12_particles::access::from_ranges(ranges, count, b.exports[0]->allocated);
+    // The frontend includes the original stream offsets. Preserve them in the
+    // snapshot so the cached vertex fetch constants still address the same bytes.
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t e = ranges[i][0], first = ranges[i][1], end = ranges[i][2];
+        if (ranges[i][3] || e >= XE_D3D12_MEMEXPORT_BUFFERS || !b.reads[e].copy) continue;
+        if (first >= end || end > b.exports[e]->allocated) {
+            for (auto &r : b.reads) r.first = r.end = 0;
+            return;
+        }
+        auto &r = b.reads[e];
+        if (!r.end || first < r.first) r.first = first;
+        if (end > r.end) r.end = end;
+    }
+}
+
+extern "C" void d3d12_gpu_dispatch_particles(s_gpu_backend *gpu)
+{
+    s_d3d12 *d = self_of(gpu);
+    auto &b = d->bind[k_gpu_bind_compute];
+    auto &read = b.reads[0];
+    s_buffer *source = b.exports[0];
+    const auto row = b.particle_row;
+    b.particle_row = {};
+    ++d->particle_rows;
+    // Only a single aliased export with complete bounds qualifies. Keep the
+    // original range copy and immediate barriers for unknown or large buffers.
+    bool eligible = row.valid() && b.memory_frame == d->frame_serial && b.memory_base != k_none &&
+                    source && read.copy && source->allocated <= 2u * 1024 * 1024;
+    for (uint32_t i = 1; i < XE_D3D12_MEMEXPORT_BUFFERS; ++i)
+        if (b.exports[i]) eligible = false;
+    if (!eligible) {
+        op_cmd_memory_barrier(gpu);
+        dispatch(d, 1, 1, 1);
+        op_cmd_memory_barrier(gpu);
+        return;
+    }
+
+    // Nothing that consumes our result has run while the sole pending
+    // barrier is ours. Move it past the next row only if it is independent.
+    const bool continuous = d->particle_source == source && d->particle_copy == read.copy &&
+                            d->uavs_ordered && d->barriers.count == 1;
+    const bool reuse = continuous && d->particles.independent(row);
+    if (d->pass_frame && d->pass_frame->full_profile) {
+        // Bits 0..5 are the constant blocks. 6 and 7 mark changes of
+        // vertex/export views and the texture group respectively.
+        if (reuse) {
+            uint32_t mask = 0;
+            for (uint32_t i = 0; i < 6; ++i) {
+                const auto address = b.cbv[i] ? b.cbv[i] : d->zero_buffer->address;
+                if (address != b.cbv_set[i]) mask |= 1u << i;
+            }
+            if (b.table_set[2] != view_heap_gpu(d, b.memory_base)) mask |= 64u;
+            if (b.textures != d->particle_textures) mask |= 128u;
+            ++d->particle_binding_changes[mask];
+        }
+        d->particle_textures = b.textures;
+    }
+    if (reuse) {
+        --d->barriers.count;
+        d->particle_source = nullptr;
+        d->uavs_ordered = false;
+    } else {
+        // A dependency still needs the barrier and an up-to-date snapshot.
+        // Capture the dirty extent before flushing the barrier ends the batch.
+        const auto dirty = continuous ? d->particles.refresh(source->allocated)
+                                      : dx12_particles::span{0, source->allocated};
+        op_cmd_memory_barrier(gpu);
+        d->particles.count = 0;
+        read.first = dirty.first;
+        read.end = dirty.end;
+        if (dirty.end - dirty.first < source->allocated) {
+            ++d->particle_refreshes;
+            d->particle_saved_bytes += source->allocated - (dirty.end - dirty.first);
+        }
+    }
+    if (!dispatch(d, 1, 1, 1, reuse)) {
+        op_cmd_memory_barrier(gpu); // restore ordering even if binding failed
+        return;
+    }
+    d->particle_shared += reuse;
+    d->particles.writes[d->particles.count++] = row.write;
+    // Leave the normal global barrier queued for the next draw, copy, explicit
+    // barrier or end of list. Any such flush invalidates the snapshot.
+    d->uavs_ordered = barrier_uav(d, nullptr);
+    if (d->uavs_ordered) {
+        d->particle_source = source;
+        d->particle_copy = read.copy;
+    }
+}
+
+extern "C" uint32_t d3d12_gpu_present_gamma(s_gpu_backend *gpu, s_gpu_image *source,
+                                             s_gpu_buffer *ramp, uint32_t offset)
+{
+    s_d3d12 *d = self_of(gpu);
+    s_image *from = image_of(source);
+    s_buffer *buffer = buffer_of(ramp);
+    // Scaling must filter the already converted image. Filtering 7e3 code
+    // words or applying a nonlinear ramp after interpolation changes colour.
+    if (!from || !buffer || from->view.descriptor == k_none || buffer->srv == k_none ||
+        from->desc.width != d->swapchain_width || from->desc.height != d->swapchain_height ||
+        offset > buffer->size || buffer->size - offset < GPU_DISPLAY_GAMMA_RAMP_SIZE)
+        return 0;
+    const s_view table = {nullptr, buffer->srv};
+    return blit_to_swapchain(d, from, from->desc.width, from->desc.height, &table, offset);
+}
+
+extern "C" void d3d12_gpu_draw_stipple(s_gpu_backend *gpu, const s_stipple_inputs *inputs)
+{
+    auto *d = self_of(gpu);
+    auto &s = d->stipple;
+    ++s.draws;
+    const auto *group = d->bind[k_gpu_bind_graphics].textures;
+    auto *source = group && group->image_count == 1 ? group->images[0] : nullptr;
+    auto *target = d->rendering && d->color_count == 1 ? d->colors[0] : nullptr;
+    // Only accept an ordinary static texture in t0, its default view,
+    // and the point sampler in s192. No other draw can be elided here.
+    if (s.draws == 2 && getenv("HALO3_BLOOM_TRACE_FRAME"))
+        log_text(d, "d3d12: pattern load %u images %u upload %u native view %u samplers %u slot %u",
+                 unsigned(s.contents.attached), group ? group->image_count : 0u,
+                 source ? unsigned(source->desc.usage) : 0u,
+                 unsigned(source && group->sources[0] == source->view.descriptor),
+                 group ? group->sampler_count : 0u, group && group->sampler_count ? unsigned(group->sampler_slot[0]) : 0u);
+    if (!source || !target || d->depth || d->occlusion_active ||
+        !(source->desc.usage & k_gpu_image_upload_only) || source->view.descriptor == k_none ||
+        group->sources[0] != source->view.descriptor || group->sampler_count != 1 ||
+        group->sampler_slot[0] != 192u - k_group_srvs) {
+        draw(d, 3, 1, 0, 0);
+        return;
+    }
+    if (s.contents.attached && s.contents.source == source && s.contents.target == target &&
+        s.sampler == group->sampler_id[0] && !memcmp(&s.inputs, inputs, sizeof(*inputs)) &&
+        !memcmp(&s.viewport, &d->viewport, sizeof(s.viewport)) && !memcmp(&s.scissor, &d->scissor, sizeof(s.scissor))) {
+        ++s.hits;
+        return;
+    }
+    if (!draw(d, 3, 1, 0, 0)) return;
+    s.contents = {source, target, true};
+    s.sampler = group->sampler_id[0];
+    s.inputs = *inputs;
+    s.viewport = d->viewport;
+    s.scissor = d->scissor;
+}
+
+extern "C" uint32_t d3d12_gpu_reads_snapshot_alpha(gpu_bind_group textures, s_gpu_image *snapshot)
+{
+    const auto *group = pointer_of<s_group>(textures);
+    const auto *source = image_of(snapshot);
+    if (!source || !group || group->kind != k_bind_textures ||
+        source->internal_format != k_gpu_format_r16g16b16a16_unorm || source->desc.view_type != k_gpu_view_2d ||
+        source->desc.mip_levels != 1 || source->desc.array_layers != 1)
+        return 0;
+    const uint32_t descriptor = group->sources[1];
+    if (descriptor == k_none) return 0;
+    if (descriptor == source->raw_view.descriptor) return 1;
+    uint32_t swizzle;
+    if (descriptor == source->view.descriptor) swizzle = source->desc.swizzle;
+    else if (descriptor == source->swizzled_view.descriptor) swizzle = source->swizzled_swizzle;
+    else return 0;
+    return (swizzle >> 24) == 0 || (swizzle >> 24) == k_gpu_swizzle_a;
+}
+
+extern "C" uint32_t d3d12_gpu_draw_overwrite(s_gpu_backend *gpu, uint32_t vertices)
+{
+    return draw(self_of(gpu), vertices, 1, 0, 0);
+}
+
 extern "C" uint32_t d3d12_gpu_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination,
-                                           s_gpu_buffer *parameters, uint32_t offset, uint32_t width, uint32_t height)
+                                           const uint32_t values[4])
 {
     s_d3d12 *d = self_of(gpu);
     s_image *from = image_of(source), *to = image_of(destination);
-    const s_buffer *buffer = buffer_of(parameters);
+    const uint32_t width = values[0], height = values[1];
     ID3D12GraphicsCommandList *list = recording_list(d, "gpu_cmd_gather_depth");
-    if (list == 0 || from == 0 || to == 0 || from == to || buffer == 0 || buffer->mapped == 0 ||
-        offset > buffer->allocated || buffer->allocated - offset < 16u ||
+    if (list == 0 || from == 0 || to == 0 || from == to || values[2] == 0 ||
         (from->aspect & to->aspect & k_aspect_depth) == 0 || from->internal_format != to->internal_format ||
         to->dsv == k_none || from->raw_view.descriptor == k_none || width > to->desc.width || height > to->desc.height)
-        return 0;
-    uint32_t values[4];
-    memcpy(values, (const uint8_t *)buffer->mapped + offset, sizeof(values));
-    if (values[2] == 0)
         return 0;
     if (d->rendering)
         end_rendering(d);
@@ -5977,6 +6979,8 @@ extern "C" gpu_result d3d12_gpu_backend_create(const s_gpu_backend_create_info *
     caps.pipeline_library = 0;
     caps.pipeline_library_fast_link = 0;
     caps.scene_effects = 1;
+    caps.compact_ao = format_has_support(d, k_gpu_format_r16g16_sfloat,
+        D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW | D3D12_FORMAT_SUPPORT1_SHADER_LOAD);
     caps.dynamic_draw_state = 0;
     caps.max_stage_samplers = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE; // resource binding tier 2
     caps.max_stage_sampled_images = D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_2;

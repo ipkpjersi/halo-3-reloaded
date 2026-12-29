@@ -118,6 +118,7 @@ enum port_setting {
     PORT_SETTING_CONTROLLER_AIMING, // [input] controller_aiming HALO3_CONTROLLER_AIMING original | modern         (live)
     PORT_SETTING_GUIDE_SHORTCUT, // [input] guide_shortcut HALO3_GUIDE_SHORTCUT 0 | 1 (live)
     PORT_SETTING_NATIVE_STREAMING, // [engine] native_streaming HALO3_NATIVE_STREAMING 1 | 0 (restart)
+    PORT_SETTING_EXPANDED_SAVES, // [engine] expanded_saves HALO3_EXPANDED_SAVES 0 | 1 (restart)
     // [bindings] <action> = <inputs>: one per keyboard and mouse action (kbm_bindings.h's PORT_KBM_ACTIONS, in its
     // order: PORT_SETTING_BINDING_FIRST + port_kbm_action), "space", "1, wheel", "none"; no variable (live)
     PORT_SETTING_BINDING_FIRST,
@@ -226,6 +227,7 @@ PORT_MS_ABI float port_config_voice_chat_gain(void);
 // folder). Printable ASCII only, at most 47 characters. Any thread.
 PORT_MS_ABI const char *port_config_release_version(void);
 PORT_MS_ABI int port_config_native_streaming(void);
+PORT_MS_ABI int port_config_expanded_saves(void);
 PORT_MS_ABI int port_config_bot_backfill(void); // 0 normal, 1 delay 45s, 2 off (humans only)
 PORT_MS_ABI int port_config_modded_maps(void);
 #if defined(_WIN32)

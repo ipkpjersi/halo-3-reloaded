@@ -386,6 +386,10 @@ void main_menu_build_game_options(game_options *options)
             { "zanzibar", _map_id_zanzibar }, { "construct", _map_id_construct }, { "deadlock", _map_id_deadlock }, { "guardian", _map_id_guardian }, { "isolation", _map_id_isolation },
             { "riverworld", _map_id_riverworld }, { "salvation", _map_id_salvation }, { "snowbound", _map_id_snowbound }, { "chill", _map_id_chill }, { "cyberdyne", _map_id_cyberdyne },
             { "shrine", _map_id_shrine },
+#if !defined(_XBOX) || defined(__clang__)
+            // A probe can supply the installed Assembly DLC through its isolated maps overlay.
+            { "descent", _map_id_descent },
+#endif
         };
         static const char *const k_probe_engines[] = {
             "", "ctf", "slayer", "oddball", "king", "sandbox", "vip", "juggernaut", "territories", "assault", "infection",

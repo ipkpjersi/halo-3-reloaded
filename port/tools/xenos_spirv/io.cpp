@@ -697,6 +697,20 @@ static u32 sample_guest_grid(T *t, u32 si, u32 uv, u32 lod) {
     return ext(b, t->t_v4, GLSL_FMix, {row0, row1, wy});
 }
 
+// Channels of the sampled value consumed by store_fetch_result, after the texture view's
+// swizzle but before the instruction's. Selectors 4 and 5 write constants, 7 keeps the old
+// destination. Leave reserved selectors on the full path.
+static u32 sampled_channels(const T *t, u32 dst_swz) {
+    if (t->purpose != Spirv_Purpose::Vulkan_Pack) return 0xf;
+    u32 used = 0;
+    for (u32 k = 0; k < 4; ++k) {
+        u32 s = fetch_dst_component(dst_swz, k);
+        if (s < 4) used |= 1u << s;
+        if (s == 6) return 0xf;
+    }
+    return used;
+}
+
 static u32 sample(T *t, const Texture_Fetch *f, u32 kind, u32 coord) {
     Builder *b = &t->b;
     u32 fc = f->const_index;
@@ -713,6 +727,11 @@ static u32 sample(T *t, const Texture_Fetch *f, u32 kind, u32 coord) {
         iv = texture_var(t, fc, kind);
         sv = sampler_var(t, fc, variant);
     }
+    // Keep binding declarations and table keys even for a fetch writing only constants or
+    // preserved lanes. An ordinary image read has no other effect. Keep special sampling
+    // paths (guest grid, cube and volume) intact.
+    if (kind == TEX_2D && !(t->p->guest_grid.sampler_mask & (1u << fc)) && !sampled_channels(t, f->dst_swz))
+        return const_splat(b, 4, 0);
     u32 sit = type_get(b, OpTypeSampledImage, {t->t_img[kind]});
     u32 si = op1(b, OpSampledImage, sit, {load(b, t->t_img[kind], iv), load(b, t->t_smp, sv)});
     bool frag = t->model == Model_Fragment;
@@ -835,44 +854,49 @@ static u32 sample_stacked(T *t, const Texture_Fetch *f, V3 c, u32 depth) {
     return arith(b, OpFAdd, t->t_v4, s0, arith(b, OpVectorTimesScalar, t->t_v4, arith(b, OpFSub, t->t_v4, s1, s0), frac));
 }
 
-static u32 pwl_k(Builder *b, float v) { return const_splat(b, 4, v); }
-
 // The Xenos piecewise-linear degamma of a GPUSIGN_GAMMA fetch (Xenia PWLGammaToLinear: codes 0-63 slope 1/4, 64-95
-// slope 1/2, 96-191 slope 1, 192-255 slope 2, in 10-bit units), componentwise on a vec4.
-static u32 pwl_gamma_to_linear(T *t, u32 gamma) {
+// slope 1/2, 96-191 slope 1, 192-255 slope 2, in 10-bit units), scalar or componentwise on a vec4.
+static u32 pwl_gamma_to_linear(T *t, u32 gamma, int n) {
     Builder *b = &t->b;
-    u32 v4 = t->t_v4, bv = b->t_bvec[4];
-    u32 g = ext(b, v4, GLSL_NClamp, {gamma, pwl_k(b, 0), pwl_k(b, 1)}); // saturated, NaN to 0
-    u32 ge3 = op1(b, OpFOrdGreaterThanEqual, bv, {g, pwl_k(b, (float)(192.0 / 255.0))});
-    u32 a = pwl_k(b, 8.0f / 1024.0f), c = pwl_k(b, 4.0f / 1024.0f);
-    u32 scale32 = select(b, v4, ge3, a, c);
-    a = pwl_k(b, -1024);
-    c = pwl_k(b, -256);
-    u32 offset32 = select(b, v4, ge3, a, c);
-    u32 ge1 = op1(b, OpFOrdGreaterThanEqual, bv, {g, pwl_k(b, (float)(64.0 / 255.0))});
-    a = pwl_k(b, 2.0f / 1024.0f);
-    c = pwl_k(b, 1.0f / 1024.0f);
-    u32 scale10 = select(b, v4, ge1, a, c);
-    a = pwl_k(b, -64);
-    c = pwl_k(b, 0);
-    u32 offset10 = select(b, v4, ge1, a, c);
-    u32 ge2 = op1(b, OpFOrdGreaterThanEqual, bv, {g, pwl_k(b, (float)(96.0 / 255.0))});
-    u32 scale = select(b, v4, ge2, scale32, scale10);
-    u32 offset = select(b, v4, ge2, offset32, offset10);
+    u32 ty = b->t_vec[n], bv = b->t_bvec[n];
+    Op mul = n == 1 ? OpFMul : OpVectorTimesScalar;
+    auto k = [b, n](float v) { return const_splat(b, n, v); };
+    u32 g = ext(b, ty, GLSL_NClamp, {gamma, k(0), k(1)}); // saturated, NaN to 0
+    u32 ge3 = op1(b, OpFOrdGreaterThanEqual, bv, {g, k((float)(192.0 / 255.0))});
+    u32 a = k(8.0f / 1024.0f), c = k(4.0f / 1024.0f);
+    u32 scale32 = select(b, ty, ge3, a, c);
+    a = k(-1024);
+    c = k(-256);
+    u32 offset32 = select(b, ty, ge3, a, c);
+    u32 ge1 = op1(b, OpFOrdGreaterThanEqual, bv, {g, k((float)(64.0 / 255.0))});
+    a = k(2.0f / 1024.0f);
+    c = k(1.0f / 1024.0f);
+    u32 scale10 = select(b, ty, ge1, a, c);
+    a = k(-64);
+    c = k(0);
+    u32 offset10 = select(b, ty, ge1, a, c);
+    u32 ge2 = op1(b, OpFOrdGreaterThanEqual, bv, {g, k((float)(96.0 / 255.0))});
+    u32 scale = select(b, ty, ge2, scale32, scale10);
+    u32 offset = select(b, ty, ge2, offset32, offset10);
     // linear = gamma * (255 * 1024) * scale + offset; linear += trunc(linear * scale); linear /= 1023
-    u32 lin = arith(b, OpFAdd, v4, arith(b, OpFMul, v4, arith(b, OpVectorTimesScalar, v4, g, const_f32(b, 255.0f * 1024.0f)), scale), offset);
-    lin = arith(b, OpFAdd, v4, lin, ext(b, v4, GLSL_Trunc, {arith(b, OpFMul, v4, lin, scale)}));
-    return arith(b, OpVectorTimesScalar, v4, lin, const_f32(b, (float)(1.0 / 1023.0)));
+    u32 lin = arith(b, OpFAdd, ty, arith(b, OpFMul, ty, arith(b, mul, ty, g, const_f32(b, 255.0f * 1024.0f)), scale), offset);
+    lin = arith(b, OpFAdd, ty, lin, ext(b, ty, GLSL_Trunc, {arith(b, OpFMul, ty, lin, scale)}));
+    return arith(b, mul, ty, lin, const_f32(b, (float)(1.0 / 1023.0)));
 }
 
 // GPUSIGN_GAMMA per result component (Xenia SwizzleSigns): component c is degammaed when the channel the fetch
 // constant's swizzle selects for it is a gamma channel. The device derives that mask from the fetch constant
 // (XeFetch.derived[n].x bit c; xe_fetch_derived in xenos_spirv_abi.h), the same for every fetch of the draw.
-static u32 fetch_gamma(T *t, u32 fc, u32 r) {
+static u32 fetch_gamma(T *t, u32 fc, u32 dst_swz, u32 r) {
+    u32 used = sampled_channels(t, dst_swz);
+    if (!used) return r;
     Builder *b = &t->b;
     u32 uv4 = b->t_uvec[4];
     u32 m = ubo_dword(t, t->u_fetch, 1, fc * 4 + 0);
-    // most textures have no gamma: a branch the whole draw takes one side of
+    // The test stays uniform across the draw. An alpha-only fetch of a gamma RGB texture
+    // can bypass conversion entirely. Leave multi-channel fetches free of an extra AND.
+    bool single = (used & (used - 1)) == 0;
+    if (single) m = op1(b, OpBitwiseAnd, t->t_u, {m, const_u32(b, used)});
     u32 res = local_var(b, t->t_v4);
     store(b, res, r);
     u32 any = op1(b, OpINotEqual, t->t_b, {m, const_u32(b, 0)});
@@ -881,11 +905,19 @@ static u32 fetch_gamma(T *t, u32 fc, u32 r) {
     op0(b, OpSelectionMerge, {merge, 0});
     branch_cond(b, any, then_l, merge);
     label(b, then_l);
-    u32 bits = op1(b, OpBitwiseAnd, uv4,
-                   {op1(b, OpCompositeConstruct, uv4, {m, m, m, m}),
-                    const_composite(b, uv4, {const_u32(b, 1), const_u32(b, 2), const_u32(b, 4), const_u32(b, 8)})});
-    u32 mask = op1(b, OpINotEqual, b->t_bvec[4], {bits, const_usplat(b, 4, 0)});
-    store(b, res, select(b, t->t_v4, mask, pwl_gamma_to_linear(t, r), r));
+    if (single) {
+        // The branch already tested this channel, even if it is copied to several lanes.
+        u32 channel = 0;
+        while ((1u << channel) != used) ++channel;
+        u32 linear = pwl_gamma_to_linear(t, extract(b, t->t_f, r, channel), 1);
+        store(b, res, op1(b, OpCompositeInsert, t->t_v4, {linear, r, channel}));
+    } else {
+        u32 bits = op1(b, OpBitwiseAnd, uv4,
+                       {op1(b, OpCompositeConstruct, uv4, {m, m, m, m}),
+                        const_composite(b, uv4, {const_u32(b, 1), const_u32(b, 2), const_u32(b, 4), const_u32(b, 8)})});
+        u32 mask = op1(b, OpINotEqual, b->t_bvec[4], {bits, const_usplat(b, 4, 0)});
+        store(b, res, select(b, t->t_v4, mask, pwl_gamma_to_linear(t, r, 4), r));
+    }
     branch(b, merge);
     label(b, merge);
     return load(b, t->t_v4, res);
@@ -1047,7 +1079,7 @@ void emit_tfetch(T *t, Instr *in) {
     }
     }
     // GPUSIGN_GAMMA: degammaed here, after the swizzle, as Xenia does (the host image holds the raw codes)
-    r = fetch_gamma(t, fc, r);
+    r = fetch_gamma(t, fc, f->dst_swz, r);
     // the fetch constant's exp_adjust (dword 3 bits 13-18, signed) as the scale 2^exp_adjust (XeFetch.derived[n].y)
     r = arith(b, OpVectorTimesScalar, t->t_v4, r, bitcast(b, t->t_f, ubo_dword(t, t->u_fetch, 1, fc * 4 + 1)));
     store_fetch_result(t, f->dst_reg, f->dst_rel, f->dst_swz, r);
