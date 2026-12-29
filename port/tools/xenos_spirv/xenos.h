@@ -135,6 +135,8 @@ static const u32 VF_MODE_SHIFT = 4;  // the mode at bits 4-5 of unpack.z
 
 // XeFetch.derived[n] (version 5), from fetch constant n: x = the result components (bit c) a GPUSIGN_GAMMA channel
 // feeds through the fetch constant's swizzle (degammaed), y = 2^exp_adjust as float bits.
+// DXIL z,w = inverse 2D size for power-of-two dimensions, -TEXEL_EPSILON / size otherwise,
+// or zero on older hosts. See xe_fetch_dxil_scales in xenos_spirv_abi.h.
 
 // The binding contract's version: the shader pack (version 3) records it, and the device refuses a pack of another.
 // 1: tmp/ucode_spirv's first contract (XeSystem 176 bytes); 2: XeSystem.tessellation and .clip_planes (288 bytes),
@@ -425,6 +427,15 @@ static inline bool operand_eq(const Operand &a, const Operand &b) {
     return a.is_temp == b.is_temp && a.reg == b.reg && a.rel == b.rel && a.abs == b.abs && a.negate == b.negate &&
            memcmp(a.swizzle, b.swizzle, 4) == 0;
 }
+// Whether two operands evaluate identically on every lane in `mask` (bits 0..3).
+static inline bool operand_eq_mask(const Operand &a, const Operand &b, u32 mask) {
+    if (mask == 0 || a.is_temp != b.is_temp || a.reg != b.reg || a.rel != b.rel || a.abs != b.abs ||
+        a.negate != b.negate)
+        return false;
+    for (u32 k = 0; k < 4; k++)
+        if ((mask & (1u << k)) != 0 && a.swizzle[k] != b.swizzle[k]) return false;
+    return true;
+}
 static inline bool swizzle_is_identity(const u8 s[4]) { return s[0] == 0 && s[1] == 1 && s[2] == 2 && s[3] == 3; }
 
 struct Alu {
@@ -628,16 +639,24 @@ static const u32 TEX_STACKED = 3; // 2D array: a Xenos "3D" fetch constant whose
 
 static const float TEXEL_EPSILON = 1.5f / 1024; // Xenia shader.h kTextureCoordEpsilon
 
-// The SPIR-V translation (translate.cpp).
-Result translate(Container *c, Program *p, u32 abi = ABI_VERSION);
+// The HLSL pack builder also translates to SPIR-V and checks both backends group
+// the same shaders. Only Vulkan packs may discard differences still present in HLSL.
+enum class Spirv_Purpose : u8 { Hlsl_Validation, Vulkan_Pack };
+Result translate(Container *c, Program *p, u32 abi = ABI_VERSION, Spirv_Purpose purpose = Spirv_Purpose::Hlsl_Validation);
 // One-call entry: the D3D shader object (+ container virtual part) and the physical microcode as stored in a tag.
-Result translate_shader(Slice<u8> object, Slice<u8> physical, Stage stage, u32 abi = ABI_VERSION, Guest_Grid guest_grid = {});
+Result translate_shader(Slice<u8> object, Slice<u8> physical, Stage stage, u32 abi = ABI_VERSION, Guest_Grid guest_grid = {},
+                        Spirv_Purpose purpose = Spirv_Purpose::Hlsl_Validation);
 
 // Shared by both backends.
 Exec_Model exec_model(Container *c, Program *p);
 Array<u32> loop_literal_ids(Program *p);
 u32 register_count(Container *c, Program *p);
-bool zero_rule(Slice<Float_Def> defs, const Operand *x, const Operand *y);
+bool zero_rule(Slice<Float_Def> defs, const Operand *x, const Operand *y, u32 mask = 0xf);
+u32 alu_vec_src_mask(const Alu *a, int i, u32 vm);
+int alu_vec_passthrough(const Alu *a, u32 vm); // source passed through bit-exact on every lane of vm, else -1
+bool sca_op_has_side_effect(Sca_Op op);
+bool program_reads_ps(const Program *p);
+bool fetch_dst_is_identity(u32 dst_swz, u32 *out_mask);
 u32 sampler_variant(const Texture_Fetch *f);
 bool param_gen_centred(Program *p, u32 pg);
 bool instr_predicate(const Instr *in, bool *condition); // whether it has one; *condition: the p0 it runs on
@@ -669,12 +688,15 @@ Array<u32> helper_rect_tess(u32 locations, u32 version = SPIRV_VERSION_1_6);
 // ds_6_0).
 struct HLSL_Result {
     Str text;
+    Str opaque_text; // optional DXIL variant with only the host alpha test omitted
+    Str layout_text; // optional DXIL variant for a checked layout or a zero-alpha blend
     Str profile;
     Meta meta;
     Str error;
 };
-HLSL_Result translate_hlsl(Container *c, Program *p);
-HLSL_Result translate_shader_hlsl(Slice<u8> object, Slice<u8> physical, Stage stage, Guest_Grid guest_grid = {});
+HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil = false, u64 microcode_hash = 0);
+HLSL_Result translate_shader_hlsl(Slice<u8> object, Slice<u8> physical, Stage stage, Guest_Grid guest_grid = {},
+                                  bool dxil = false);
 Str hlsl_root_signature();
 Str hlsl_helper_tess_vs();
 Str hlsl_helper_tess_hs();
@@ -711,7 +733,7 @@ struct Sw_Token {
 bool structure_no_entry(Program *p, isize owner_lo, isize owner_hi, isize lo, isize hi, isize except = -1);
 bool structure_tail_empty(Program *p, isize i);
 
-template <typename E> bool structure_walk(E *t, isize a, isize b, bool emit) {
+template <typename E> bool structure_walk(E *t, isize a, isize b, bool emit, bool shared_joins = false) {
     Program *p = t->p;
     isize i = a;
     while (i < b) {
@@ -733,17 +755,23 @@ template <typename E> bool structure_walk(E *t, isize a, isize b, bool emit) {
             // if / else: the taken branch (the else part) starts at target, and the fall-through part ends with an
             // unconditional jump over it
             Cf *last = &p->cf[target - 1];
-            if (target - 1 > i && last->op == Cf_Cond_Jmp && last->unconditional && (isize)last->address > target &&
-                (isize)last->address <= b) {
-                isize join = (isize)last->address;
+            isize join = (isize)last->address;
+            // Nested conditionals in update loops often jump to the same
+            // continuation as their enclosing arm. Landing on its final,
+            // unconditional jump has exactly the same effect. Never fold
+            // through an executable instruction, predicate or loop end.
+            if (shared_joins && join > b && b < p->cf.len && p->cf[b].op == Cf_Cond_Jmp &&
+                p->cf[b].unconditional && (isize)p->cf[b].address == join)
+                join = b;
+            if (target - 1 > i && last->op == Cf_Cond_Jmp && last->unconditional && join > target && join <= b) {
                 // nothing but this jump enters the else part (its first cf included), nothing enters the then part
                 if (!structure_no_entry(p, target, join - 1, target, join, i)) return false;
                 if (!structure_no_entry(p, i + 1, target - 2, i + 1, target - 1)) return false;
                 Sw_Token f = {};
                 if (emit) f = t->sw_if_not_else_begin(cf);
-                if (!structure_walk(t, i + 1, target - 1, emit)) return false;
+                if (!structure_walk(t, i + 1, target - 1, emit, shared_joins)) return false;
                 if (emit) t->sw_if_else_middle(f);
-                if (!structure_walk(t, target, join, emit)) return false;
+                if (!structure_walk(t, target, join, emit, shared_joins)) return false;
                 if (emit) t->sw_if_else_end(f);
                 i = join;
                 continue;
@@ -751,7 +779,7 @@ template <typename E> bool structure_walk(E *t, isize a, isize b, bool emit) {
             if (!structure_no_entry(p, i + 1, target - 1, i + 1, target)) return false;
             Sw_Token f = {};
             if (emit) f = t->sw_if_not_begin(cf);
-            if (!structure_walk(t, i + 1, target, emit)) return false;
+            if (!structure_walk(t, i + 1, target, emit, shared_joins)) return false;
             if (emit) t->sw_if_end(f);
             i = target;
             continue;
@@ -776,7 +804,7 @@ template <typename E> bool structure_walk(E *t, isize a, isize b, bool emit) {
             if (!structure_no_entry(p, i, e, i + 1, e + 1)) return false;
             Sw_Token f = {};
             if (emit) f = t->sw_loop_begin(cf);
-            if (!structure_walk(t, i + 1, e, emit)) return false;
+            if (!structure_walk(t, i + 1, e, emit, shared_joins)) return false;
             if (emit) t->sw_loop_end(end, f);
             i = e + 1;
             continue;

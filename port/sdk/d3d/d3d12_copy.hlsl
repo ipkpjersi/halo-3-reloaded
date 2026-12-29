@@ -12,6 +12,8 @@
 //                 after the rectangle's stencil was cleared to 0; eight draws copy the stencil (shaders cannot write
 //                 stencil without SV_StencilRef, which not every device has);
 //   COPY_DEPTH_STENCIL  both at once, on a device that has SV_StencilRef.
+//   COPY_PWL and COPY_7E3  load one source texel for each destination pixel. These use the compute helpers'
+//                 transfer functions with a render target output (see d3d12_color_shaders.py).
 // One vertex shader (vs_main) draws a triangle covering the viewport; the scissor keeps the destination rectangle.
 //
 // Built into d3d12_copy_dxil.h (do not edit that file by hand; tmp/d3d12_phase3_backend/scripts/dxil_headers.sh):
@@ -36,7 +38,7 @@ cbuffer copy_constants : register(b0)
                            // stencil copies), y render target pixels a guest pixel; z: its rows too
 };
 
-#if defined(COPY_COLOR) || defined(COPY_PRESENT)
+#if defined(COPY_COLOR) || defined(COPY_PRESENT) || defined(COPY_PWL) || defined(COPY_7E3)
 Texture2D<float4> source : register(t0);
 #endif
 #ifdef COPY_PRESENT
@@ -69,7 +71,28 @@ float4 vs_main(uint id : SV_VertexID) : SV_Position
     return float4(corner * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f), 0.0f, 1.0f);
 }
 
-#if defined(COPY_COLOR)
+#if defined(COPY_PRESENT_GAMMA)
+#include "display_gamma.hlsl"
+[RootSignature(XE_COPY_ROOT_SIGNATURE)]
+float4 ps_main(float4 position : SV_Position) : SV_Target0
+{
+    return display_gamma(source.Load(int3(position.xy, 0)).rgb);
+}
+#elif defined(COPY_PWL)
+#include "pwl_convert.hlsl"
+[RootSignature(XE_COPY_ROOT_SIGNATURE)]
+float4 ps_main(float4 position : SV_Position) : SV_Target0
+{
+    return convert_pwl(source.Load(int3(position.xy, 0)));
+}
+#elif defined(COPY_7E3)
+#include "edram_7e3.hlsl"
+[RootSignature(XE_COPY_ROOT_SIGNATURE)]
+float4 ps_main(float4 position : SV_Position) : SV_Target0
+{
+    return encode_7e3(source.Load(int3(position.xy, 0)));
+}
+#elif defined(COPY_COLOR)
 [RootSignature(XE_COPY_ROOT_SIGNATURE)]
 float4 ps_main(float4 position : SV_Position) : SV_Target0
 {

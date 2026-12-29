@@ -131,8 +131,12 @@ struct s_jit_pacer {
         unsigned target = gpu_est_ns > need ? gpu_est_ns - need : 0u;
         if (begin_wait_ns > async_slack_ns && valid) {
             const unsigned bump = delay_ns + (begin_wait_ns - async_slack_ns) / 4u;
+            // A persistent fence or scheduling overhead can remain even when
+            // the GPU is idle. Bound feedback by the same margin as sync mode.
+            const unsigned margin = gpu_est_ns / 4u > 1500000u ? gpu_est_ns / 4u : 1500000u;
+            const unsigned ceiling = target + margin;
             if (bump > target)
-                target = bump;
+                target = bump < ceiling ? bump : ceiling;
         }
         if (target > max_delay_ns)
             target = max_delay_ns;

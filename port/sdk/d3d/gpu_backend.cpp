@@ -121,16 +121,17 @@ uint32_t d3d11_gpu_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_i
                                 s_gpu_buffer *parameters, uint32_t offset, uint32_t width, uint32_t height);
 
 uint32_t d3d12_gpu_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination,
-                                s_gpu_buffer *parameters, uint32_t offset, uint32_t width, uint32_t height);
+                                const uint32_t values[4]);
 
 uint32_t gpu_cmd_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination,
-                              s_gpu_buffer *parameters, uint32_t offset, uint32_t width, uint32_t height)
+                              s_gpu_buffer *parameters, uint32_t offset, const uint32_t values[4])
 {
+    const uint32_t width = values[0], height = values[1];
 #ifdef _WIN32
     if (gpu->caps.kind == k_gpu_backend_d3d11 || gpu->caps.kind == k_gpu_backend_d3d10)
         return d3d11_gpu_gather_depth(gpu, source, destination, parameters, offset, width, height);
     if (gpu->caps.kind == k_gpu_backend_d3d12)
-        return d3d12_gpu_gather_depth(gpu, source, destination, parameters, offset, width, height);
+        return d3d12_gpu_gather_depth(gpu, source, destination, values);
 #endif
     return vulkan_gpu_gather_depth(gpu, source, destination, parameters, offset, width, height);
 }
@@ -138,13 +139,16 @@ uint32_t gpu_cmd_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_ima
 
 #ifdef _WIN32
 void d3d11_gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*ranges)[4], uint32_t count);
+void d3d12_gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*ranges)[4], uint32_t count);
 #endif
 
 void gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*ranges)[4], uint32_t count)
 {
 #ifdef _WIN32
-    if (gpu->caps.kind == k_gpu_backend_d3d10)
+    if (gpu->caps.kind == k_gpu_backend_d3d10 || gpu->caps.kind == k_gpu_backend_d3d11)
         d3d11_gpu_memexport_ranges(gpu, ranges, count);
+    else if (gpu->caps.kind == k_gpu_backend_d3d12)
+        d3d12_gpu_memexport_ranges(gpu, ranges, count);
 #else
     (void)gpu, (void)ranges, (void)count;
 #endif
