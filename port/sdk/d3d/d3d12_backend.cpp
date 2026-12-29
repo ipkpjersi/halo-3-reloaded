@@ -396,6 +396,7 @@ struct s_frame {
     ID3D12CommandAllocator *upload_allocator;
     ID3D12GraphicsCommandList *upload_list;
     uint32_t upload_recording;
+    bool submitted_upload;
     uint32_t serial;          // the frame's serial; the frame fence reaches it when the frame is done
     s_array<s_retired> retired;
     s_array<s_group *> groups; // frame-lifetime groups
@@ -508,6 +509,12 @@ struct s_d3d12 {
     uint32_t tearing;
     uint32_t stencil_reference; // pixel shaders can write the stencil (SV_StencilRef)
     uint64_t timestamp_frequency;
+    struct {
+        uint64_t last_end;
+        double sum_us, tail_us;
+        uint32_t last_serial, count, bins[6], uploads;
+        bool enabled;
+    } gpu_gap;
     // descriptors
     s_descriptor_pool views, samplers, rtvs, dsvs;
     ID3D12DescriptorHeap *view_heap;
@@ -2987,6 +2994,30 @@ void read_pass_times(s_d3d12 *d, s_frame &f, const uint64_t *stamps)
     }
 }
 
+// Reuse the two existing timestamps. The gap also includes presentation,
+// uploads and query resolves, so it isn't necessarily time spent idle.
+void report_gpu_gap(s_d3d12 *d, uint32_t serial, const uint64_t *stamps, bool uploaded)
+{
+    auto &gap = d->gpu_gap;
+    if (gap.last_end && serial == gap.last_serial + 1u && stamps[0] >= gap.last_end) {
+        const double us = (stamps[0] - gap.last_end) * 1.e6 / d->timestamp_frequency;
+        gap.sum_us += us;
+        gap.uploads += uploaded;
+        if (us >= 500.0) gap.tail_us += us;
+        ++gap.bins[us < 50 ? 0 : us < 100 ? 1 : us < 200 ? 2 : us < 500 ? 3 : us < 1000 ? 4 : 5];
+        if (++gap.count == 600) {
+            log_text(d, "d3d12: GPU gap through %u mean %.2f us tail %.2f us bins %u %u %u %u %u %u upload lists %u",
+                     serial, gap.sum_us / gap.count, gap.tail_us / gap.count,
+                     gap.bins[0], gap.bins[1], gap.bins[2], gap.bins[3], gap.bins[4], gap.bins[5], gap.uploads);
+            gap.count = gap.uploads = 0;
+            gap.sum_us = gap.tail_us = 0;
+            memset(gap.bins, 0, sizeof(gap.bins));
+        }
+    }
+    gap.last_serial = serial;
+    gap.last_end = stamps[1];
+}
+
 gpu_result frame_begin(s_d3d12 *d)
 {
     if (d->recording) {
@@ -3008,6 +3039,8 @@ gpu_result frame_begin(s_d3d12 *d)
     if (frame.timestamps_written && frame.timestamp_readback != 0 && d->timestamp_frequency != 0) {
         const uint64_t *stamps = (const uint64_t *)frame.timestamp_readback->mapped;
         if (stamps[1] >= stamps[0]) {
+            if (d->gpu_gap.enabled)
+                report_gpu_gap(d, frame.serial, stamps, frame.submitted_upload);
             d->stats.gpu_frame_ms = (float)((double)(stamps[1] - stamps[0]) * 1000.0 / (double)d->timestamp_frequency);
             d->stats.timed_serial = frame.serial;
             d->stats.timed_pass = nullptr;
@@ -3104,6 +3137,7 @@ gpu_result frame_end(s_d3d12 *d, uint32_t wait)
     d->recording = 0;
     // the upload list first, in a submission of its own (buffers decay to COMMON between them)
     HRESULT result = S_OK;
+    frame.submitted_upload = frame.upload_recording != 0;
     if (frame.upload_recording) {
         frame.upload_recording = 0; // its operations flushed their barriers (from their mark)
         result = frame.upload_list->lpVtbl->Close(frame.upload_list);
@@ -6391,6 +6425,8 @@ gpu_result create_device(s_d3d12 *d, const s_gpu_backend_create_info *info)
     }
     if (FAILED(d->queue->lpVtbl->GetTimestampFrequency(d->queue, &d->timestamp_frequency)))
         d->timestamp_frequency = 0;
+    const char *gap_option = getenv("HALO3_DX12_GPU_GAPS");
+    d->gpu_gap.enabled = gap_option && !strcmp(gap_option, "1");
     d->stats.gpu_frame_ms = -1.0f;
     // descriptors
     if (!pool_init(d, &d->views, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4096) ||
