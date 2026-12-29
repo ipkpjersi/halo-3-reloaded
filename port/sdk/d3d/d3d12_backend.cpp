@@ -2062,6 +2062,8 @@ gpu_result image_upload(s_d3d12 *d, s_image *image, const s_gpu_image_region *re
             if (image->decode_bc) {
                 decode_bc_blocks(image->desc.format, source, row_pitch, region.width, region.height, target,
                                  copy.footprint.Footprint.RowPitch);
+            } else if (row_pitch == row_bytes && row_pitch == copy.footprint.Footprint.RowPitch) {
+                memcpy(target, source, (size_t)row_bytes * rows);
             } else {
                 for (uint32_t y = 0; y < rows; y++)
                     memcpy(target + (size_t)copy.footprint.Footprint.RowPitch * y, source + (size_t)row_pitch * y,

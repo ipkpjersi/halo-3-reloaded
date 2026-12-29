@@ -508,6 +508,21 @@ void op_get_stats(const s_gpu_backend *gpu, s_gpu_stats *out)
     out->barriers = b.barriers;
     out->transitions_skipped = b.transitions_skipped;
     out->memory_failures = __atomic_load_n(&v->memory_failures, __ATOMIC_RELAXED);
+    // Reuse the allocator's last budget sample, including allocations made
+    // since then. Only dedicated memory can retain idle texture conversions.
+    out->local_used_mib = out->local_budget_mib = 0;
+    out->pooled_kib = out->gpu_upload_rings = 0;
+    if (v->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && v->vram_budget_percent) {
+        for (uint32_t i = 0; i < v->memory_properties.memoryHeapCount; ++i) {
+            if (!(v->memory_properties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT))
+                continue;
+            const uint32_t budget = (uint32_t)((v->budget_heap[i] / 100u * v->vram_budget_percent) >> 20);
+            if (budget > out->local_budget_mib) {
+                out->local_budget_mib = budget;
+                out->local_used_mib = (uint32_t)((v->budget_usage[i] + v->budget_added[i]) >> 20);
+            }
+        }
+    }
 }
 
 int op_rendering(const s_gpu_backend *gpu, uint32_t *out_width, uint32_t *out_height)

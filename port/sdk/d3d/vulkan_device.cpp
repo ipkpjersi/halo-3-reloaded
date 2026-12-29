@@ -433,6 +433,7 @@ struct s_texture_entry {
     uint32_t pending_7e3_owner;   // g_targets index + 1, or 0
     uint32_t pending_7e3_content; // owner->content when deferred
     uint32_t last_used_frame;     // g_presented when this texture was last bound/uploaded
+    long long idle_since;         // first eviction scan that found this conversion idle
     uint32_t reflection;          // the g_reflections picture it holds + 1 (reflections.h), or 0
 };
 
@@ -789,6 +790,7 @@ struct s_frame_trace {
     double pipeline_ms;
     double texture_ms, texture_convert_ms, texture_upload_ms; // conversions: all, source extent + convert, upload
     double texture_bc5_ms, texture_ctx1_ms, texture_create_ms;
+    uint32_t textures_revived, textures_reloaded;
     s_gpu_stats base;               // the backend's counters when the frame began (submits, allocations, binds)
     uint32_t texture_sets;          // texture descriptor sets written (xe_texture_set: made, not found cached)
     uint32_t atlas_copies, atlas_bytes, ring_splits;
@@ -2208,15 +2210,19 @@ void frame_trace_present(long long now)
                  b.transitions_skipped - a.transitions_skipped, t.texture_sets, t.readbacks, t.atlas_copies, t.atlas_bytes,
                  t.ring_splits);
         port_write_error(text);
-        if (t.textures) {
-            snprintf(text, sizeof(text), "ftrace-tex: frame %u bc5 %.2f ctx1 %.2f create %.2f\n",
-                     g_presented, t.texture_bc5_ms, t.texture_ctx1_ms, t.texture_create_ms);
-            port_write_error(text);
-        }
+    }
+    if ((interval >= t.threshold && t.textures) || t.textures + t.textures_revived >= 32u) {
+        char text[192];
+        snprintf(text, sizeof(text),
+                 "ftrace-tex: frame %u bc5 %.2f ctx1 %.2f create %.2f revived %u reloaded %u uploads %u total %.2f\n",
+                 g_presented, t.texture_bc5_ms, t.texture_ctx1_ms, t.texture_create_ms,
+                 t.textures_revived, t.textures_reloaded, t.textures, t.texture_ms);
+        port_write_error(text);
     }
     t.frame_begun = 0;
     t.begin_ms = t.pipeline_ms = t.texture_ms = t.texture_convert_ms = t.texture_upload_ms = 0.0;
     t.texture_bc5_ms = t.texture_ctx1_ms = t.texture_create_ms = 0.0;
+    t.textures_revived = t.textures_reloaded = 0;
     t.pipelines = t.textures = t.exports = t.draws = 0;
     t.texture_sets = t.readbacks = t.atlas_copies = t.atlas_bytes = t.ring_splits = 0;
     t.base = b;
@@ -4222,6 +4228,7 @@ s_texture_entry *slot_resolved(const s_port_vk_draw *draw, uint32_t slot)
 
 void release_texture_image(s_texture_entry *entry)
 {
+    entry->idle_since = 0;
     if (entry->image == 0)
         return;
     resolve_state_changed(); // a resolved image resolved_entry may have found
@@ -4555,10 +4562,16 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
     // dominant_light_intensity_map, which the Xbox shader fetches slice by slice at z = (i + 0.5) / depth, so
     // never filters between slices): each slice becomes a layer. Only the first level (3D levels halve in depth).
     const uint32_t as_array = desc.dimension == k_xenos_dimension_3d && image_dim == k_shader_pack_image_2d_array ? 1u : 0u;
-    if (entry->image != 0 && entry->base == texture->source.base && entry->mip == texture->source.mip &&
+    const bool matching = entry->base == texture->source.base && entry->mip == texture->source.mip &&
         entry->d3d_format == desc.d3d_format && entry->dimension == desc.dimension && entry->width == desc.width &&
         entry->height == desc.height && entry->depth == desc.depth && entry->levels == desc.levels &&
-        entry->generation == generation && entry->as_array == as_array) {
+        entry->generation == generation && entry->as_array == as_array;
+    if (matching && entry->image != 0) {
+        if (entry->idle_since) {
+            entry->idle_since = 0;
+            if (g_frame_trace.on)
+                ++g_frame_trace.textures_revived;
+        }
         if (!g_texture_recheck || g_presented - entry->source_checked < 30u)
             return view_of(entry->image);
         entry->source_checked = g_presented;
@@ -4572,6 +4585,8 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
         port_write_error("\n");
     }
     s_texture_trace_timer trace_timer;
+    if (matching && !entry->image && g_frame_trace.on)
+        ++g_frame_trace.textures_reloaded;
     if (entry->image != 0 && entry->as_array != as_array)
         report(key_of(texture->key) ^ 0x33646172u, "a 3D texture bound both as 3D and as a 2D array (converted again)");
     entry->as_array = as_array;
@@ -7169,13 +7184,13 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
     }
     const char *trace_keys = getenv("HALO3_DX12_TRACE_KEYS");
     g_trace_pipeline_keys = trace_keys && !strcmp(trace_keys, "1") && getenv("HALO3_PROBE_MAP");
+    QueryPerformanceFrequency(&g_frame_stats.frequency);
     if (const char *stats = getenv("HALO3_FRAME_STATS")) {
         uint32_t n = 0;
         for (const char *c = stats; *c >= '0' && *c <= '9' && n < 100000u; c++)
             n = n * 10u + (uint32_t)(*c - '0');
         g_frame_stats.intervals = n != 0 ? (float *)malloc(n * sizeof(float)) : 0;
         g_frame_stats_window = g_frame_stats.intervals != 0 ? n : 0u;
-        QueryPerformanceFrequency(&g_frame_stats.frequency);
         memset(&g_pipeline_stats, 0, sizeof(g_pipeline_stats));
         g_pipeline_stats.started = frame_stats_now();
         // HALO3_FRAME_TRACE=<ms>: frames at least that long (decimal milliseconds; 0: every frame)
@@ -7686,6 +7701,7 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
     g_buffers.release();
     g_tex_evict_cursor = 0;
     g_buf_evict_cursor = 0;
+    g_evict_armed = 0;
     g_shaders.release();
     g_declarations.release();
     map_free(&g_pipeline_index);
@@ -10753,6 +10769,8 @@ static void evict_stale_gpu_resources()
             g_tex_evict_cursor = 0u;
         const uint32_t limit = g_textures.count < k_scan_budget ? g_textures.count : k_scan_budget;
         uint32_t evicted = 0u;
+        long long counter = 0;
+        bool spare_memory = false;
         for (uint32_t n = 0u; n < limit && evicted < k_evict_cap; n++) {
             s_texture_entry *entry = &g_textures.items[g_tex_evict_cursor];
             if (++g_tex_evict_cursor >= g_textures.count)
@@ -10760,6 +10778,25 @@ static void evict_stale_gpu_resources()
             if (!entry->resolved && entry->image != 0 && entry->pending_7e3_owner == 0 &&
                 entry->snapshot_target == 0 && entry->readback == 0 &&
                 (now - entry->last_used_frame) >= idle_frames) {
+                // A return to a previously visible area can request hundreds of
+                // textures together. The frame-based timeout also runs faster
+                // at uncapped rates. Give idle conversions another two minutes
+                // while the dedicated heap is less than half full. Use cached
+                // budget data only, and recheck it on every eviction sweep.
+                if (!counter) {
+                    counter = frame_stats_now();
+                    s_gpu_stats stats = {};
+                    gpu_get_stats(g_gpu, &stats);
+                    spare_memory = stats.local_budget_mib >= 4096u &&
+                        stats.local_used_mib < stats.local_budget_mib / 2u &&
+                        (g_gpu->caps.kind == k_gpu_backend_vulkan || stats.gpu_upload_rings != 0u);
+                }
+                if (spare_memory && counter && g_frame_stats.frequency > 0) {
+                    if (!entry->idle_since)
+                        entry->idle_since = counter;
+                    if (counter - entry->idle_since < 120 * g_frame_stats.frequency)
+                        continue;
+                }
                 release_texture_image(entry);
                 evicted++;
             }
