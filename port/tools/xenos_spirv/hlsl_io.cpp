@@ -500,6 +500,9 @@ static Str hl_sample(H *h, Texture_Fetch *f, u32 kind, Str coord) {
                 // Compare both paths of hl_fetch_coords, including the guest size
                 // for old hosts. Keep each fetch's own gamma and exponent after it.
                 Str sample = hl_tmp(h, "float4", h->foliage_sample);
+                const u32 compare_regs[] = {99u, 235u};
+                for (u32 reg : compare_regs)
+                    h->meta.module_meta.direct_float_mask[reg >> 5] |= 1u << (reg & 31);
                 hl_open(h, "[branch] if ((xe_alpha_test.z & %s) == 0u || "
                            "any(asuint(xe_c[99]) != asuint(xe_c[235])) || "
                            "any(xe_fetch_derived[0].zw != xe_fetch_derived[2].zw) || xe_f[0].z != xe_f[3].z) {",
@@ -626,6 +629,13 @@ void hl_emit_tfetch(H *h, Instr *in) {
     case 3: dim = 2; break;
     }
     u32 fc = f->const_index;
+    // Both rows touched by this six-dword texture constant, and the
+    // derived scale/gamma row. Adjacent slots may share a row.
+    if (fc < 32) {
+        const u32 rows[] = {fc * 6 / 4, (fc * 6 + 5) / 4, 48 + fc};
+        for (u32 row : rows)
+            h->meta.module_meta.fetch_rows[row >> 5] |= 1u << (row & 31);
+    }
     HV3 coords = {{cx, cy, cz}};
     Str r = {};
     switch (dim) {

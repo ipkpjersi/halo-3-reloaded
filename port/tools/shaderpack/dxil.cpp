@@ -499,6 +499,17 @@ void dxil_build(Microcode_Set *mc, isize maps) {
     }
     u32 module_offset = (u32)file.len();
     file.str(module_table.view());
+    // Optional v4 table in the CRC-covered gap before the shader entries.
+    // Older readers follow xenos_offset and keep uploading whole banks.
+    if (!glsl && !dxbc) {
+        file.str("XCR1");
+        file.put32((u32)n);
+        for (isize i : order) {
+            const auto &rows = pool.results[i].meta.module_meta;
+            for (u32 bits : rows.direct_float_mask) file.put32(bits);
+            for (u32 bits : rows.fetch_rows) file.put32(bits);
+        }
+    }
     u32 xenos_offset = (u32)file.len();
     file.str(t.xtable.view());
     u32 texture_offset = (u32)file.len();

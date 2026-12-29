@@ -13219,7 +13219,7 @@ void xe_scan_dxbc_rows(const void *code, size_t size, s_xe_rows rows[k_xe_block_
 }
 
 // The rows a pack module reads (walked on its first use). SPIR-V and DXBC: a DXIL module (version 4) or GLSL is not walked,
-// so its draws upload every row of the blocks (NULL, as for a module that cannot be walked).
+// so the fallback is every row. xe_pipeline_rows narrows this for DXIL packs with XCR1 metadata.
 const s_xe_rows *xe_module_rows(uint32_t module)
 {
     const uint32_t format = shader_pack_module_format(g_pack);
@@ -13379,6 +13379,23 @@ const s_xe_rows_memo *xe_pipeline_rows(uint32_t kind, const s_shader_pack_xenos 
     if (g_xe_abi6) {
         xe_v6_float_rows(vs, memo.rows[k_xe_block_float_vs]);
         xe_v6_float_rows(ps, memo.rows[k_xe_block_float_ps]);
+    } else if (kind == k_xe_pipeline_vertex) {
+        // Ordinary graphics and compute have no helper stages. The masks
+        // include opaque and specialized variants of each translated shader.
+        const auto *vertex = shader_pack_dxil_rows(g_pack, vs->index);
+        const auto *pixel = ps ? shader_pack_dxil_rows(g_pack, ps->index) : nullptr;
+        if (vertex && (!ps || pixel)) {
+            memcpy(memo.rows[k_xe_block_float_vs].bits, vertex->floats, sizeof(vertex->floats));
+            auto &ps_bits = memo.rows[k_xe_block_float_ps].bits;
+            if (pixel)
+                memcpy(ps_bits, pixel->floats, sizeof(pixel->floats));
+            else
+                memset(ps_bits, 0, sizeof(ps_bits));
+            for (uint32_t i = 0; i < 3; ++i)
+                memo.rows[k_xe_block_fetch].bits[i] = vertex->fetch[i] | (pixel ? pixel->fetch[i] : 0u);
+            // This HLSL generation ends XeSystem after the clip planes.
+            memo.rows[k_xe_block_system].bits[0] &= (1u << XE_SYSTEM_REFLECTION_ROW) - 1u;
+        }
     }
     for (uint32_t i = 0; g_reflection_trace && ps != 0 && i < ps->texture_count; i++)
         if (ps->textures[i].dim == 2u && (ps->textures[i].fetch == 1u || ps->textures[i].fetch == 2u))

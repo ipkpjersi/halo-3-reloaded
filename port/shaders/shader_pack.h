@@ -696,6 +696,15 @@ uint32_t shader_pack_xenos_root_signature(const s_shader_pack *pack);
  * modules follow the root signature. Returns the original index for older packs and other formats. */
 uint32_t shader_pack_opaque_pixel_module(const s_shader_pack *pack, uint32_t module);
 
+/* Optional DXIL v4 XCR1 table after the module descriptors. One record per
+ * Xenos shader in file order, one bit per 16-byte row. The shader stage
+ * selects the float bank. NULL means the reader must use the full blocks. */
+struct s_shader_pack_dxil_rows {
+    uint32_t floats[8];
+    uint32_t fetch[3];
+};
+const struct s_shader_pack_dxil_rows *shader_pack_dxil_rows(const s_shader_pack *pack, uint32_t index);
+
 #ifdef __cplusplus
 }
 #endif

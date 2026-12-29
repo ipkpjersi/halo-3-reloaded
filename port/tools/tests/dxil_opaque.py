@@ -124,6 +124,13 @@ int main() {
     assert(!product.error.n && str_contains(product.text, "select(min(abs("));
     assert(!str_contains(translate_hlsl(&c, &p).text, "select(min(abs("));
     assert(write_entire_file(S("product.hlsl"), product.opaque_text));
+    assert(product.meta.module_meta.direct_float_mask[0] == 3u);
+    for (int i = 1; i < 8; ++i) assert(!product.meta.module_meta.direct_float_mask[i]);
+    p.instrs[0].alu.vec_src[1].rel = 2;
+    auto varying = translate_hlsl(&c, &p, true);
+    assert(!varying.error.n && str_contains(varying.text, "xe_c[clamp("));
+    for (auto bits : varying.meta.module_meta.direct_float_mask) assert(bits == ~0u);
+    p.instrs[0].alu.vec_src[1].rel = 0;
     {
         Container vc = {};
         vc.stage = p.stage = Stage_Vertex;
@@ -320,6 +327,10 @@ int main() {
     auto paired = translate_hlsl(&c, &p, true, foliage);
     assert(!paired.error.n && str_contains(paired.text, "asuint(xe_c[235])"));
     assert(str_contains(paired.text, "xe_f[0].z != xe_f[3].z"));
+    assert(paired.meta.module_meta.direct_float_mask[99 / 32] & (1u << (99 % 32)));
+    assert(paired.meta.module_meta.direct_float_mask[235 / 32] & (1u << (235 % 32)));
+    assert((paired.meta.module_meta.fetch_rows[0] & 27u) == 27u);
+    assert((paired.meta.module_meta.fetch_rows[1] & (5u << 16)) == (5u << 16));
     assert(write_entire_file(S("paired.hlsl"), paired.opaque_text));
     assert(!str_contains(translate_hlsl(&c, &p, true).text, "asuint(xe_c[235])"));
     assert(!str_contains(translate_hlsl(&c, &p, false, foliage).text, "asuint(xe_c[235])"));

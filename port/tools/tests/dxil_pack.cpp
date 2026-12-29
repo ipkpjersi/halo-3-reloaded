@@ -66,6 +66,8 @@ int main()
         s_shader_pack_file_header_v4 header;
         uint32_t extension[3];
         s_shader_pack_file_module modules[4];
+        uint32_t row_header[2];
+        s_shader_pack_dxil_rows rows;
         s_shader_pack_file_xenos ps;
         s_shader_pack_file_xenos_element elements[11];
         s_shader_pack_file_xenos_def literal;
@@ -106,9 +108,21 @@ int main()
             assert(shader_pack_opaque_pixel_module(&pack, 0) == expected);
             assert(shader_pack_opaque_pixel_module(&pack, 1) == 1);
             assert(shader_pack_opaque_pixel_module(&pack, SHADER_PACK_NOT_FOUND) == SHADER_PACK_NOT_FOUND);
+            assert(shader_pack_dxil_rows(&pack, 0) == (f.row_header[0] ? &f.rows : nullptr));
+            assert(!shader_pack_dxil_rows(&pack, 1) && !shader_pack_dxil_rows(nullptr, 0));
         }
     };
     check(true); // no extension
+    memcpy(f.row_header, "XCR1", 4);
+    check(false); // count must match xenos_count
+    f.row_header[1] = 1;
+    f.rows.fetch[2] = 1u << 16;
+    check(false);
+    f.rows.fetch[2] = 1u << 15;
+    check(true);
+    h.xenos_offset -= 4;
+    check(false);
+    h.xenos_offset += 4;
     f.ps.flags = k_shader_pack_xenos_zero_alpha | (3u << 16);
     check(true);
     f.ps.flags = k_shader_pack_xenos_zero_alpha | (4u << 16);

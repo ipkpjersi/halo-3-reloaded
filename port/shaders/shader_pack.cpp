@@ -86,6 +86,7 @@ struct s_shader_pack {
     const s_shader_pack_file_xenos_rect_gs *xenos_rect_gs;
     const s_shader_pack_xenos_module_meta *module_meta;
     const uint32_t *opaque_modules;
+    const s_shader_pack_dxil_rows *dxil_rows;
     uint32_t opaque_count;
     const s_shader_pack_xenos_entry_overlay *entry_overlay;
     const uint32_t *image_keys, *sampler_keys;
@@ -301,6 +302,22 @@ bool validate_v3(s_shader_pack *pack, uint32_t version)
         }
         pack->opaque_modules = table + 1;
         pack->opaque_count = count;
+    }
+    // The enclosing tables have already passed range and checksum checks.
+    const uint64_t after_modules = h->module_offset + uint64_t(h->module_count) * sizeof(*pack->modules);
+    if (pack->module_format == SHADER_PACK_MODULE_FORMAT_DXIL && after_modules + 4 <= h->xenos_offset &&
+        !memcmp(pack->data + after_modules, "XCR1", 4)) {
+        static_assert(sizeof(s_shader_pack_dxil_rows) == 44, "DXIL constant rows");
+        if (after_modules + 8 + uint64_t(h->xenos_count) * sizeof(s_shader_pack_dxil_rows) != h->xenos_offset ||
+            h->xenos_offset > h->blob_offset || (after_modules & 3))
+            return fail("shader pack: bad DXIL row table size");
+        const uint32_t *count = (const uint32_t *)(pack->data + after_modules + 4);
+        if (*count != h->xenos_count)
+            return fail("shader pack: bad DXIL row count");
+        pack->dxil_rows = (const s_shader_pack_dxil_rows *)(count + 1);
+        for (uint32_t i = 0; i < *count; ++i)
+            if (pack->dxil_rows[i].fetch[2] & 0xffff0000u)
+                return fail("shader pack: out-of-range DXIL fetch rows");
     }
     pack->mask_grid = k_shader_pack_mask_grid_display;
     for (uint32_t i = 0; i < h->xenos_count; ++i) {
@@ -1148,6 +1165,11 @@ uint32_t shader_pack_opaque_pixel_module(const s_shader_pack *pack, uint32_t mod
     if (pack && module < pack->opaque_count && pack->opaque_modules[module] != SHADER_PACK_NOT_FOUND)
         return pack->opaque_modules[module];
     return module;
+}
+
+const s_shader_pack_dxil_rows *shader_pack_dxil_rows(const s_shader_pack *pack, uint32_t index)
+{
+    return pack && pack->dxil_rows && index < pack->xheader->xenos_count ? pack->dxil_rows + index : 0;
 }
 
 uint32_t shader_pack_xenos_root_signature(const s_shader_pack *pack)

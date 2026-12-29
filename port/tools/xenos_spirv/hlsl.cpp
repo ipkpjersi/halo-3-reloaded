@@ -293,6 +293,12 @@ HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil, u64 microcode_ha
     if (fixed.error.n) r.error = fixed.error;
     else {
         r.layout_text = fixed.text;
+        // The draw layout can select either program after its constants
+        // have been gathered. Keep the union of their cbuffer reads.
+        for (int i = 0; i < 8; ++i)
+            r.meta.module_meta.direct_float_mask[i] |= fixed.meta.module_meta.direct_float_mask[i];
+        for (int i = 0; i < 3; ++i)
+            r.meta.module_meta.fetch_rows[i] |= fixed.meta.module_meta.fetch_rows[i];
         fixed.meta.textures.free_all();
         fixed.meta.memexport_streams.free_all();
         fixed.meta.defs.free_all();
@@ -351,11 +357,15 @@ Str hl_operand_raw(H *h, const Operand *o) {
             lit = tfmt("asfloat(uint4(0x%08Xu, 0x%08Xu, 0x%08Xu, 0x%08Xu))", d.value[0], d.value[1], d.value[2], d.value[3]);
         }
         if (lit.n != 0) return hl_tmp(h, "float4", lit);
+        if (o->reg < 256) h->meta.module_meta.direct_float_mask[o->reg >> 5] |= 1u << (o->reg & 31);
         if (h->particle_layout && o->reg >= 160 && o->reg <= 180 && !(o->reg & 1))
             return hl_tmp(h, "float4", tfmt("float4(xe_c[%d].xy, asfloat(0x%08Xu), xe_c[%d].w)", o->reg,
                                              xe_particle_layout::formats[(o->reg - 160) / 2], o->reg));
         return tfmt("xe_c[%d]", o->reg);
     }
+    // A dynamic subscript can reach any clamped register, including a
+    // literal supplied by the host for a relative access.
+    for (auto &word : h->meta.module_meta.direct_float_mask) word = ~0u;
     const char *base = o->rel == 2 ? "xe_a0" : "xe_aL.x";
     Str i = hl_tmp(h, "int", tfmt("%s + %d", base, (i32)o->reg));
     return hl_tmp(h, "float4", tfmt("xe_c[clamp(%s, 0, 255)]", i));
