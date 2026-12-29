@@ -349,6 +349,32 @@ int main() {
     late(translate_hlsl(&c, &p, true));
     p.instrs[2].tf.src_reg = 3;
     late(translate_hlsl(&c, &p, true, foliage));
+
+    const u64 lighting = 0x7bcdaa495e6914d5ull;
+    p.tfetch_count = 2;
+    p.cf[0].count = 3;
+    read.tf.const_index = 10;
+    read.tf.src_reg = read.tf.dst_reg = 0;
+    read.tf.dst_swz = 0x447;
+    p.instrs[0] = read;
+    read.tf.const_index = 0;
+    read.tf.src_reg = 5;
+    read.tf.dst_swz = 0xffb;
+    p.instrs[1] = read;
+    p.instrs[2] = out;
+    const auto lit = translate_hlsl(&c, &p, true, lighting);
+    const char *light = "xe_tf10_2d.Sample(";
+    const char *opacity = "xe_tf0_2d.Sample(";
+    assert(!lit.error.n && str_index(lit.layout_text, opacity) >= 0);
+    assert(str_index(lit.layout_text, opacity) < str_index(lit.layout_text, "discard;"));
+    assert(str_index(lit.layout_text, "discard;") < str_index(lit.layout_text, light));
+    assert(str_index(lit.layout_text, light) < str_index(lit.layout_text, "r0.x = xe_opacity;"));
+    assert(str_contains(lit.layout_text, "xe_c[0].w * r0.x"));
+    assert(str_index(lit.text, light) < str_index(lit.text, opacity));
+    assert(!str_contains(lit.opaque_text, "xe_light_x"));
+    assert(write_entire_file(S("lighting.hlsl"), lit.layout_text));
+    p.instrs[1].tf.src_reg = 0;
+    assert(!str_contains(translate_hlsl(&c, &p, true, lighting).layout_text, "xe_light_x"));
 }
 """
 
@@ -414,11 +440,11 @@ def main():
                        cwd=tmp, check=True)
         subprocess.run([exe], cwd=tmp, check=True)
         check_packing(tmp)
-        for name in ("tested", "opaque", "sample", "offset", "product", "paired", "early"):
+        for name in ("tested", "opaque", "sample", "offset", "product", "paired", "early", "lighting"):
             subprocess.run(["dxc", "-T", "ps_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
                             "-Fo", name + ".dxil", "-Fc", name + ".asm", name + ".hlsl"], cwd=tmp, check=True)
             asm = (tmp / (name + ".asm")).read_text()
-            assert ("call void @dx.op.discard" in asm) == (name in ("tested", "early"))
+            assert ("call void @dx.op.discard" in asm) == (name in ("tested", "early", "lighting"))
             assert "call void @dx.op.storeOutput" in asm
             if name == "paired":
                 body = asm.split("define void @main()")[1].split("ret void")[0]

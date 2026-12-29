@@ -125,7 +125,11 @@ void hl_stage_outputs(H *h, bool alpha_test) {
             // alpha test on oC0.a: Xenos CompareFunction bits (1 less, 2 equal, 4 greater), 7 = always
             Str fn = hl_tmp(h, "uint", "xe_alpha_test.x");
             Str ref = hl_tmp(h, "float", "asfloat(xe_alpha_test.y)");
-            Str a = hl_tmp(h, "float", early ? "r0.w" : "oC0.w");
+            // Lighting exports c0.w times the sampled opacity, with
+            // Xenos zero multiplication. Test before applying colour bias.
+            const char *alpha = !early ? "oC0.w" : !h->foliage_lighting ? "r0.w" :
+                "select(min(abs(xe_c[0].w), abs(r0.x)) == 0.0, 0.0, xe_c[0].w * r0.x)";
+            Str a = hl_tmp(h, "float", alpha);
             Str lt = hl_tmp(h, "bool", tfmt("(%s < %s) && ((%s & 1u) != 0u)", a, ref, fn));
             Str eq = hl_tmp(h, "bool", tfmt("(%s == %s) && ((%s & 2u) != 0u)", a, ref, fn));
             Str gt = hl_tmp(h, "bool", tfmt("(%s > %s) && ((%s & 4u) != 0u)", a, ref, fn));
@@ -703,9 +707,22 @@ void hl_emit_tfetch(H *h, Instr *in) {
         f->op == Fetch_Texture_Fetch && !f->use_reg_lod && !f->use_reg_gradients) {
         auto &order = h->foliage;
         if (fc == 1 && f->src_reg == 3 && f->dst_reg == 3 && f->dst_swz == 0xe88u) {
-            order.normal = begin;
+            order.shaded = begin;
             order.opacity = h->body.b.len;
         } else if (fc == 2 && order.opacity == begin && f->src_reg == 0 && f->dst_reg == 0 && f->dst_swz == 0x7ffu) {
+            order.after_opacity = h->body.b.len;
+        }
+    }
+    // The second foliage pass reads scene lighting at r0.xy into r0.yzw,
+    // then opacity at r5.xy into r0.x. Require that exact adjacent pair.
+    if (h->foliage_lighting && !h->reg_array && !h->p->has_labels && !h->p->memexport &&
+        h->p->tfetch_count == 2 && !f->predicated && !f->src_rel && !f->dst_rel &&
+        f->op == Fetch_Texture_Fetch && !f->use_reg_lod && !f->use_reg_gradients && f->dst_reg == 0) {
+        auto &order = h->foliage;
+        if (fc == 10 && f->src_reg == 0 && f->dst_swz == 0x447u) {
+            order.shaded = begin;
+            order.opacity = h->body.b.len;
+        } else if (fc == 0 && order.opacity == begin && f->src_reg == 5 && f->dst_swz == 0xffbu) {
             order.after_opacity = h->body.b.len;
         }
     }
@@ -1038,12 +1055,16 @@ Str hl_assemble(H *h) {
     const Str body = h->body.view();
     if (order.after_test) {
         // DXIL discard keeps helper lanes for the implicit derivatives in
-        // the normal sample. The opaque variant keeps its original order.
+        // the second sample. Preserve the lighting coordinate across the
+        // opacity read and restore the sampled alpha for the second output.
         const auto emit = [&](isize a, isize b) { sb.str(Str{body.p + a, b - a}); };
-        emit(0, order.normal);
+        emit(0, order.shaded);
+        if (h->foliage_lighting) sb.str("\t\tfloat xe_light_x = r0.x;\n");
         emit(order.opacity, order.after_opacity);
         emit(order.test, order.after_test);
-        emit(order.normal, order.opacity);
+        if (h->foliage_lighting) sb.str("\t\tfloat xe_opacity = r0.x;\n\t\tr0.x = xe_light_x;\n");
+        emit(order.shaded, order.opacity);
+        if (h->foliage_lighting) sb.str("\t\tr0.x = xe_opacity;\n");
         emit(order.after_opacity, order.test);
         emit(order.after_test, body.n);
     } else {
