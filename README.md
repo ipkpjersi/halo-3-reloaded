@@ -31,6 +31,8 @@
   <a href="https://github.com/madebyjordan/halo-reloaded-launcher/releases/latest/download/HaloReloaded.dmg"><img src="docs/readme/launcher-macos.svg" alt="Download Halo Reloaded for macOS"></a>
 </p>
 
+<!-- standalone-downloads:start -->
+
 <p align="center">
   <strong>Standalone · Stable</strong> &nbsp; <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/tag/v0.20.4">v0.20.4</a>
 </p>
@@ -56,7 +58,9 @@
   <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.17/Halo3-macos-x86_64.dmg"><img src="docs/readme/macos-intel.svg" alt="Download v1.0.0-beta.17 for macOS · Intel"></a>
 </p>
 
-> **Back up your saves before switching versions.** Loading a beta checkpoint in v0.20.4 can overwrite your progress.
+<!-- standalone-downloads:end -->
+
+> **Back up your saves before switching versions.** Loading a beta checkpoint in an older release can overwrite your progress.
 
 ## Get playing
 
@@ -64,18 +68,20 @@ Allow about **12 GB** of free space. The optional **Halo 3: ODST Disc 2** adds 1
 
 1. **Open the launcher.** On Windows, run the installer. On Linux, make the `.run` file executable and open it. On macOS, drag **Halo Reloaded** into Applications.
 2. **Choose Install Halo 3.** Select your ISO, or use **Install Options → Choose extracted folder**. Add Disc 2 if you have it.
-3. **Choose Install**, wait for setup to finish, then select **Play**. On Mac, choose **Beta** when prompted.
+3. **Choose Install**, wait for setup to finish, then select **Play**. If your platform only has a beta build, the launcher asks before installing it.
 
 Already installed? Open **Menu → Games → Manage games** to link your copy. Select **Stable** or **Beta** in **Menu → General**.
 
 <details>
 <summary><strong>System requirements</strong></summary>
 
-| Platform | Stable | Beta |
-| --- | --- | --- |
-| Windows x64 | Windows 10 or 11, Vulkan 1.3 | Windows Vista SP2 or later for standalone. Vulkan 1.3 recommended. |
-| Linux x86-64 | glibc 2.31+, Vulkan 1.3 | glibc 2.31+, Vulkan 1.2 or later |
-| macOS | Beta only | macOS 14.4 or later, Apple silicon or Intel |
+| Platform | Recommended setup |
+| --- | --- |
+| Windows x64 | Windows 10 or 11 with Vulkan 1.3 |
+| Linux x86-64 | glibc 2.31 or later with Vulkan 1.3 |
+| macOS | macOS 14.4 or later, Apple silicon or Intel |
+
+The standalone beta also supports Windows Vista SP2 or later and Vulkan 1.2 on Linux. Check the download rows above for the platforms available on each channel.
 
 The shared launcher needs Windows 10 or 11, a Linux desktop with X11 or XWayland, or macOS 14.4 or later. On Linux, run these commands in your download folder.
 
@@ -90,13 +96,13 @@ chmod +x HaloReloaded-Linux-x86_64.run
 <summary><strong>Install a standalone download</strong></summary>
 
 - **Windows** — Run `Halo3-Setup.exe` for an installed copy, or extract the portable ZIP into its own folder and open `Halo3.exe`. Choose **Add Halo 3 ISO**, then **Play** once setup finishes.
-- **Linux** — Run `chmod +x Halo3-x86_64.AppImage` and open the AppImage. For the tar.gz archive, extract it into its own folder and run `./AppRun`. The stable release also offers a Flatpak.
+- **Linux** — Run `chmod +x Halo3-x86_64.AppImage` and open the AppImage. For the tar.gz archive, extract it into its own folder and run `./AppRun`.
 - **macOS** — Choose the DMG for your chip, drag **Halo 3** into Applications and choose **Set Up and Play**. Check **About This Mac** if you’re unsure which chip you have.
 
 On Windows and the Linux AppImage, choose **Release** or **Beta** in the standalone launcher to follow that channel. For more options, see the [launcher guide](https://github.com/madebyjordan/halo-reloaded-launcher).
 
 ```sh
-# Stable Flatpak
+# If you downloaded the Flatpak
 flatpak install --user Halo3-x86_64.flatpak
 flatpak run io.github.summers_aaron.Halo3
 ```
