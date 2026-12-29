@@ -102,16 +102,6 @@ float integrate_arc(float h1, float h2, float n)
     return 0.25f * ((-cos(2.0f * h1 - n) + cos_n + 2.0f * h1 * sin_n) + (-cos(2.0f * h2 - n) + cos_n + 2.0f * h2 * sin_n));
 }
 
-float slice_visibility(float n, float n_len, float start_pos, float start_neg, float cos_pos, float cos_neg)
-{
-    // An untouched horizon is the tangent plane itself, with the bias taken back out.
-    float h2 = (cos_pos <= start_pos + 1e-4f) ? (n + k_half_pi) : acos(clamp(cos_pos, -1.0f, 1.0f));
-    float h1 = (cos_neg <= start_neg + 1e-4f) ? (n - k_half_pi) : -acos(clamp(cos_neg, -1.0f, 1.0f));
-    h1 = n + max(h1 - n, -k_half_pi);
-    h2 = n + min(h2 - n, k_half_pi);
-    return n_len * integrate_arc(h1, h2, n);
-}
-
 #ifdef __spirv__
 // The highest horizon cosine along one side of a slice. `start` is the unoccluded (tangent plane) horizon.
 float march_horizon(int2 centre, float2 direction, float radius_px, float noise, float3 P, float3 V, float start,
@@ -285,7 +275,6 @@ void main(uint3 tid : SV_DispatchThreadID)
 #ifndef __spirv__
     const float4 f = (float4(0, 1, 2, 3) + 0.2f + 0.8f * noise_step) / (float)k_steps;
     const float4 distances = max(f * f * radius_px, 1.5f);
-    float2 pending_normal = 0.0f, pending_start = 0.0f, pending_horizons = 0.0f;
 #endif
 
     float visibility = 0.0f;
@@ -295,14 +284,9 @@ void main(uint3 tid : SV_DispatchThreadID)
         sincos(((float)s + noise_direction) * (k_pi / (float)k_slices), sin_phi, cos_phi);
         const float2 omega = float2(cos_phi, sin_phi);
 #ifndef __spirv__
-        // Integrate the preceding slice while this one's reads are in
-        // flight. Consume it before either early exit to keep the original
-        // addition order. Zero projected length means no pending slice.
+        // Run the tangent and angular calculations while the slice's
+        // scattered depth reads are in flight.
         const SliceSamples samples = load_slice(px, omega, distances, lo, hi);
-        if (pending_normal.y != 0.0f)
-            visibility += slice_visibility(pending_normal.x, pending_normal.y, pending_start.x, pending_start.y,
-                                           pending_horizons.x, pending_horizons.y);
-        pending_normal.y = 0.0f;
 #endif
         // the slice's direction in view space: one host pixel along omega at P's depth, made perpendicular to V
         const float2 ndc_step = omega * (scale_tile.x * viewport_transform.xy);
@@ -329,18 +313,17 @@ void main(uint3 tid : SV_DispatchThreadID)
 #ifdef __spirv__
         const float cos_pos = march_horizon(px, omega, radius_px, noise_step, P, V, start_pos, radius, lo, hi);
         const float cos_neg = march_horizon(px, -omega, radius_px, noise_step, P, V, start_neg, radius, lo, hi);
-        visibility += slice_visibility(n, n_len, start_pos, start_neg, cos_pos, cos_neg);
 #else
-        pending_normal = float2(n, n_len);
-        pending_start = float2(start_pos, start_neg);
-        pending_horizons = march_slice(samples, px, P, V, pending_start, radius);
+        const float2 horizons = march_slice(samples, px, P, V, float2(start_pos, start_neg), radius);
+        const float cos_pos = horizons.x, cos_neg = horizons.y;
 #endif
+        // an untouched horizon is the tangent plane itself (the bias taken back out): a flat surface is exactly 1
+        float h2 = (cos_pos <= start_pos + 1e-4f) ? (n + k_half_pi) : acos(clamp(cos_pos, -1.0f, 1.0f));
+        float h1 = (cos_neg <= start_neg + 1e-4f) ? (n - k_half_pi) : -acos(clamp(cos_neg, -1.0f, 1.0f));
+        h1 = n + max(h1 - n, -k_half_pi);
+        h2 = n + min(h2 - n, k_half_pi);
+        visibility += n_len * integrate_arc(h1, h2, n);
     }
-#ifndef __spirv__
-    if (pending_normal.y != 0.0f)
-        visibility += slice_visibility(pending_normal.x, pending_normal.y, pending_start.x, pending_start.y,
-                                       pending_horizons.x, pending_horizons.y);
-#endif
     visibility = saturate(visibility / (float)k_slices);
 
     // Medium and High trace the same thing; High only shades more deeply.
