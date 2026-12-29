@@ -512,7 +512,7 @@ void op_get_stats(const s_gpu_backend *gpu, s_gpu_stats *out)
     // since then. Only dedicated memory can retain idle texture conversions.
     out->local_used_mib = out->local_budget_mib = 0;
     out->pooled_kib = out->gpu_upload_rings = 0;
-    if (v->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && v->vram_budget_percent) {
+    if (gpu->caps.dedicated_memory && v->vram_budget_percent) {
         for (uint32_t i = 0; i < v->memory_properties.memoryHeapCount; ++i) {
             if (!(v->memory_properties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT))
                 continue;
@@ -1561,6 +1561,14 @@ extern "C" gpu_result vulkan_gpu_backend_create(const s_gpu_backend_create_info 
     caps.pipeline_library = device.pipeline_library;
     caps.pipeline_library_fast_link = device.pipeline_library_fast_link;
     caps.scene_effects = 1;
+    caps.dedicated_memory = self->vk->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    if (self->vk->storage_extended_formats) {
+        VkFormatProperties properties = {};
+        self->vk->vk.vkGetPhysicalDeviceFormatProperties(self->vk->physical_device, VK_FORMAT_R16G16_SFLOAT,
+                                                         &properties);
+        const VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+        caps.compact_ao = (properties.optimalTilingFeatures & needed) == needed;
+    }
     caps.dynamic_draw_state = device.dynamic_draw_state;
     caps.max_stage_samplers = limits.maxPerStageDescriptorSamplers < limits.maxDescriptorSetSamplers
                                   ? limits.maxPerStageDescriptorSamplers : limits.maxDescriptorSetSamplers;

@@ -879,6 +879,7 @@ static VkResult create_device(s_vulkan_backend *backend)
     backend->sampler_anisotropy = enabled.features.features.samplerAnisotropy != 0;
     backend->sampler_mirror_clamp_to_edge = enabled.vulkan12.samplerMirrorClampToEdge != 0;
     backend->storage_write_without_format = enabled.features.features.shaderStorageImageWriteWithoutFormat != 0;
+    backend->storage_extended_formats = enabled.features.features.shaderStorageImageExtendedFormats != 0;
     backend->occlusion_precise = enabled.features.features.occlusionQueryPrecise != 0;
 
     const char *extensions[8 + k_promoted_count];
@@ -8017,9 +8018,16 @@ extern "C" uint32_t vulkan_cmd_dispatch_ao_raw(s_vulkan_backend *backend, s_vulk
         { 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT },
         { 2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT },
     };
-    s_vulkan_image_pass &state = backend->image_passes[k_vulkan_image_pass_ao_raw];
-    if (!image_pass_pipeline(backend, "vulkan_cmd_dispatch_ao_raw", &state, k_ao_raw_cs_spirv,
-                             sizeof(k_ao_raw_cs_spirv), bindings, 3u))
+    // The storage format is part of the SPIR-V type. Each variant needs
+    // its own pipeline even though the descriptor layouts are identical.
+    const bool compact = destination->desc.format == VK_FORMAT_R16G16_SFLOAT;
+    if (compact ? !backend->storage_extended_formats : destination->desc.format != VK_FORMAT_R16G16B16A16_SFLOAT)
+        return 0;
+    s_vulkan_image_pass &state = backend->image_passes[compact ? k_vulkan_image_pass_ao_raw_rg16
+                                                              : k_vulkan_image_pass_ao_raw];
+    if (!image_pass_pipeline(backend, "vulkan_cmd_dispatch_ao_raw", &state,
+                             compact ? k_ao_raw_rg16_cs_spirv : k_ao_raw_cs_spirv,
+                             compact ? sizeof(k_ao_raw_rg16_cs_spirv) : sizeof(k_ao_raw_cs_spirv), bindings, 3u))
         return 0;
     const VkImageView src_view =
         scene_depth->sampled_view != VK_NULL_HANDLE ? scene_depth->sampled_view : scene_depth->view;

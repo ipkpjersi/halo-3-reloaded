@@ -6339,9 +6339,10 @@ gpu_result create_device(s_d3d12 *d, const s_gpu_backend_create_info *info)
     refresh_memory_budget(d, true);
     D3D12_FEATURE_DATA_ARCHITECTURE architecture = {};
     D3D12_FEATURE_DATA_D3D12_OPTIONS16 options16 = {};
-    d->gpu_upload = d->budget_adapter && !warp && environment_number("HALO3_D3D12_UPLOAD_VRAM", 1) != 0 &&
+    d->base.caps.dedicated_memory = d->budget_adapter && !warp &&
         SUCCEEDED(d->device->lpVtbl->CheckFeatureSupport(d->device, D3D12_FEATURE_ARCHITECTURE,
-                                                          &architecture, sizeof(architecture))) && !architecture.UMA &&
+                                                          &architecture, sizeof(architecture))) && !architecture.UMA;
+    d->gpu_upload = d->base.caps.dedicated_memory && environment_number("HALO3_D3D12_UPLOAD_VRAM", 1) != 0 &&
         SUCCEEDED(d->device->lpVtbl->CheckFeatureSupport(d->device, D3D12_FEATURE_D3D12_OPTIONS16,
                                                           &options16, sizeof(options16))) && options16.GPUUploadHeapSupported;
     // what the Xenos layout needs: 192 samplers a stage (resource binding tier 2)
@@ -6975,6 +6976,8 @@ extern "C" gpu_result d3d12_gpu_backend_create(const s_gpu_backend_create_info *
     caps.pipeline_library = 0;
     caps.pipeline_library_fast_link = 0;
     caps.scene_effects = 1;
+    caps.compact_ao = format_has_support(d, k_gpu_format_r16g16_sfloat,
+        D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW | D3D12_FORMAT_SUPPORT1_SHADER_LOAD);
     caps.dynamic_draw_state = 0;
     caps.max_stage_samplers = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE; // resource binding tier 2
     caps.max_stage_sampled_images = D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_2;

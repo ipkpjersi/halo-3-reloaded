@@ -94,11 +94,7 @@ float plane_error(float z, float2 offset, AoTaps t)
 float4 load_ao(int2 tap)
 {
     float4 s = ao_raw.Load(int3(tap, 0));
-#ifdef __spirv__
-    return s;
-#else
     return float4(abs(s.x), 1.0f, s.y, s.x < 0.0f ? 0.0f : 1.0f);
-#endif
 }
 
 // x: the taps' weighted visibility, y: their weight, exp(-distance^2 / 18) * exp(-error^2). A tap pass 1 marked as not

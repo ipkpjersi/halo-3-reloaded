@@ -7544,6 +7544,8 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
         port_write_error(", dumping frames to ");
         port_write_error(g_dump_directory);
     }
+    if (g_frame_stats_window && caps.scene_effects)
+        port_write_error(caps.compact_ao ? ", AO format RG16F" : ", AO format RGBA16F");
     port_write_error("\n");
     report_unavailable_settings();
     record_start();
@@ -10787,9 +10789,8 @@ static void evict_stale_gpu_resources()
                     counter = frame_stats_now();
                     s_gpu_stats stats = {};
                     gpu_get_stats(g_gpu, &stats);
-                    spare_memory = stats.local_budget_mib >= 4096u &&
-                        stats.local_used_mib < stats.local_budget_mib / 2u &&
-                        (g_gpu->caps.kind == k_gpu_backend_vulkan || stats.gpu_upload_rings != 0u);
+                    spare_memory = g_gpu->caps.dedicated_memory && stats.local_budget_mib >= 4096u &&
+                        stats.local_used_mib < stats.local_budget_mib / 2u;
                 }
                 if (spare_memory && counter && g_frame_stats.frequency > 0) {
                     if (!entry->idle_since)
@@ -19950,7 +19951,7 @@ void PORT_MS_ABI port_vk_draw_ao_shadow(const s_port_vk_draw *draw, const float 
             return;
         const uint32_t half_w = (depth_desc.width + 1u) / 2u;
         const uint32_t half_h = (depth_desc.height + 1u) / 2u;
-        const bool compact = g_gpu->caps.kind == k_gpu_backend_d3d12 && gpu_format_storage(g_gpu, k_gpu_format_r16g16_sfloat);
+        const bool compact = g_gpu->caps.compact_ao != 0;
         s_gpu_image *ao_buf = ensure_aa_image(&g_ao_scratch, half_w, half_h,
                                               compact ? k_gpu_format_r16g16_sfloat : k_gpu_format_r16g16b16a16_sfloat,
                                               k_gpu_image_sampled | k_gpu_image_storage);

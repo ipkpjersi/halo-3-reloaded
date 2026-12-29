@@ -15,13 +15,13 @@
 #include "helper_binding.hlsli"
 
 XE_VK([[vk::binding(0, 0)]]) Texture2D<float> scene_depth : register(t0);
-XE_VK([[vk::binding(1, 0)]] [[vk::image_format("rgba16f")]]) RWTexture2D<float4> ao_out : register(u0);
-
-#ifdef __spirv__
-#define AO_VALUE(visibility, distance_z, valid) float4(visibility, 1.0f, distance_z, valid)
+// Negative visibility marks invalid taps. Both formats retain identical
+// precision, and the upsampler reads only the first two components.
+#ifdef AO_RG16
+[[vk::binding(1, 0)]] [[vk::image_format("rg16f")]] RWTexture2D<float2> ao_out : register(u0);
+#define AO_VALUE(visibility, distance_z, valid) float2((valid) ? (visibility) : -1.0f, distance_z)
 #else
-// RG16F on DX12. Negative visibility marks invalid taps. Both channels
-// retain the same precision when the device requires the RGBA16F fallback.
+XE_VK([[vk::binding(1, 0)]] [[vk::image_format("rgba16f")]]) RWTexture2D<float4> ao_out : register(u0);
 #define AO_VALUE(visibility, distance_z, valid) float4((valid) ? (visibility) : -1.0f, distance_z, 0.0f, 0.0f)
 #endif
 XE_VK([[vk::binding(2, 0)]]) cbuffer AoShadowParams : register(b0)

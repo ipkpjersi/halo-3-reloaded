@@ -275,6 +275,7 @@ enum e_vulkan_image_pass {
     k_vulkan_image_pass_smaa_blend_f16,
     k_vulkan_image_pass_smaa_blend_u8,
     k_vulkan_image_pass_ao_raw,         /* vulkan_cmd_dispatch_ao_raw (deferred_ao_raw.hlsl) */
+    k_vulkan_image_pass_ao_raw_rg16,
     k_vulkan_image_pass_cas_f16,        /* vulkan_cmd_cas (cas_post.hlsl) */
     k_vulkan_image_pass_cas_u8,
     k_vulkan_image_pass_count
@@ -442,6 +443,7 @@ struct s_vulkan_backend {
     uint32_t sampler_anisotropy;
     uint32_t sampler_mirror_clamp_to_edge; /* samplerMirrorClampToEdge is on: D3DTADDRESS_MIRRORONCE samples exactly */
     uint32_t storage_write_without_format; /* shaderStorageImageWriteWithoutFormat is on (vulkan_cmd_convert_pwl) */
+    uint32_t storage_extended_formats; /* shaderStorageImageExtendedFormats is on (RG16F storage image) */
     uint32_t occlusion_precise;          /* occlusionQueryPrecise is on: exact sample counts */
     uint32_t frame_serial;               /* recordings begun (vulkan_frame_begin) */
     uint32_t loss_reported;

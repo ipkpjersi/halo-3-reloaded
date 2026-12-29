@@ -350,6 +350,8 @@ struct s_gpu_caps {
     uint32_t pipeline_library_fast_link; /* an unoptimized link is cheap: link fast, optimize on a worker */
     uint32_t dynamic_draw_state;      /* pipelines take cull / depth / stencil state when bound: keyed without it */
     uint32_t scene_effects;           /* gpu_cmd_draw_ao_shadow and gpu_cmd_cas draw something (0: they always answer 0) */
+    uint32_t compact_ao;              /* both AO passes support sampled + writable RG16F */
+    uint32_t dedicated_memory;        /* the local budget represents dedicated video memory */
     /* the universal Xenos layout's bind counts must fit (gpu_xenos_layout checks them too) */
     uint32_t max_stage_samplers, max_stage_sampled_images, max_stage_uniform_buffers, max_dynamic_uniform_buffers;
     uint32_t max_bind_groups;
@@ -375,7 +377,7 @@ struct s_gpu_stats {
     uint32_t transitions_skipped;     /* a read-only layout to itself: no barrier needed */
     uint32_t memory_failures;         /* driver allocations (memory, descriptor pools, pipelines) that failed for lack
                                          of memory: the frontend gives back pipelines it does not draw with */
-    /* Optional adapter budget sample (DXGI local segment). A missing sample reports zero budget. */
+    /* Cached local memory sample (DXGI or Vulkan). A missing sample reports zero budget. */
     uint32_t local_used_mib, local_budget_mib, pooled_kib, gpu_upload_rings;
 };
 
