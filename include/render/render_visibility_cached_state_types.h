@@ -31,6 +31,7 @@ struct object_render_state
     char last_rendered_permutation_indices[4][16];
 #ifdef HALO3_64BIT
     unsigned long last_access_frame;
+    unsigned long sample_milliseconds; // when the light was last sampled (object_refresh_lighting)
 #endif
 };
 
