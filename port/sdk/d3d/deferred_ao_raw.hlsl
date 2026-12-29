@@ -135,8 +135,8 @@ float march_horizon(int2 centre, float2 direction, float radius_px, float noise,
 #else
 // Fetch a complete slice before evaluating the two horizons. DX12 can issue
 // the eight independent depth reads together instead of waiting on each
-// sample to decide whether to issue the next. A clamped read outside the
-// player's window never contributes, even at a split-screen boundary.
+// sample to decide whether to issue the next. A DX12 Texture2D.Load beyond
+// the resource returns zero, which fails the existing sky test.
 float2 march_slice(int2 centre, float2 omega, float radius_px, float noise, float3 P, float3 V,
                    float2 start, float radius, int2 lo, int2 hi)
 {
@@ -150,8 +150,18 @@ float2 march_slice(int2 centre, float2 omega, float radius_px, float noise, floa
         const float dist = max(f * f * radius_px, 1.5f);
         pixels[st] = int2(floor(float2(centre) + 0.5f + omega * dist));
         pixels[st + k_steps] = int2(floor(float2(centre) + 0.5f - omega * dist));
-        depths[st] = scene_depth.Load(int3(clamp(pixels[st], lo, hi), 0));
-        depths[st + k_steps] = scene_depth.Load(int3(clamp(pixels[st + k_steps], lo, hi), 0));
+        depths[st] = scene_depth.Load(int3(pixels[st], 0));
+        depths[st + k_steps] = scene_depth.Load(int3(pixels[st + k_steps], 0));
+    }
+    // Samples advance monotonically from the centre on either side of a
+    // straight line, so a ray cannot re-enter the image. Only sub-windows
+    // need extra clipping against pixels in the same depth resource.
+    [branch]
+    if (any(lo != 0) || any(hi != int2(target_bounds.xy)))
+    {
+        [unroll]
+        for (uint i = 0; i < k_steps * 2u; ++i)
+            depths[i] = all(uint2(pixels[i] - lo) <= uint2(hi - lo)) ? depths[i] : 0.0f;
     }
     float2 horizon = start;
     // The view ray is affine in host pixel coordinates. Reuse the centre
@@ -165,19 +175,17 @@ float2 march_slice(int2 centre, float2 omega, float radius_px, float noise, floa
     [unroll]
     for (uint side = 0u; side < 2u; ++side)
     {
-        bool inside = true;
         [unroll]
         for (uint st = 0u; st < k_steps; ++st)
         {
             const int2 sp = pixels[side * k_steps + st];
             const float sz = depths[side * k_steps + st];
-            inside = inside & all(sp >= lo) & all(sp <= hi);
             const float z = linearize_view_z(sz);
             const float dz = z - P.z;
             const float2 offset = float2(sp - centre) * ray_step;
             const float3 d = float3(ray * dz + offset * z, dz);
             const float len2 = dot(d, d);
-            const bool valid = inside & (sz > 1e-5f) & (-z >= k_first_person_far) &
+            const bool valid = (sz > 1e-5f) & (-z >= k_first_person_far) &
                                (len2 < radius * radius) & (len2 > 0.0f);
             const float inv_len = rsqrt(select(valid, len2, 1.0f));
             const float weight = saturate((radius - len2 * inv_len) * inv_falloff);
