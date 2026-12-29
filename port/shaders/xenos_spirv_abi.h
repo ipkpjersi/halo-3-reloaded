@@ -122,6 +122,7 @@ static_assert(XE_V6_CHUNK_COUNT * XE_V6_CHUNK_BYTES == XE_V6_ZERO_TABLE, "ABI 6 
 /* DX12 only. Pixel shaders still have to prove identical sampling coordinates.
  * A host predating this optimisation leaves the flag clear. */
 #define XE_SYS_FLAG_SHARED_SAMPLE_02 2u
+#define XE_SYS_FLAG_ZERO_ALPHA 4u /* DXIL only, after testing the original opacity */
 
 /* Compare the final descriptors written to the group, after anisotropy, mip
  * limits and view remapping. Only the three plain 2D texture pairs qualify. */

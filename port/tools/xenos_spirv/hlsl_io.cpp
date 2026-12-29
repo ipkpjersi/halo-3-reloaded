@@ -91,9 +91,11 @@ void hl_stage_outputs(H *h, bool alpha_test) {
         hl_line(h, "precise float4 xe_position = (%s * xe_ndc_scale) + (xe_ndc_offset * %s);", pos, w);
         hl_line(h, "xe_position.w = %s;", w);
         hl_line(h, "xe_out.position = xe_position;");
-        // user clip planes (as the SPIR-V ClipDistance): a disabled plane is zero, distance 0, never clipped
-        hl_line(h, "xe_out.clip_distance_0 = float4(dot(xe_position, xe_clip_planes[0]), dot(xe_position, xe_clip_planes[1]), dot(xe_position, xe_clip_planes[2]), dot(xe_position, xe_clip_planes[3]));");
-        hl_line(h, "xe_out.clip_distance_1 = float2(dot(xe_position, xe_clip_planes[4]), dot(xe_position, xe_clip_planes[5]));");
+        // Fixed mesh variants are only used for direct draws without user clip planes.
+        if (!h->mesh) {
+            hl_line(h, "xe_out.clip_distance_0 = float4(dot(xe_position, xe_clip_planes[0]), dot(xe_position, xe_clip_planes[1]), dot(xe_position, xe_clip_planes[2]), dot(xe_position, xe_clip_planes[3]));");
+            hl_line(h, "xe_out.clip_distance_1 = float2(dot(xe_position, xe_clip_planes[4]), dot(xe_position, xe_clip_planes[5]));");
+        }
         if (h->meta.point_size) {
             // the host point diameter in host pixels (as PointSize), for the point sprite GS
             Str s = hl_tmp(h, "float", "clamp(oPts.x, xe_point.x, xe_point.y)");
@@ -135,6 +137,8 @@ void hl_stage_outputs(H *h, bool alpha_test) {
         for (u32 i = 0; i < 4; i++) {
             if ((h->meta.color_outputs & (1u << i)) == 0) continue;
             hl_line(h, "xe_out.oC%d = oC%d * xe_color_exp_bias.%s;", i, i, XYZW_STR[i]);
+            if (i == 0 && h->meta.zero_alpha)
+                hl_line(h, "if ((xe_alpha_test.z & 4u) != 0u) xe_out.oC0.w = 0.0;");
         }
         // clamped as the SPIR-V FragDepth
         if (h->meta.depth_output) hl_line(h, "xe_out.depth = saturate(oDepth.x);");
@@ -1003,7 +1007,8 @@ Str hl_assemble(H *h) {
     if (h->p->memexport) sb.str(HLSL_MEMEXPORT);
     sb.str(h->decls.view());
     sb.str("\n");
-    sb.str(h->model == Model_Fragment ? HLSL_PS_INPUT : HLSL_INTERFACE);
+    if (h->mesh) sb.str("struct XeInterface {\n" HLSL_INTERFACE_COMMON "};\n\n");
+    else sb.str(h->model == Model_Fragment ? HLSL_PS_INPUT : HLSL_INTERFACE);
     bool ps_outputs = h->model == Model_Fragment && (h->meta.color_outputs != 0 || h->meta.depth_output);
     if (h->model == Model_Tess_Eval) sb.str(HLSL_TESS_TYPES);
     if (ps_outputs) {

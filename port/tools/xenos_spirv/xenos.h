@@ -606,6 +606,7 @@ struct Meta {
     bool memexport;
     Array<u32> memexport_streams; // float constants holding the stream constants (mad eA, r, c_0100, c#)
     bool uses_bda;
+    bool zero_alpha; // DXIL can replace the constant-zero alpha blend after the alpha test
     bool point_size;
     int float_defs;
     Array<Float_Def> defs; // the literal constants (def), which the device writes over the bound float constants

@@ -313,7 +313,13 @@ bool validate_v3(s_shader_pack *pack, uint32_t version)
             (x.model != k_shader_pack_xenos_vertex && x.model != k_shader_pack_xenos_tess_eval &&
              x.model != k_shader_pack_xenos_fragment && x.model != k_shader_pack_xenos_compute))
             return fail("shader pack: bad xenos entry");
-        if (x.flags & k_shader_pack_xenos_mesh_layout_v1) {
+        if ((x.flags & k_shader_pack_xenos_zero_alpha) &&
+            (pack->module_format != SHADER_PACK_MODULE_FORMAT_DXIL || x.stage != k_shader_pack_stage_pixel ||
+             x.model != k_shader_pack_xenos_fragment || !(x.color_outputs & 1u)))
+            return fail("shader pack: invalid zero-alpha specialization");
+        if (x.flags & (k_shader_pack_xenos_mesh_layout_v1 | k_shader_pack_xenos_mesh_layout_no_clip)) {
+            if ((x.flags & k_shader_pack_xenos_mesh_layout_v1) && (x.flags & k_shader_pack_xenos_mesh_layout_no_clip))
+                return fail("shader pack: conflicting mesh layout specializations");
             const uint32_t variant = x.flags >> 16;
             const auto *layout = xe_mesh_layout::lookup((uint64_t)x.hash_hi << 32 | x.hash_lo);
             if (pack->module_format != SHADER_PACK_MODULE_FORMAT_DXIL || x.stage != k_shader_pack_stage_vertex ||

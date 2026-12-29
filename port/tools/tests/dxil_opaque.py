@@ -9,6 +9,7 @@ DRIVER = r"""
 #include "xenos.h"
 #include "../../shaders/xenos_spirv_abi.h"
 #include <assert.h>
+#include <initializer_list>
 using namespace xenos;
 
 // Compare which arm executes with the original jump program. One loop
@@ -192,6 +193,8 @@ int main() {
         auto foliage = translate_hlsl(&c, &p, true, 0xa718e9393e8cc4fdull);
         assert(!foliage.error.n && str_eq(foliage.text, mesh.text) && foliage.layout_text.n);
         assert(!str_contains(foliage.layout_text, " = xe_element["));
+        assert(str_contains(foliage.text, "SV_ClipDistance") && str_contains(foliage.text, "dot(xe_position, xe_clip_planes"));
+        assert(!str_contains(foliage.layout_text, "SV_ClipDistance") && !str_contains(foliage.layout_text, "dot(xe_position, xe_clip_planes"));
         assert(str_contains(foliage.layout_text, "xe_load_element("));
         assert(write_entire_file(tfmt("fixed%d.hlsl", i), foliage.layout_text));
         assert(!translate_hlsl(&c, &p, true, 0xa718e9393e8cc4fcull).layout_text.n);
@@ -255,6 +258,14 @@ int main() {
     assert(!str_contains(translate_hlsl(&c, &p).text, "xe_fetch_derived[0].zw"));
     auto sample = translate_hlsl(&c, &p, true);
     assert(!sample.error.n && write_entire_file(S("sample.hlsl"), sample.opaque_text));
+    const char *zero = "if ((xe_alpha_test.z & 4u) != 0u) xe_out.oC0.w = 0.0;";
+    assert(!sample.meta.zero_alpha && !str_contains(sample.text, zero));
+    for (auto hash : {0x7bcdaa495e6914d5ull, 0xa7d978f08a6f13f8ull, 0xef37fa07505be607ull}) {
+        auto cutout = translate_hlsl(&c, &p, true, hash);
+        assert(cutout.meta.zero_alpha && str_contains(cutout.text, zero));
+        assert(str_contains(cutout.text, "discard;") && str_index(cutout.text, "discard;") < str_index(cutout.text, zero));
+        assert(!translate_hlsl(&c, &p, false, hash).meta.zero_alpha);
+    }
     p.instrs[0].tf.offset_x = -3;
     p.instrs[0].tf.unnormalized = true;
     auto offset = translate_hlsl(&c, &p, true);

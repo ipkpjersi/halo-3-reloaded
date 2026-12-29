@@ -3656,6 +3656,7 @@ void logical_sync_owner(s_target_entry *entry)
         const bool replaces_snapshot = entry->snapshot_texture && g_gpu->caps.kind == k_gpu_backend_d3d12 &&
                                        owner->host_width >= entry->host_width && owner->host_height >= entry->host_height;
         if (!replaces_snapshot) restore_color_snapshot(entry);
+        if (g_presented == g_bloom_trace_frame) trace_bloom_snapshot(owner, "convert logical view");
         if (xe_layout_call(gpu_cmd_convert_pwl, g_gpu, from, entry->image, format_is_gamma(owner->d3d_format) ? 1u : 0u)) {
             if (replaces_snapshot) unlink_color_snapshot(entry);
         } else {
@@ -4261,6 +4262,12 @@ s_gpu_image *resolved_image(s_texture_entry *resolved, uint32_t fetch_format, bo
     }
     if (resolved->converted[encode] != 0 && resolved->converted_serial[encode] == resolved->resolve_serial)
         return resolved->converted[encode];
+    if (g_presented == g_bloom_trace_frame) {
+        char text[128];
+        snprintf(text, sizeof(text), "colour: convert texture %u %ux%u encode %u\n",
+                 uint32_t(resolved - g_textures.items) + 1u, desc.width, desc.height, encode);
+        port_write_error(text);
+    }
     if (resolved->converted[encode] == 0) {
         s_gpu_image_desc converted = desc;
         converted.format = encode ? k_gpu_format_r8g8b8a8_unorm : k_gpu_format_r16g16b16a16_unorm;
@@ -10343,6 +10350,7 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                                 dst_desc.view_type == k_gpu_view_2d && dst_desc.mip_levels == 1 &&
                                 dst_desc.array_layers == 1 &&
                                 dst_desc.width == owner_pwl->width * os && dst_desc.height == owner_pwl->height * os) {
+                                if (g_presented == g_bloom_trace_frame) trace_bloom_snapshot(owner_pwl, "convert resolve");
                                 if (xe_layout_call(gpu_cmd_convert_pwl, g_gpu, target_read_image(owner_pwl),
                                                    entry->image, pwl_encode)) {
                                     finish_resolve_conversion(entry->image);
@@ -10389,6 +10397,14 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                         }
                     }
                     note.index = g_resolve_dump_index;
+                    if (g_presented == g_bloom_trace_frame && hw >= 1024u) {
+                        char text[192];
+                        snprintf(text, sizeof(text), "colour: resolve rt %u %ux%u format %u to texture %u format %u "
+                                 "linear %u fill %u depth %u\n", source->logical_target, hw, hh, source->host_format,
+                                 uint32_t(entry - g_textures.items) + 1u, entry->host_format,
+                                 unsigned(entry->linear_storage), unsigned(fill), unsigned(source->depth));
+                        port_write_error(text);
+                    }
                     note.width = hw;
                     note.height = hh;
                     note.host_format = entry->host_format;
@@ -17199,11 +17215,31 @@ bool xe_key_resolve_formats(s_gpu_graphics_state &state)
 // was observed with pipeline libraries, whose cull / depth / stencil state is missing, is as good as a whole one.
 bool xe_keys_without_state() { return g_gpu->caps.kind == k_gpu_backend_gl; }
 
+constexpr uint32_t k_xe_mesh_variants = k_shader_pack_xenos_mesh_layout_v1 | k_shader_pack_xenos_mesh_layout_no_clip;
+
+// Apply the same rewrite to portable keys and live draws. The three
+// supported pixel programs can emit zero *after* testing texture alpha.
+// Retain the factors as a marker in the key: build_state clears all of
+// them for ordinary unblended draws. Other attachments are independent.
+void xe_direct_cutout(const s_shader_pack_xenos *ps, s_gpu_graphics_state &state)
+{
+    if (!ps || !(ps->flags & k_shader_pack_xenos_zero_alpha) || !state.fragcoord_offset[0] ||
+        state.alpha_to_coverage || (state.color_formats[0] != k_gpu_format_r16g16b16a16_unorm &&
+                                    state.color_formats[0] != k_gpu_format_r8g8b8a8_unorm))
+        return;
+    auto &b = state.blend[0];
+    if (b.enable && b.write_mask == 15u && b.src_color == k_gpu_blend_one && b.dst_color == k_gpu_blend_zero &&
+        b.src_alpha == k_gpu_blend_constant_alpha && b.dst_alpha == k_gpu_blend_zero &&
+        b.color_op == k_gpu_blend_op_add && b.alpha_op == k_gpu_blend_op_add &&
+        (state.blend_constants[3] == 0.0f || state.blend_constants[3] == 1.0f))
+        b.enable = 0;
+}
+
 // The usual layout uses the existing portable keys. Record mismatches in
 // the second unused tile offset so both pipelines can coexist for one VS.
 uint32_t xe_vertex_module(const s_shader_pack_xenos &vs, const s_gpu_graphics_state &state)
 {
-    return (vs.flags & k_shader_pack_xenos_mesh_layout_v1) && !state.fragcoord_offset[1]
+    return (vs.flags & k_xe_mesh_variants) && !state.fragcoord_offset[1]
                ? vs.flags >> 16 : vs.module_index;
 }
 
@@ -17219,6 +17255,10 @@ void xe_queue_replay(s_xe_pipeline_key key, bool monolithic)
     s_shader_pack_xenos vs, ps;
     if (!xe_replay_shaders(key, &vs, &ps))
         return;
+    if ((vs.flags & k_shader_pack_xenos_mesh_layout_no_clip) && key.kind != k_xe_pipeline_vertex)
+        key.state.fragcoord_offset[1] = 1;
+    if (key.pixel != SHADER_PACK_NOT_FOUND)
+        xe_direct_cutout(&ps, key.state);
     const uint32_t hash = xe_hash_words(&key, sizeof(key));
     const uint32_t map_key = hash != 0 ? hash : 1u;
     if (xe_replay_find(key, map_key) != 0)
@@ -18532,6 +18572,7 @@ bool xe_graphics_pipeline(s_xe_pipeline_fast_cache &cache, const s_xe_rows_memo 
         }
     } else {
         xe_state(draw, topology, restart, ps, slots, &cache.state);
+        xe_direct_cutout(ps, cache.state);
         cache.state.fragcoord_offset[1] = generic_mesh ? 1 : 0;
         cache.pipeline = xe_pipeline(live.kind, vs, ps, live.extra, cache.state);
         cache.entry = cache.pipeline != 0 ? g_xe_last_entry : 0u;
@@ -18730,11 +18771,11 @@ static void trace_shared_samples(s_draw_geometry draw, const s_shader_entry *ps,
         char line[512];
         size_t used = snprintf(line, sizeof(line),
             "cutout: ps %08x%08x test %u/%u depth %u/%u/%u stencil %u/%u/%u/%u/%u/%u/%u/%u "
-            "write %x/%x blend %x/%x flags %x",
+            "write %x/%x blend %x/%x flags %x constant %08x",
             ps->hash_hi, ps->hash_lo, rs.alpha_func, rs.alpha_ref, rs.z_enable, rs.z_write_enable, rs.z_func,
             rs.stencil_enable, rs.stencil_func, rs.stencil_ref, rs.stencil_mask, rs.stencil_write_mask,
             rs.stencil_fail, rs.stencil_z_fail, rs.stencil_pass, rs.color_write_enable[0], rs.color_write_enable[1],
-            rs.blend_control[0], rs.blend_control[1], flags);
+            rs.blend_control[0], rs.blend_control[1], flags, rs.blend_factor);
         for (uint32_t i = 0; i <= 10; ++i) {
             const auto &s = draw->samplers[i];
             if (!s.bound || (i > 2 && i != 10)) continue;
@@ -19154,10 +19195,12 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
         return;
     auto &graphics = xe_pipe_fast_slot(live, topology, slots, restart);
     bool generic_mesh = false;
-    const bool has_mesh = (vs->flags & k_shader_pack_xenos_mesh_layout_v1) != 0;
+    const bool has_mesh = (vs->flags & k_xe_mesh_variants) != 0;
     if (has_mesh) {
         const auto *mesh = xe_mesh_layout::lookup((uint64_t)vs_entry->hash_hi << 32 | vs_entry->hash_lo);
-        generic_mesh = !mesh || !vf_ptr || !mesh->matches(*vf_ptr);
+        const bool needs_clip = kind != k_xe_pipeline_vertex || draw->clip_plane_enable != 0;
+        generic_mesh = (needs_clip && (vs->flags & k_shader_pack_xenos_mesh_layout_no_clip)) ||
+                       !mesh || !vf_ptr || !mesh->matches(*vf_ptr);
     }
     if (!xe_graphics_pipeline(graphics, live, draw.packet, vs, ps, topology, restart, slots, generic_mesh)) {
         if (!has_mesh || generic_mesh || g_xe_async ||
@@ -19175,6 +19218,9 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
     // already include it. A change in origin invalidates the cached block.
     const uint32_t vertex_bias = !g_gpu->caps.vertex_id_excludes_base_vertex ? 0u :
                                  indexed ? (uint32_t)base_vertex : quads || fan ? 0u : start;
+    const auto &blend = graphics.state.blend[0];
+    if (!blend.enable && blend.src_alpha == k_gpu_blend_constant_alpha && graphics.state.blend_constants[3] == 0.0f)
+        textures.sample_flags |= XE_SYS_FLAG_ZERO_ALPHA;
     if (draw->clip_plane_enable == 0 && primitive_type != PORT_VK_PT_POINTLIST) {
         sys_ptr = xe_system_fill_cached(draw.packet, &sys_gen, vertex_bias, textures.sample_flags);
     } else {

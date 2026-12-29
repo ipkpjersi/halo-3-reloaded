@@ -172,6 +172,13 @@ int main()
     check(false); // wrong element count
     f.ps.element_count = 3;
     check(true);
+    f.ps.flags |= k_shader_pack_xenos_mesh_layout_no_clip;
+    check(false); // the old host would pick the clip-free module even for user clip planes
+    f.ps.flags &= ~k_shader_pack_xenos_mesh_layout_v1;
+    check(true);
+    f.ps.flags |= k_shader_pack_xenos_zero_alpha;
+    check(false); // pixel capability on a vertex module
+    f.ps.flags &= ~k_shader_pack_xenos_zero_alpha;
     f.ps.flags |= k_shader_pack_xenos_memexport;
     check(false);
     f.ps.flags = k_shader_pack_xenos_mesh_layout_v1 | (4u << 16);

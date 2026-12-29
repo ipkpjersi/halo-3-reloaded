@@ -126,6 +126,11 @@ static HLSL_Result translate_hlsl_program(Container *c, Program *p, bool dxil, u
     // This straight-line foliage shader transforms Texcoord0.xy by c99
     // for base colour and by c235 for opacity, with no intervening kills.
     h->foliage_albedo = dxil && h->model == Model_Fragment && microcode_hash == 0xd61978a5de8e3932ull;
+    // The two decorator shaders and the foliage lighting pass write RGB
+    // directly and often replace alpha with zero through the blend unit.
+    h->meta.zero_alpha = dxil && h->model == Model_Fragment &&
+        (microcode_hash == 0xa7d978f08a6f13f8ull || microcode_hash == 0xef37fa07505be607ull ||
+         microcode_hash == 0x7bcdaa495e6914d5ull);
     if (h->foliage_albedo) {
         for (const Float_Def &d : c->float_defs)
             if (d.reg == 99 || d.reg == 235) h->foliage_albedo = false;

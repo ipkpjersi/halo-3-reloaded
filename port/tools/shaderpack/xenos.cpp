@@ -156,8 +156,9 @@ void xenos_table_row(Xenos_Tables *t, Strings *st, Microcode_Shader *s, xenos::M
     // Earlier DXIL packs may read four words even for a one-word field.
     if (opts.dxil && !opts.dxbc && !opts.glsl && m->model == xenos::Model_Compute)
         flags |= XENOS_FLAG_BOUNDED_FETCH;
+    if (opts.dxil && !opts.dxbc && !opts.glsl && m->zero_alpha) flags |= XENOS_FLAG_ZERO_ALPHA;
     if (layout) {
-        flags |= m->model == xenos::Model_Compute ? XENOS_FLAG_PARTICLE_LAYOUT_V1 : XENOS_FLAG_MESH_LAYOUT_V1;
+        flags |= m->model == xenos::Model_Compute ? XENOS_FLAG_PARTICLE_LAYOUT_V1 : XENOS_FLAG_MESH_LAYOUT_NO_CLIP;
         flags |= layout << 16;
     }
     Buf &x = t->xtable;
