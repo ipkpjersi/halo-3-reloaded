@@ -5250,6 +5250,52 @@ static int resolve_bot_difficulty(long player_abs_index, const s_player_identifi
     return _bot_difficulty_easy + (int)(h % (unsigned int)(_bot_difficulty_mythic - _bot_difficulty_easy + 1));
 }
 
+// Who has which level: a line per bot when its level is first known in a match, and again if it changes (Mixed draws a
+// new one every match): "mp-bots: level: <name> (red) is mythic this match". On by default, as it is no more than a
+// line per bot per match; HALO3_BOT_LEVEL_LOG=0 turns it off. (The rest of the bot log waits for HALO3_BOT_LOG.)
+static void bot_log_difficulty(long player_abs_index, const player_datum *me, int difficulty, int tier)
+{
+    static const char *const k_level[k_bot_difficulties] = { "auto", "easy", "normal", "heroic", "legendary", "mythic" };
+    static const char *const k_team[8] = { "red", "blue", "green", "orange", "purple", "gold", "brown", "pink" };
+    static int enabled = -1;
+    static bool said[16];
+    static unsigned long said_seed[16];
+    static int said_level[16];
+    if (enabled < 0) {
+        const char *v = getenv("HALO3_BOT_LEVEL_LOG");
+        enabled = (v && v[0] == '0') ? 0 : 1;
+    }
+    const int i = (int)(player_abs_index & 15);
+    const unsigned long seed = game_globals ? (unsigned long)game_globals->options.random_seed : 0;
+    const int level = difficulty * 16 + tier;
+    if (!enabled || !me || (said[i] && said_seed[i] == seed && said_level[i] == level))
+        return;
+    said[i] = true;
+    said_seed[i] = seed;
+    said_level[i] = level;
+    char name[17];
+    int n = 0;
+    for (; n < 16 && me->configuration.host.name[n]; n++) {
+        const unsigned int c = (unsigned int)me->configuration.host.name[n];
+        name[n] = c >= 32 && c < 127 ? (char)c : '?';
+    }
+    name[n] = 0;
+    const long team = (long)me->configuration.host.team_index;
+    char side[16];
+    if (!game_engine_has_teams())
+        csnzprintf(side, sizeof(side), "no teams");
+    else if (team >= 0 && team < 8)
+        csnzprintf(side, sizeof(side), "%s", k_team[team]);
+    else
+        csnzprintf(side, sizeof(side), "team %ld", team);
+    char line[160];
+    if (difficulty > _bot_difficulty_auto && difficulty < k_bot_difficulties)
+        csnzprintf(line, sizeof(line), "mp-bots: level: %s (%s) is %s this match\n", n ? name : "?", side, k_level[difficulty]);
+    else
+        csnzprintf(line, sizeof(line), "mp-bots: level: %s (%s) is auto, tier %d, this match\n", n ? name : "?", side, tier);
+    port_write_error(line);
+}
+
 // How old its read of a moving target is, in ticks (track_delay_ticks, and on foot the hand's own track_delay):
 // longer on Easy, shorter on Legendary and shorter again on Mythic, never under 2.
 static int bot_difficulty_track_delay(int difficulty, int ticks)
