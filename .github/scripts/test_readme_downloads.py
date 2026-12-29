@@ -52,32 +52,32 @@ class DownloadTests(unittest.TestCase):
         self.assertIn("macos-intel.svg", beta)
         self.assertEqual(beta.count("/download/"), 5)
 
-    def test_newest_badge_follows_publication_dates_not_version_order(self):
+    def test_newest_label_follows_publication_dates_not_version_order(self):
         self.beta["published_at"] = "2026-12-28T00:21:23Z"
         backfill = release("v0.19.0", "Halo3-Setup.exe")
         backfill["published_at"] = "2027-01-03T00:00:00Z"
         stable, beta = downloads.download_rows([self.beta, backfill, self.stable])
-        self.assertIn("Standalone · Stable", stable)
+        self.assertIn('<h3 align="center">Standalone · Stable</h3>', stable)
         self.assertIn("1 Dec 2026", stable)
-        self.assertNotIn("newest.svg", stable)
-        self.assertIn("Standalone · Beta", beta)
+        self.assertNotIn("Newest", stable)
+        self.assertIn('<h3 align="center">Standalone · Beta</h3>', beta)
         self.assertIn("28 Dec 2026", beta)
-        self.assertIn("newest.svg", beta)
+        self.assertIn("<strong>Newest</strong>", beta)
 
         self.stable["published_at"] = "2027-01-04T00:00:00Z"
         stable, beta = downloads.download_rows([self.beta, self.stable])
         self.assertIn("4 Jan 2027", stable)
-        self.assertIn("newest.svg", stable)
-        self.assertNotIn("newest.svg", beta)
+        self.assertIn("<strong>Newest</strong>", stable)
+        self.assertNotIn("Newest", beta)
 
     def test_same_day_shows_times_and_equal_instants_have_no_winner(self):
         self.beta["published_at"] = "2026-12-01T04:05:00+01:00"
         stable, beta = downloads.download_rows([self.stable, self.beta])
         self.assertIn("1 Dec 2026 at 00:00 UTC", stable)
         self.assertIn("1 Dec 2026 at 03:05 UTC", beta)
-        self.assertIn("newest.svg", beta)
+        self.assertIn("<strong>Newest</strong>", beta)
         self.stable["published_at"] = "2026-12-01T03:05:00Z"
-        self.assertNotIn("newest.svg", "".join(downloads.download_rows([self.stable, self.beta])))
+        self.assertNotIn("Newest", "".join(downloads.download_rows([self.stable, self.beta])))
 
     @patch.object(downloads, "api")
     def test_launcher_updates_only_its_heading_and_never_competes_with_the_game(self, api):
@@ -86,7 +86,9 @@ class DownloadTests(unittest.TestCase):
         api.assert_called_once_with("releases/latest", repo=downloads.LAUNCHER)
         self.assertIn("halo-reloaded-launcher/releases/tag/v1.6.0", heading)
         self.assertIn("1 Dec 2026", heading)
-        self.assertNotIn("newest.svg", heading)
+        self.assertIn('<h3 align="center">Halo Reloaded launcher</h3>', heading)
+        self.assertNotIn("<img", heading)
+        self.assertNotIn("Newest", heading)
         updated = downloads.update(document("beta"), ["new buttons"], heading)
         self.assertEqual(updated, document("beta", "new buttons", heading))
         self.assertEqual(updated, downloads.update(updated, ["new buttons"], heading))
