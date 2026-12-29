@@ -1,14 +1,18 @@
-"""Generate just the standalone download rows from published Halo 3 assets."""
+"""Refresh the README's release dates and standalone download buttons."""
 import argparse
 import base64
 import json
 import os
 import re
 import time
+from datetime import datetime, timezone
 from urllib.request import Request, urlopen
 
 REPO = "madebyjordan/halo-3-reloaded"
+LAUNCHER = "madebyjordan/halo-reloaded-launcher"
 BASE = f"https://github.com/{REPO}/releases"
+LAUNCHER_START = "<!-- launcher-release:start -->"
+LAUNCHER_END = "<!-- launcher-release:end -->"
 START = "<!-- standalone-downloads:start -->"
 END = "<!-- standalone-downloads:end -->"
 VERSION = r"v?([0-9]+)\.([0-9]+)\.([0-9]+)"
@@ -49,30 +53,74 @@ def download_rows(releases):
             selected[channel] = (version, release)
     if set(selected) != {"Stable", "Beta"}:
         raise ValueError("Incomplete release list. Keeping the existing downloads.")
-    return [row(channel, selected[channel][1]) for channel in ("Stable", "Beta")]
+    stable, beta = selected["Stable"][1], selected["Beta"][1]
+    stable_at, beta_at = published(stable), published(beta)
+    same_day = stable_at.date() == beta_at.date()
+    return [row("Stable", stable, stable_at > beta_at, same_day),
+            row("Beta", beta, beta_at > stable_at, same_day)]
 
 
-def row(channel, release):
+def published(release):
+    stamp = release["published_at"]
+    if not isinstance(stamp, str):
+        raise ValueError("Missing publication date")
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def release_info(channel, release, newest=False, show_time=False):
+    repo = LAUNCHER if channel == "Launcher" else REPO
+    title = "Halo Reloaded launcher" if channel == "Launcher" else f"Standalone · {channel}"
+    tag = release["tag_name"]
+    when = published(release)
+    date = f"{when.day} {when:%b %Y}"
+    if show_time:
+        date += f" at {when:%H:%M} UTC"
+    badge = (' &nbsp; <img src="docs/readme/newest.svg" align="absmiddle" alt="Newest game release">'
+             if newest else "")
+    return (f'<p align="center">\n  <img src="docs/readme/{channel.lower()}.svg" alt="{title}"><br>\n'
+            f'  <strong><a href="https://github.com/{repo}/releases/tag/{tag}">'
+            f'{tag}</a></strong> &nbsp;·&nbsp; {date}{badge}\n</p>')
+
+
+def launcher_info():
+    # The launcher ships separately. Its download buttons always follow /latest.
+    try:
+        release = api("releases/latest", repo=LAUNCHER)
+        if release["draft"] or release["prerelease"] or not re.fullmatch(VERSION, release["tag_name"]):
+            raise ValueError("Unexpected launcher release")
+        return release_info("Launcher", release)
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        print(f"Keeping existing launcher details: {error}")
+        return None
+
+
+def row(channel, release, newest, show_time):
     tag = release["tag_name"]
     buttons = "\n".join(
         f'  <a href="{BASE}/download/{tag}/{name}"><img src="docs/readme/{image}.svg" '
         f'alt="Download {tag} for {label}"></a>'
         for name, image, label in packages(release)
     )
-    return (f'<p align="center">\n  <strong>Standalone · {channel}</strong> &nbsp; '
-            f'<a href="{BASE}/tag/{tag}">{tag}</a>\n</p>\n\n'
+    return (f'{release_info(channel, release, newest, show_time)}\n\n'
             f'<p align="center">\n{buttons}\n</p>')
 
 
-def update(text, rows):
-    if text.count(START) != 1 or text.count(END) != 1 or text.index(START) >= text.index(END):
-        raise ValueError("Expected exactly one standalone downloads section")
-    before, _, rest = text.partition(START)
-    _, _, after = rest.partition(END)
-    return before + "\n\n".join([START, *rows, END]) + after
+def update(text, rows, launcher=None):
+    # Reject overlapping sections even when only the game rows need updating.
+    markers = (LAUNCHER_START, LAUNCHER_END, START, END)
+    if any(text.count(marker) != 1 for marker in markers):
+        raise ValueError("Expected exactly one of each download marker")
+    launcher_start, launcher_end, start, end = map(text.index, markers)
+    if not launcher_start < launcher_end < start < end:
+        raise ValueError("Download markers out of order")
+    text = text[:start] + "\n\n".join([START, *rows, END]) + text[end + len(END):]
+    if launcher is not None:
+        text = (text[:launcher_start] + "\n\n".join([LAUNCHER_START, launcher, LAUNCHER_END])
+                + text[launcher_end + len(LAUNCHER_END):])
+    return text
 
 
-def api(path, method="GET", payload=None):
+def api(path, method="GET", payload=None, *, repo=REPO):
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "halo-3-reloaded-readme",
                "X-GitHub-Api-Version": "2026-03-10"}
     if token := os.getenv("GITHUB_TOKEN"):
@@ -81,7 +129,7 @@ def api(path, method="GET", payload=None):
     if payload is not None:
         headers["Content-Type"] = "application/json"
         data = json.dumps(payload).encode()
-    request = Request(f"https://api.github.com/repos/{REPO}/{path}", data=data,
+    request = Request(f"https://api.github.com/repos/{repo}/{path}", data=data,
                       headers=headers, method=method)
     with urlopen(request, timeout=30) as response:
         return None if response.status == 204 else json.load(response)
@@ -126,17 +174,17 @@ def update_master(change):
         api(f"git/refs/heads/{branch}", "DELETE")
 
 
-def refresh(rows):
+def refresh(rows, launcher=None):
     # Validate both files before writing. Each branch retains its own text and history.
     changes = []
     for branch in ("master", "beta"):
         current = api(f"contents/README.md?ref={branch}")
         text = base64.b64decode(current["content"]).decode()
-        updated = update(text, rows)
+        updated = update(text, rows, launcher)
         if updated != text:
             changes.append({
                 "branch": branch,
-                "message": "Refresh stable and beta download buttons",
+                "message": "Refresh release dates and download buttons",
                 "content": base64.b64encode(updated.encode()).decode(),
                 "sha": current["sha"],  # Reject a concurrent edit instead of overwriting it.
             })
@@ -157,7 +205,8 @@ if __name__ == "__main__":
     if args.apply and (not os.getenv("GITHUB_TOKEN") or os.getenv("GITHUB_REPOSITORY") != REPO):
         parser.error("--apply is reserved for the repository workflow")
     rows = download_rows(releases())
+    launcher = launcher_info()
     if args.apply:
-        refresh(rows)
+        refresh(rows, launcher)
     else:
-        print("\n\n".join(rows))
+        print("\n\n".join(([launcher] if launcher else []) + rows))

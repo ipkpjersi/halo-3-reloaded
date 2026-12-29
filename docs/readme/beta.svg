@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="800" height="64" viewBox="0 0 800 64">
+  <title>BETA</title>
+  <defs>
+    <linearGradient id="panel" x2="0" y2="1">
+      <stop stop-color="#513412"/>
+      <stop offset="1" stop-color="#2d1c11"/>
+    </linearGradient>
+    <linearGradient id="trace">
+      <stop stop-color="#ffb451" stop-opacity=".45"/>
+      <stop offset=".55" stop-color="#ffb451" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#ffb451" stop-opacity=".8"/>
+    </linearGradient>
+    <g id="rail">
+      <path d="M1 48V31L12 20h47l6 6h144l9-9h31l9-9h28" fill="none" stroke="url(#trace)" stroke-width="1.5"/>
+      <path d="M5 42V32l8-8h44l6 6h151l-4 4H61l-6-6H15Z" fill="#ffb451" opacity=".18"/>
+      <path d="M1 40v-9L12 20h20M219 26l9-9h31" fill="none" stroke="#ffb451" stroke-width="2"/>
+      <path d="M20 14h16l3 3H17Zm22 0h4l3 3h-4Zm8 0h4l3 3h-4Z" fill="#ffb451" opacity=".65"/>
+      <path d="M226 30l9-9h17l-9 9Z" fill="#ffb451" opacity=".35"/>
+      <path d="M246 30l9-9h6l-9 9Zm9 0 9-9h3l-9 9Z" fill="#ffb451"/>
+    </g>
+  </defs>
+  <style>
+    @media (max-width: 560px) {
+      #label { transform-origin: 400px 24px; transform: scale(1.4); }
+    }
+  </style>
+  <g transform="translate(0 8)">
+    <use xlink:href="#rail"/>
+    <use xlink:href="#rail" transform="translate(800) scale(-1 1)"/>
+    <g id="label">
+      <path d="M288 3H512l21 21-21 21H288l-21-21Z" fill="url(#panel)" stroke="#ffb451" stroke-opacity=".85"/>
+      <path d="M303 3h-15l-21 21 13 13M497 3h15l21 21-13 13" stroke="#ffb451" stroke-width="2.5" fill="none"/>
+      <path d="M366 42h68l-5 5h-58Z" fill="#ffb451" opacity=".25"/>
+      <path d="M387 44h26l-3 3h-20Z" fill="#ffb451"/>
+      <g transform="translate(360 24)" stroke="#ffb451" stroke-width="2" fill="none"><path d="M0-12 12 0 0 12-12 0Z"/><path d="m-5 2 5-5 5 5M0 5V2" stroke-width="2.5"/></g>
+      <text x="419" y="31" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="20" font-weight="700" text-anchor="middle" letter-spacing="3" fill="#ffda94">BETA</text>
+    </g>
+  </g>
+</svg>
