@@ -169,21 +169,44 @@ PsOut ps_main(float4 sv_pos : SV_Position)
 {
     const int2 lo = int2(window_host.xy);
     const int2 hi = int2(window_host.zw);
+#ifdef __spirv__
     const int2 px = int2(sv_pos.xy);
+#else
+    // A 2x2 pixel quad already holds one neighbour on each axis. Take
+    // the signed depth differences before any lane can leave. Clamping
+    // the centre load replicates the window edge even for helper lanes.
+    const int2 px = int2(floor(sv_pos.xy));
+    const float view_dist = view_distance(clamp(px, lo, hi));
+    const float2 inner = float2(ddx_fine(view_dist), ddy_fine(view_dist));
+    const float2 parity = float2(px & 1) * 2.0f - 1.0f;
+    const bool2 second = parity * float2(ddx_fine(parity.x), ddy_fine(parity.y)) > 0.0f;
+#endif
     if (px.x < lo.x || px.x > hi.x || px.y < lo.y || px.y > hi.y)
         return plain(1.0f);
+#ifdef __spirv__
     const float view_dist = view_distance(px);
+#endif
     const float near_fade = smoothstep(k_first_person_near, k_first_person_far, view_dist);
     if (near_fade <= 0.001f)
         return plain(1.0f); // sky, or the weapon in hand
 
     // The depth slope per host pixel, on each axis from the neighbour nearer in depth (as pass 1's normal).
+#ifdef __spirv__
     const float dl = view_distance(int2(max(px.x - 1, lo.x), px.y));
     const float dr = view_distance(int2(min(px.x + 1, hi.x), px.y));
     const float du = view_distance(int2(px.x, max(px.y - 1, lo.y)));
     const float dd = view_distance(int2(px.x, min(px.y + 1, hi.y)));
     float2 slope = float2((abs(dl - view_dist) < abs(dr - view_dist)) ? (view_dist - dl) : (dr - view_dist),
                           (abs(du - view_dist) < abs(dd - view_dist)) ? (view_dist - du) : (dd - view_dist));
+#else
+    const int2 other = clamp(px + select(second, int2(1, 1), int2(-1, -1)), lo, hi);
+    const float2 outer_depth = float2(view_distance(int2(other.x, px.y)), view_distance(int2(px.x, other.y)));
+    const float2 outer_delta = outer_depth - view_dist;
+    const float2 before = select(second, inner, -outer_delta);
+    const float2 after = select(second, outer_delta, inner);
+    // Keep right/down on ties, including the two sides of a silhouette.
+    float2 slope = select(abs(before) < abs(after), before, after);
+#endif
     // a slope steeper than this is a silhouette on both sides, not a surface
     const float max_slope = view_dist * 0.05f;
     slope = clamp(slope, -max_slope, max_slope);
