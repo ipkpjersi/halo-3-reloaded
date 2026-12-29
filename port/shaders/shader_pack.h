@@ -537,6 +537,7 @@ enum e_shader_pack_xenos_flags {
     k_shader_pack_xenos_bda = 32,         /* reads or writes memory by device address (vertex fetch, memexport) */
     k_shader_pack_xenos_guest_grid_masks = 64, /* pixel shader compiled with guest-grid filtering for raster-space masks */
     k_shader_pack_xenos_display_grid_masks = 128, /* masks support custom-resolution scene targets */
+    k_shader_pack_xenos_bounded_fetch = 256, /* DXIL compute loads at most the unpack word count when supplied */
 };
 
 struct s_shader_pack_file_xenos {

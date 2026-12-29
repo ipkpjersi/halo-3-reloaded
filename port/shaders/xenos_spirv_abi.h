@@ -278,6 +278,14 @@ static inline uint32_t xe_vertex_word_count(const xe_vertex_unpack *un)
     return words;
 }
 
+/* DXIL xe_load_element honours an explicit width. With no count supplied,
+ * or an old shader that ignores it, preserve the four-word read bound. */
+static inline uint32_t xe_vertex_fetch_bytes(const xe_vertex_unpack *un, int bounded)
+{
+    const uint32_t words = (un->mode_flags >> XE_VF_DXIL_WORDS_SHIFT) & 7u;
+    return bounded && words && words < 4 ? words * 4u : 16u;
+}
+
 /* The layout of a Xenos vertex format with element flags (xe_vertex_element), as the translator's decoder used to
  * switch over them: fixed-point components low bits first, a 64-bit format's second dword its components 2-3. */
 static inline void xe_vertex_unpack_fill(uint32_t format, uint32_t flags, xe_vertex_unpack *out, float *denominator)

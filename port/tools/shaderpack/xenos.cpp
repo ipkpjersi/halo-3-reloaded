@@ -152,6 +152,10 @@ void xenos_table_row(Xenos_Tables *t, Strings *st, Microcode_Shader *s, xenos::M
     if (m->point_size) flags |= XENOS_FLAG_POINT_SIZE;
     if (m->uses_bda) flags |= XENOS_FLAG_BDA;
     if (s->stage == PS) flags |= XENOS_FLAG_GUEST_GRID_MASK | XENOS_FLAG_DISPLAY_GRID_MASK;
+    // xe_load_element reads at most the word count supplied by ABI 5 hosts.
+    // Earlier DXIL packs may read four words even for a one-word field.
+    if (opts.dxil && !opts.dxbc && !opts.glsl && m->model == xenos::Model_Compute)
+        flags |= XENOS_FLAG_BOUNDED_FETCH;
     Buf &x = t->xtable;
     x.put32((u32)s->hash);
     x.put32((u32)(s->hash >> 32));

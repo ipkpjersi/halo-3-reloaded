@@ -210,6 +210,7 @@ static const u32 XENOS_FLAG_POINT_SIZE = 16;
 static const u32 XENOS_FLAG_BDA = 32;
 static const u32 XENOS_FLAG_GUEST_GRID_MASK = 64;
 static const u32 XENOS_FLAG_DISPLAY_GRID_MASK = 128;
+static const u32 XENOS_FLAG_BOUNDED_FETCH = 256;
 
 void read_game_shaders(Microcode_Set *mc);
 void xenos_build(Microcode_Set *mc, isize maps);

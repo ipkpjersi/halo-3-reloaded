@@ -18155,7 +18155,10 @@ void xe_memexport_sync_ranges(const s_shader_pack_xenos &cs, uint64_t hash, cons
     }
 
     // Only export-backed fetches can alias a pending write. Export-backed textures are copied at a transfer
-    // boundary. emit_vfetch loads FOUR dwords per element and redirects an out-of-bounds dword load to word 0.
+    // boundary. Legacy fetches can read four dwords and redirect out-of-bounds loads to word zero.
+    // Only a marked DXIL particle kernel can prove that its last field ends inside this row.
+    const bool bounded_fetch = hash == k_particle_update && (cs.flags & k_shader_pack_xenos_bounded_fetch) &&
+                               g_gpu->caps.kind == k_gpu_backend_d3d12;
     while (read_slots) {
         const uint32_t slot = (uint32_t)__builtin_ctz(read_slots);
         read_slots &= read_slots - 1;
@@ -18163,16 +18166,18 @@ void xe_memexport_sync_ranges(const s_shader_pack_xenos &cs, uint64_t hash, cons
         const uint64_t base = (uint64_t)s.address_hi << 32 | s.address_lo;
         const uint32_t stride = s.stride_endian & 0xffff;
         bool direct = exact_indices && cs.element_count <= 31;
-        uint32_t lo = UINT32_MAX, hi = 0;
+        uint32_t lo = UINT32_MAX;
+        uint64_t hi = 0;
         for (uint32_t k = 0; direct && k < cs.element_count; ++k) {
             const auto &el = fetch.element[k];
             if (el.stream != slot) continue;
             direct = hash != k_water_factors || k < 3; // position vfetches use indices fetched from the mesh
             if (el.offset_bytes < lo) lo = el.offset_bytes;
-            if (el.offset_bytes > hi) hi = el.offset_bytes;
+            const uint64_t field_end = (uint64_t)el.offset_bytes + xe_vertex_fetch_bytes(&fetch.unpack[k], bounded_fetch);
+            if (field_end > hi) hi = field_end;
         }
         const uint64_t first = (uint64_t)draw.first * stride + lo;
-        uint64_t end = (uint64_t)draw.last * stride + hi + 16;
+        uint64_t end = (uint64_t)draw.last * stride + hi;
         if (!direct || lo == UINT32_MAX || end > UINT32_MAX) {
             sync.add(base, base + (s.size_bytes < 4 ? 4 : s.size_bytes), false);
         } else {
@@ -18316,6 +18321,7 @@ void xenos_memexport_draw(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     uint32_t linear_gamma_mask = 0;
     if (g_xe_abi6 && !xe_texture_set(draw.packet, metas, 1, &textures, &linear_gamma_mask))
         return;
+    const bool trace_layout = g_frame_trace.on && !cs_entry->xenos_compute;
     s_gpu_pipeline *pipeline = xe_compute_pipeline(cs, cs_entry);
     if (pipeline == 0)
         return;
@@ -18352,6 +18358,23 @@ void xenos_memexport_draw(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     const bool particle_update = !g_vk && export_slots && count && count <= 64 &&
                                  ((uint64_t)cs_entry->hash_hi << 32 | cs_entry->hash_lo) == k_particle_update;
     const bool particle_row = particle_update && g_gpu->caps.kind == k_gpu_backend_d3d12;
+    if (trace_layout && particle_row && cs.element_count == 11) {
+        for (uint32_t i = 0; i < cs.element_count; ++i) {
+            const auto &el = vf_ptr->element[i];
+            if (el.stream >= XE_D3D12_VERTEX_STREAMS) continue;
+            const auto &stream = vf_ptr->stream[el.stream];
+            uint32_t ea[4], step[4];
+            xe_float_register(g_shadows.vertex_float, cs, 160 + 2 * i, ea);
+            xe_float_register(g_shadows.vertex_float, cs, 161 + 2 * i, step);
+            char text[240];
+            snprintf(text, sizeof(text),
+                     "ftrace particle: field %u stream %u stride %08x offset %u format %u flags %08x words %u "
+                     "export %08x %08x %08x step %08x %08x\n", i, el.stream, stream.stride_endian,
+                     el.offset_bytes, el.format, el.flags, xe_vertex_word_count(&vf_ptr->unpack[i]),
+                     ea[1], ea[2], ea[3], step[0], step[1]);
+            port_write_error(text);
+        }
+    }
     if (!g_vk && !particle_row)
         gpu_cmd_memory_barrier(g_gpu);
     if (!xe_bind(pipeline, draw.packet, &sys, &cs, 0, vf_ptr, g_vk ? 0 : stream_views, textures, *live, vf_gen, 0,

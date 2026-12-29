@@ -19,6 +19,10 @@ int main()
         const unsigned expected = fmt == 35 || fmt == 38 ? 4 : fmt == 57 ? 3 :
             fmt == 26 || fmt == 32 || fmt == 34 || fmt == 37 ? 2 : (u.widths ? 1 : 0);
         assert(count == expected);
+        assert(xe_vertex_fetch_bytes(&u, true) == 16);
+        u.mode_flags |= count << XE_VF_DXIL_WORDS_SHIFT;
+        assert(xe_vertex_fetch_bytes(&u, false) == 16);
+        assert(xe_vertex_fetch_bytes(&u, true) == (count ? count * 4 : 16));
         for (unsigned remaining = 0; remaining <= 16; ++remaining) {
             const unsigned loaded = count < remaining / 4 ? count : remaining / 4;
             for (unsigned c = 0; c < 4; ++c) {
