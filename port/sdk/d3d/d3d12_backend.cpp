@@ -23,6 +23,7 @@
 #ifdef _WIN32
 
 #include "gpu_backend.h"
+#include "../online/lan_host.h"
 #include "../runtime/diagnostics.h"
 #include "../runtime/performance.h"
 #include "gpu_crt.h"
@@ -3041,8 +3042,10 @@ gpu_result frame_begin(s_d3d12 *d)
     }
     d->frame_index = (d->frame_index + 1u) % d->frame_count;
     s_frame &frame = d->frames[d->frame_index];
+    const auto wait_start = lan_host_microseconds();
     if (!wait_fence(d, d->frame_fence, frame.serial, "waiting for a frame slot"))
         return k_gpu_device_lost;
+    d->stats.slot_wait_us = (uint32_t)(lan_host_microseconds() - wait_start);
     refresh_memory_budget(d);
     destroy_retired(d, frame);
     buffer_pool_trim(d, false);

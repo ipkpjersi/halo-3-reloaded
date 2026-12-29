@@ -379,6 +379,7 @@ struct s_gpu_stats {
                                          of memory: the frontend gives back pipelines it does not draw with */
     /* Cached local memory sample (DXGI or Vulkan). A missing sample reports zero budget. */
     uint32_t local_used_mib, local_budget_mib, pooled_kib, gpu_upload_rings;
+    uint32_t slot_wait_us;            /* elapsed fence wait when reusing the frame slot, excluding housekeeping */
 };
 
 /* ---- memory, buffers ---- */

@@ -1,6 +1,7 @@
 // port/sdk/d3d: the Vulkan 1.3 backend (see vulkan_backend.h). Host C++: no exceptions, RTTI or dynamic
 // initializers; the C library through gpu_crt.h; Vulkan through vulkan_mini.h and the loader opened at run time.
 #include "vulkan_internal.h"
+#include "../online/lan_host.h"
 #include "../runtime/diagnostics.h"
 #include "../runtime/performance.h"
 
@@ -5590,7 +5591,9 @@ extern "C" VkResult vulkan_frame_begin(s_vulkan_backend *backend)
     s_vulkan_frame &frame = backend->frames[backend->frame_index];
     port_profile_probe fence_probe = {};
     port_profile_step(&fence_probe, pp_wait_gpu);
+    const auto wait_start = lan_host_microseconds();
     VkResult result = vk.vkWaitForFences(backend->device, 1, &frame.fence, VK_TRUE, ~0ull);
+    backend->slot_wait_us = (uint32_t)(lan_host_microseconds() - wait_start);
     port_profile_step(&fence_probe, pp_none);
     if (result != VK_SUCCESS) {
         vulkan_log(backend, "vulkan: waiting for frame %u failed: %s", backend->frame_index, vulkan_result_string(result));

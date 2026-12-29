@@ -890,7 +890,6 @@ struct s_record_queue {
     uint64_t prev_present_seq;
     alignas(64) s_jit_pacer jit;
     uint64_t jit_last_frame_serial;
-    unsigned jit_begin_wait_ns; // time spent inside gpu_frame_begin waiting for the frame slot fence
     long long jit_wake_start;   // counter when render thread released main_loop for the next frame
     long long jit_wake_counter; // target counter to wake main_loop after the current present submits
     uint32_t jit_deferred;      // 1 if the last present deferred its macOS HALO3_VULKAN_SYNC idle wait
@@ -2051,7 +2050,6 @@ void record_start()
     g_record.known_consumed = record_tail();
     g_record.jit.reset();
     g_record.jit_last_frame_serial = 0;
-    g_record.jit_begin_wait_ns = 0;
     g_record.jit_wake_start = 0;
     g_record.jit_wake_counter = 0;
     g_record.jit_deferred = 0;
@@ -2703,8 +2701,7 @@ bool begin_frame()
     }
     g_perf_active = measure;
     const auto begin_us = measure ? lan_host_microseconds() : 0;
-    const bool track_jit = __atomic_load_n(&g_record.jit_active, __ATOMIC_RELAXED) != 0;
-    const long long begun = (g_frame_trace.on || track_jit) ? frame_stats_now() : 0;
+    const long long begun = g_frame_trace.on ? frame_stats_now() : 0;
     if (gpu_frame_begin(g_gpu) != k_gpu_ok)
         return false;
     port_profile_step(&g_profile_commands, pp_commands);
@@ -2712,22 +2709,11 @@ bool begin_frame()
         if (!g_perf_frame.begun) g_perf_frame.begun = begin_us;
         g_perf_frame.begin_us += (unsigned)(lan_host_microseconds() - begin_us);
     }
-    if (begun != 0) {
-        const long long ended = frame_stats_now();
-        if (g_frame_trace.on) {
-            if (!g_frame_trace.first_begin)
-                g_frame_trace.first_begin = begun;
-            g_frame_trace.frame_begun = begun;
-            g_frame_trace.begin_ms = frame_stats_ms(begun, ended);
-        }
-        if (track_jit && ended > begun) {
-            const double ns = frame_stats_ms(begun, ended) * 1.0e6;
-            g_record.jit_begin_wait_ns = ns > 2.0e8 ? 200000000u : (unsigned)ns;
-        } else {
-            g_record.jit_begin_wait_ns = 0;
-        }
-    } else {
-        g_record.jit_begin_wait_ns = 0;
+    if (begun) {
+        if (!g_frame_trace.first_begin)
+            g_frame_trace.first_begin = begun;
+        g_frame_trace.frame_begun = begun;
+        g_frame_trace.begin_ms = frame_stats_ms(begun, frame_stats_now());
     }
     g_frame_open = 1;
     __atomic_store_n(&g_frame_thread, (uint32_t)GetCurrentThreadId(), __ATOMIC_RELAXED);
@@ -10942,6 +10928,10 @@ static gpu_result submit_present_frame(bool readback)
         s_gpu_stats stats = {};
         gpu_get_stats(g_gpu, &stats);
         const unsigned gpu_ns = stats.gpu_frame_ms > 0.0f ? (unsigned)(stats.gpu_frame_ms * 1.0e6f) : 0u;
+        // Reading timestamps, retiring images and resetting the command buffer
+        // are CPU work. Only the frame slot fence signals GPU back pressure.
+        const unsigned begin_wait_ns = stats.slot_wait_us < s_jit_pacer::max_sample_ns / 1000u
+                                           ? stats.slot_wait_us * 1000u : 0u;
         if (deferred) {
             if (prev_deferred) {
                 const unsigned sub_tot_ns = t_submit > t_ready ? jit_ticks_to_ns(t_submit - t_ready) : 0u;
@@ -10964,7 +10954,6 @@ static gpu_result submit_present_frame(bool readback)
             g_record.jit.delay_ns = 0;
             g_record.jit.valid = false;
         } else {
-            const unsigned begin_wait_ns = g_record.jit_begin_wait_ns;
             const unsigned cpu_submit_ns = (wake_start > 0 && t_submit > wake_start)
                                                ? jit_ticks_to_ns(t_submit - wake_start)
                                                : cpu_ready_ns;
@@ -10979,7 +10968,7 @@ static gpu_result submit_present_frame(bool readback)
             auto &s = g_frame_stats;
             ++s.paced_frames;
             s.cpu_ready_ns += cpu_ready_ns;
-            s.begin_wait_ns += g_record.jit_begin_wait_ns;
+            s.begin_wait_ns += begin_wait_ns;
             s.pacing_delay_ns += delay_ns;
         }
         __atomic_store_n(&g_record.jit_deferred, (uint32_t)deferred, __ATOMIC_RELEASE);
