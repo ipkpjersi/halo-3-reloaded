@@ -81,6 +81,7 @@ struct s_vulkan_gpu_pass_span {
     const char *kind;
     uint32_t w, h, fmt, draws;
     uint32_t q_begin, q_end;
+    uint32_t invocation_query; /* slot + 1, zero for non-rendering or unsampled spans */
 };
 
 struct s_vulkan_frame {
@@ -110,6 +111,9 @@ struct s_vulkan_frame {
     uint32_t timestamps_written;         /* the slot's last recording wrote them */
     uint32_t pass_trace_next_query;      /* next timestamp query index when HALO3_GPU_PASS_TRACE is on */
     uint32_t pass_trace_span_count;
+    VkQueryPool invocation_pool;
+    uint32_t invocation_count;
+    bool sample_invocations;
     bool trace_passes, trace_full, trace_overflow, trace_upgrade_attempted;
     struct s_vulkan_gpu_pass_span *pass_trace_spans; /* allocated only when HALO3_GPU_PASS_TRACE is on */
     struct s_vulkan_staging_page staging_ring;
@@ -445,6 +449,7 @@ struct s_vulkan_backend {
     uint32_t storage_write_without_format; /* shaderStorageImageWriteWithoutFormat is on (vulkan_cmd_convert_pwl) */
     uint32_t storage_extended_formats; /* shaderStorageImageExtendedFormats is on (RG16F storage image) */
     uint32_t occlusion_precise;          /* occlusionQueryPrecise is on: exact sample counts */
+    bool trace_invocations;              /* opt-in campaign pass diagnostics */
     uint32_t frame_serial;               /* recordings begun (vulkan_frame_begin) */
     uint32_t loss_reported;
     uint32_t buffer_addresses; /* with checkpoints: every buffer's device address is logged (vulkan: buffer ...) */
