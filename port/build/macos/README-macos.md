@@ -38,6 +38,26 @@ This developer build adapts [@carrapido's native Metal renderer](https://github.
 and [tessellated water](https://github.com/summers-aaron/halo-3/pull/125). It requires Metal 3, unified memory
 and tier 2 argument buffers. The regular Intel and Apple silicon builds still use MoltenVK.
 
+### Isolated test
+
+Use an Apple silicon Mac with a case-sensitive checkout and the build tools above. These commands use
+the extracted disc path saved by the installed Mac app. To choose a different disc, supply the extracted
+folder after `prepare`. The preparation step requires `spirv-cross` on PATH (`brew install spirv-cross`).
+
+```sh
+python3 port/build/macos/metal_test.py check
+python3 port/build/macos/metal_test.py prepare
+python3 port/build/macos/metal_test.py run
+```
+
+`check` checks only the renderer and shader sources against the Apple SDK. `prepare` includes that check,
+builds with one job and prepares the Metal shaders without launching the game. `run` starts a manual
+test with Vulkan fallback disabled. Check the menu and gameplay, then quit normally. The runner verifies
+the Metal startup message and presented frames. Each run has a separate log and frame CSV under
+`build-pc/macos/metal-test/`, alongside the test data, configuration and pipeline cache.
+
+### Manual build with fallback
+
 Follow the build prerequisites above and keep the usual MoltenVK library and shader pack for fallback.
 Install the SPIRV-Cross command line tool (`brew install spirv-cross`) and make sure `spirv-cross` is on
 `PATH`. Use the same disc and optional `HALO3_DLC` as for the regular setup.
