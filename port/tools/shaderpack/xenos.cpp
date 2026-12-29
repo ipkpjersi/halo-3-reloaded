@@ -54,10 +54,15 @@ static void xenos_worker(Xenos_Pool *pool) {
     for (;;) {
         isize i = atomic_add(&pool->next, (isize)1);
         if (i >= total) break;
+        Xenos_Result &out = pool->results[i];
         Microcode_Shader *s = &pool->set->shaders[i];
         xenos::Result r = xenos::translate_shader(s->object.slice(), s->ucode.slice(), xenos_stage(s->stage), opts.xenos_abi, guest_grid(s));
-        Xenos_Result &out = pool->results[i];
-        if (r.error.n == 0) out.code = share_spirv(&shared_words, &r.words);
+        if (r.error.n == 0 && r.words.len != 0) {
+            out.code = share_spirv(&shared_words, &r.words);
+        } else {
+            // Preserve the empty-input hash. Failed translations never reach grouping.
+            out.code = spirv_code({});
+        }
         out.meta = r.meta;
         out.error = r.error.n > 0 ? str_clone(r.error) : Str{};
         if (opts.progress && total > 0) {

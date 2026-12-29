@@ -115,6 +115,8 @@ int main() {
         validation();
     }
     collide = false;
+    Spirv_Code empty = spirv_code({});
+    assert(empty.bytes.len == 0 && empty.hash == fnv64a(nullptr, 0));
     unique_only();
     printf("8 inputs: Vulkan grouping %zu -> %zu bytes hashed, HLSL validation %zu -> %zu\n",
            2 * sizeof(input), sizeof(input), sizeof(input), 3 * sizeof(input[0]));

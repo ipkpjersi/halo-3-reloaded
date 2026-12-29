@@ -18,7 +18,6 @@ static inline Spirv_Code spirv_code(Slice<u32> words) {
 // Retain the hash alongside the immutable bytes for final grouping across workers.
 static inline Spirv_Code share_spirv(Map<u64, Slice<u8>> *shared, Array<u32> *words) {
     Spirv_Code code = spirv_code(words->slice());
-    if (code.bytes.len == 0) return code;
     Slice<u8> *prior = shared->find(code.hash);
     if (!prior) {
         shared->set(code.hash, code.bytes);
