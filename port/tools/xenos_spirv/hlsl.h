@@ -26,6 +26,7 @@ struct H {
     bool dxil; // DXBC and GLSL consume the original HLSL patterns.
     bool foliage_albedo;
     bool particle_layout;
+    bool particle_address;
     Str foliage_sample;
     bool reg_array; // aL-relative temp addressing: `float4 r[64]`, else r0..rN
     Map<u32, u32> int_defs;
