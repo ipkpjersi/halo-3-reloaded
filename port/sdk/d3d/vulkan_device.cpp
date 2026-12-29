@@ -17,6 +17,7 @@
 
 #include "gpu_backend.h"
 #ifdef _WIN32
+#include "d3d12_ao.h"
 #include "d3d12_particles.h"
 #include "d3d12_present.h"
 #endif
@@ -750,6 +751,7 @@ struct s_frame_stats {
     uint32_t paced_frames;
     uint64_t cpu_ready_ns, begin_wait_ns, pacing_delay_ns;
     uint32_t float_exchanges, float_restores, bloom_overwrites, shadow_exchanges;
+    uint32_t ao_started, ao_matched;
     float *intervals;            // [g_frame_stats_window] milliseconds
 };
 s_frame_stats g_frame_stats;
@@ -2318,6 +2320,12 @@ void frame_stats_present_begin(long long now)
                  g_vk ? "Vulkan" : "DX12", s.float_exchanges, s.float_restores, s.bloom_overwrites);
         port_write_error(text);
         s.float_exchanges = s.float_restores = s.bloom_overwrites = 0;
+        if (s.ao_started) {
+            snprintf(text, sizeof(text), "frame stats: DX12 early AO %u matches in %u attempts\n",
+                     s.ao_matched, s.ao_started);
+            port_write_error(text);
+            s.ao_started = s.ao_matched = 0;
+        }
     }
     if (s.shadow_exchanges) {
         snprintf(text, sizeof(text), "frame stats: %u whole shadow maps handed to textures\n", s.shadow_exchanges);
@@ -2363,6 +2371,16 @@ struct s_scratch_image {
 s_scratch_image g_resolve_scratch[8];
 s_scratch_image g_aa_scratch, g_aa_edges, g_aa_weights; // port_vk_apply_antialiasing's result, SMAA edges and weights
 s_scratch_image g_ao_scratch; // port_vk_draw_ao_shadow's half-resolution visibility
+#ifdef _WIN32
+// Projection and window parameters generally stay fixed as the camera
+// moves. Only predict these constants. Always trace this frame's depth.
+struct s_ao_prediction {
+    s_gpu_image *depth;
+    uint32_t frame, started;
+    float params[GPU_AO_SHADOW_PARAMETERS_SIZE / sizeof(float)];
+};
+s_ao_prediction g_ao_prediction;
+#endif
 uint32_t g_pcss_armed;
 float g_pcss_params[36];
 uint32_t g_display_gamma[4u * 257u]; // GPU_DISPLAY_GAMMA_RAMP_SIZE: header (.x the mode), table[256]
@@ -2751,6 +2769,37 @@ void *ring_alloc_after(uint32_t size, uint32_t alignment, uint32_t minimum, uint
 }
 
 s_gpu_buffer *ring_buffer() { return g_rings[gpu_frame_index(g_gpu)].buffer; }
+
+#ifdef _WIN32
+// Start after the scene depth resolve, before static lighting and shadows.
+// Do not touch the guest's targets, change an active pass or split a ring
+// for speculative work. Split screens and partial resolves stay inline.
+void start_ao_after_resolve(s_gpu_image *depth, uint32_t w, uint32_t h)
+{
+    auto &p = g_ao_prediction;
+    if (!depth || depth != p.depth || !p.frame || p.frame + 1u != g_frame_serial ||
+        p.started || !g_frame_open || !g_ao_scratch.image || g_gpu->caps.kind != k_gpu_backend_d3d12 ||
+        p.params[4] != 0 || p.params[5] != 0 || p.params[6] != p.params[36] || p.params[7] != p.params[37] ||
+        p.params[36] != (float)(w - 1u) || p.params[37] != (float)(h - 1u) ||
+        g_ao_scratch.width != (w + 1u) / 2u || g_ao_scratch.height != (h + 1u) / 2u ||
+        gpu_rendering(g_gpu, 0, 0) || g_rings[gpu_frame_index(g_gpu)].cursor + 512u > g_ring_size)
+        return;
+    s_gpu_image_desc desc = {};
+    gpu_image_get_desc(g_gpu, depth, &desc);
+    if (desc.width != w || desc.height != h || desc.format != k_gpu_format_d32_sfloat_s8_uint)
+        return;
+    uint32_t offset = 0;
+    void *data = ring_alloc(sizeof(p.params), 256u, &offset);
+    if (!data)
+        return;
+    memcpy(data, p.params, sizeof(p.params));
+    if (gpu_cmd_dispatch_ao_raw(g_gpu, depth, g_ao_scratch.image, ring_buffer(), offset,
+                                g_ao_scratch.width, g_ao_scratch.height)) {
+        p.started = g_frame_serial;
+        if (g_frame_stats_window) ++g_frame_stats.ao_started;
+    }
+}
+#endif
 
 template<uint32_t N>
 inline void copy_upload_part(uint8_t *&dst, const uint8_t *&src)
@@ -7648,6 +7697,9 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
         gpu_image_destroy(g_gpu, scratch.image);
         scratch = s_scratch_image();
     }
+#ifdef _WIN32
+    g_ao_prediction = {};
+#endif
     s_scratch_image *aa_slots[4] = { &g_aa_scratch, &g_aa_edges, &g_aa_weights, &g_ao_scratch };
     for (int i = 0; i < 4; i++) {
         if (aa_slots[i]->image != 0)
@@ -8130,6 +8182,9 @@ void PORT_MS_ABI port_vk_resize_back_buffer(unsigned int width, unsigned int hei
             gpu_image_destroy(g_gpu, scratch.image);
         scratch = s_scratch_image();
     }
+#ifdef _WIN32
+    g_ao_prediction = {};
+#endif
     s_scratch_image *aa_slots[4] = { &g_aa_scratch, &g_aa_edges, &g_aa_weights, &g_ao_scratch };
     for (int i = 0; i < 4; i++) {
         if (aa_slots[i]->image != 0)
@@ -10312,9 +10367,14 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                         logical_sync(source);
                         materialize_target_contents(source);
                         const bool at_origin = !fill && !x0 && !y0 && !dest_x && !dest_y;
-                        if (!at_origin || !hand_over_shadow_map(source, entry, hw, hh))
+                        if (!at_origin || !hand_over_shadow_map(source, entry, hw, hh)) {
                             gpu_cmd_copy_depth(g_gpu, source->image, x0 * n, y0 * n, hw, hh, entry->image,
                                                (int)dest_x * n, (int)dest_y * n);
+#ifdef _WIN32
+                            if (at_origin)
+                                start_ao_after_resolve(entry->image, hw, hh);
+#endif
+                        }
                         for (uint32_t i = 0; i < fill; i++) {
                             const int f = (int)fill, sx = x0 * n, sy = y0 * n, dx = (int)dest_x * n, dy = (int)dest_y * n;
                             gpu_cmd_copy_depth(g_gpu, source->image, sx + f, sy, 1, hh, entry->image, dx + (int)i, dy);
@@ -19776,10 +19836,10 @@ void PORT_MS_ABI port_vk_draw_ao_shadow(const s_port_vk_draw *draw, const float 
             return;
 
         uint32_t ao_offset = 0;
-        float *ub = (float *)ring_alloc(GPU_AO_SHADOW_PARAMETERS_SIZE, 256u, &ao_offset);
-        if (ub == 0)
+        void *upload = ring_alloc(GPU_AO_SHADOW_PARAMETERS_SIZE, 256u, &ao_offset);
+        if (upload == 0)
             return;
-
+        float ub[GPU_AO_SHADOW_PARAMETERS_SIZE / sizeof(float)];
         const uint32_t ss = bound_res_scale();
         const float ss_f = (float)(ss != 0 ? ss : 1u);
         memcpy(ub, c.params, 32u * sizeof(float));
@@ -19798,11 +19858,25 @@ void PORT_MS_ABI port_vk_draw_ao_shadow(const s_port_vk_draw *draw, const float 
         ub[7] = clamp_to((c.params[3] - ub[35]) * ss_f - 1.0f, ub[37]);
         ub[38] = (float)half_w;
         ub[39] = (float)half_h;
+        memcpy(upload, ub, sizeof(ub));
 
         // Pass 1: half-resolution ambient occlusion from the scene depth (compute).
         if (gpu_rendering(g_gpu, 0, 0))
             end_pass();
-        if (gpu_cmd_dispatch_ao_raw(g_gpu, depth_img, ao_buf, ring_buffer(), ao_offset, half_w, half_h) == 0)
+        bool ready = false;
+#ifdef _WIN32
+        if (g_gpu->caps.kind == k_gpu_backend_d3d12) {
+            auto &p = g_ao_prediction;
+            ready = p.started && p.started == g_frame_serial && p.depth == depth_img &&
+                    memcmp(ub, p.params, sizeof(ub)) == 0 && d3d12_gpu_ao_current(g_gpu, depth_img, ao_buf);
+            if (ready && g_frame_stats_window) ++g_frame_stats.ao_matched;
+            p.started = 0;
+            p.frame = g_frame_serial;
+            p.depth = depth_img;
+            memcpy(p.params, ub, sizeof(ub));
+        }
+#endif
+        if (!ready && gpu_cmd_dispatch_ao_raw(g_gpu, depth_img, ao_buf, ring_buffer(), ao_offset, half_w, half_h) == 0)
             return;
         clear_pass_attachments();
 
