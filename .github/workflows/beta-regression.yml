@@ -100,6 +100,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B port/tools/tests/shadow_handover.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B port/tools/tests/object_lighting.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           clang++ -std=c++17 -Wall -Wextra -Werror port/tools/tests/variable_refresh.cpp -o variable_refresh.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\variable_refresh.exe

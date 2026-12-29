@@ -32,6 +32,7 @@ struct object_render_state
 #ifdef HALO3_64BIT
     unsigned long last_access_frame;
     unsigned long sample_milliseconds; // when the light was last sampled (object_refresh_lighting)
+    bool lighting_at_rest;
 #endif
 };
 
