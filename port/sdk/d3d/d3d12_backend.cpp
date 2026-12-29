@@ -4528,8 +4528,7 @@ s_pso_entry *helper_pso(s_d3d12 *d, uint32_t helper, const char *name)
     return d->helpers[helper];
 }
 
-// One helper dispatch over the destination's storage view. The depth
-// search in deferred_ao_raw.hlsl uses smaller groups than the blits.
+// One helper dispatch: 8x8 groups over width x height of the destination's storage view.
 bool helper_pass(s_d3d12 *d, uint32_t helper, const char *name, s_image *source, const s_view *t0, const s_view *t1,
                  s_image *destination, D3D12_GPU_VIRTUAL_ADDRESS constants, uint32_t width, uint32_t height)
 {
@@ -4569,8 +4568,7 @@ bool helper_pass(s_d3d12 *d, uint32_t helper, const char *name, s_image *source,
     table.ptr = view_heap_gpu(d, base);
     list->lpVtbl->SetComputeRootDescriptorTable(list, 0, table);
     list->lpVtbl->SetComputeRootConstantBufferView(list, 1, constants != 0 ? constants : d->zero_buffer->address);
-    const uint32_t rows = helper == k_helper_ao_raw ? 4u : 8u;
-    list->lpVtbl->Dispatch(list, (width + 7u) / 8u, (height + rows - 1u) / rows, 1);
+    list->lpVtbl->Dispatch(list, (width + 7u) / 8u, (height + 7u) / 8u, 1);
     return true;
 }
 
