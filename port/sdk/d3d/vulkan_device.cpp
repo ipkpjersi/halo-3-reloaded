@@ -2018,8 +2018,15 @@ int record_poll_query(const void *key, uint32_t *samples)
 
 void record_start()
 {
-    const char *setting = getenv("HALO3_VK_THREAD");
-    if (!g_vk || (setting && strcmp(setting, "0") == 0)) return;
+    if (g_vk) {
+        const char *setting = getenv("HALO3_VK_THREAD");
+        if (setting && strcmp(setting, "0") == 0) return;
+    } else {
+        // Exercise the same single-writer command stream on the offline DX12 probe.
+        const char *setting = getenv("HALO3_DX12_RECORD");
+        if (g_gpu->caps.kind != k_gpu_backend_d3d12 || !setting || strcmp(setting, "1") != 0 ||
+            !getenv("HALO3_PROBE_MAP")) return;
+    }
     g_record.monitor = port_gpu_monitor_create();
     g_record.slabs[0] = (uint8_t *)malloc(k_record_slab_size);
     g_record.slabs[1] = (uint8_t *)malloc(k_record_slab_size);
@@ -2061,9 +2068,10 @@ void record_start()
         g_record.slabs[0] = nullptr;
         g_record.slabs[1] = nullptr;
         g_record.slab = nullptr;
-        port_write_error("Vulkan recording worker unavailable, using synchronous recording\n");
+        port_write_error("GPU recording worker unavailable, using synchronous recording\n");
         return;
     }
+    if (!g_vk) port_write_error("d3d12: recording worker enabled with synchronous present\n");
     __atomic_fetch_and(&g_record_clients, ~k_record_closing, __ATOMIC_RELEASE);
     g_live_shadows = g_shadows;
     g_record_source = nullptr;
@@ -10895,6 +10903,9 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
                 g_record.texture_reads = nullptr;
             }
             if (g_record.trace) record_trace("submit-post", seq, 0, 0, frame_stats_now());
+            // Overlap translation with scene construction only. Keep the DX12
+            // present, frame accounting and input boundary on the same frame.
+            if (!g_vk) record_wait(seq, "present");
             return;
         }
         record_wait(record_head(), "present-drain");
