@@ -16341,6 +16341,7 @@ struct s_xe_library {
     uint32_t status;               // e_xe_library_status (atomic; changed under g_prewarm.monitor)
     uint32_t worker;               // compiled on a worker
     uint32_t urgent;               // in g_prewarm.urgent (under the monitor)
+    float worker_ms;               // published with status, for first-use compute traces
     gpu_pipeline_handle handle;
 };
 
@@ -16540,6 +16541,7 @@ void xe_library_finish(s_xe_library *library, gpu_pipeline_handle handle, bool w
     prewarm_lock();
     library->handle = handle;
     library->worker = worker ? 1u : 0u;
+    library->worker_ms = (float)ms;
     __atomic_store_n(&library->status, handle != GPU_NULL_HANDLE ? (uint32_t)k_xe_library_ready : (uint32_t)k_xe_library_failed,
                      __ATOMIC_RELEASE);
     if (handle == GPU_NULL_HANDLE)
@@ -17364,6 +17366,9 @@ void xe_replay_promote(uint32_t xenos)
     prewarm_unlock();
 }
 
+constexpr uint64_t k_particle_update = 0x9b47717aa6a9df19ull, k_particle_spawn = 0xc9c5cf035d1f7f5bull;
+constexpr uint64_t k_water_factors = 0x18c3b2dc019d7b74ull;
+
 void xe_key_cache_load()
 {
     g_xe_key_pack = xe_key_pack_signature();
@@ -17437,11 +17442,32 @@ void xe_key_cache_load()
              g_xe_libraries_on ? "GPL" : "monolithic");
     device_log_text(summary);
     // First-use compute exports must never be skipped, even without matching keys.
+    // The urgent queue is a stack and the pack is sorted by hash. On DX12
+    // the expensive particle update and the first water draw can otherwise
+    // wait behind several unrelated compiles on a single worker. Queue these
+    // last, before starting the workers. Use physical hashes across packs.
+    uint32_t update = SHADER_PACK_NOT_FOUND, spawn = SHADER_PACK_NOT_FOUND, water = SHADER_PACK_NOT_FOUND;
+    if (g_gpu->caps.kind == k_gpu_backend_d3d12) {
+        auto compute = [](uint64_t hash) {
+            s_shader_pack_xenos meta;
+            const uint32_t i = shader_pack_find_xenos(g_pack, k_shader_pack_stage_vertex,
+                                                       (uint32_t)hash, (uint32_t)(hash >> 32), &meta);
+            return i != SHADER_PACK_NOT_FOUND && meta.model == k_shader_pack_xenos_compute ? i : SHADER_PACK_NOT_FOUND;
+        };
+        update = compute(k_particle_update);
+        spawn = compute(k_particle_spawn);
+        water = compute(k_water_factors);
+    }
     for (uint32_t i = 0; i < shader_pack_xenos_count(g_pack); i++) {
+        if (i == update || i == spawn || i == water)
+            continue;
         s_shader_pack_xenos shader;
         if (shader_pack_get_xenos(g_pack, i, &shader) && shader.model == k_shader_pack_xenos_compute)
             xe_prewarm_shader(i);
     }
+    if (water != SHADER_PACK_NOT_FOUND) xe_prewarm_shader(water);
+    if (spawn != SHADER_PACK_NOT_FOUND) xe_prewarm_shader(spawn);
+    if (update != SHADER_PACK_NOT_FOUND) xe_prewarm_shader(update);
     free(file);
     xe_replay_index_shaders();
     // OpenGL: only the keys of shaders the game registers (the loading map's). A program is compiled from text and its
@@ -17995,10 +18021,8 @@ bool xe_export_integer(uint32_t bits, uint32_t &out)
 struct s_xe_export_layout {
     uint32_t reg, fields, strip_reg, elements_per_record, written_elements;
 };
-constexpr uint64_t k_particle_update = 0x9b47717aa6a9df19ull, k_particle_spawn = 0xc9c5cf035d1f7f5bull;
 constexpr uint64_t k_contrail_update = 0x3f0ab54fbec0fde7ull, k_contrail_spawn = 0x453ed24449943f70ull;
 constexpr uint64_t k_ripple_update = 0x452e7dccb42eff4full, k_ripple_add = 0x50c621c196fee6e5ull;
-constexpr uint64_t k_water_factors = 0x18c3b2dc019d7b74ull;
 
 s_xe_export_layout xe_export_layout(uint64_t hash)
 {
@@ -18237,6 +18261,7 @@ s_gpu_pipeline *xe_compute_pipeline(const s_shader_pack_xenos &cs, s_shader_entr
             return shader->xenos_compute = g_xe_compute.items[i].pipeline;
     s_xe_library *library = xe_library(k_xe_part_compute, cs.module_index, 0, 0, 0);
     const long long started = pipeline_stats_begin();
+    const long long first_use = g_frame_trace.on ? frame_stats_now() : 0;
     // the library's handle becomes the pipeline's (it owns it from now on)
     gpu_pipeline_handle handle = xe_library_get(library);
     s_gpu_pipeline *pipeline = gpu_pipeline_adopt(g_gpu, handle, g_xe_layout, k_gpu_bind_compute);
@@ -18245,6 +18270,12 @@ s_gpu_pipeline *xe_compute_pipeline(const s_shader_pack_xenos &cs, s_shader_entr
     if (pipeline == 0 && handle != GPU_NULL_HANDLE)
         gpu_pipeline_library_destroy(g_gpu, handle);
     pipeline_stats_end(started);
+    if (first_use && library) {
+        char text[160];
+        snprintf(text, sizeof(text), "ftrace compute: frame %u module %u worker %.2f ms first use %.2f ms\n",
+                 g_presented, cs.module_index, library->worker_ms, frame_stats_ms(first_use, frame_stats_now()));
+        port_write_error(text);
+    }
     if (s_compute_entry *entry = g_xe_compute.push()) {
         entry->shader_index = cs.module_index;
         entry->pipeline = pipeline;
