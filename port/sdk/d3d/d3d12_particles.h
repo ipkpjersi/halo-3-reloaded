@@ -41,6 +41,21 @@ struct batch {
     span writes[256];
     uint32_t count;
 
+    // The last refresh made the whole snapshot current. Between refreshes
+    // only these writes can have made it stale. Include any gaps so one
+    // CopyBufferRegion restores the invariant for arbitrary later reads.
+    span refresh(uint32_t size) const
+    {
+        if (!count || count > sizeof(writes) / sizeof(writes[0])) return {0, size};
+        span dirty = {size, 0};
+        for (uint32_t i = 0; i < count; ++i) {
+            if (writes[i].first >= writes[i].end || writes[i].end > size) return {0, size};
+            if (writes[i].first < dirty.first) dirty.first = writes[i].first;
+            if (writes[i].end > dirty.end) dirty.end = writes[i].end;
+        }
+        return dirty;
+    }
+
     bool independent(access next) const
     {
         if (!next.valid() || count >= sizeof(writes) / sizeof(writes[0])) return false;

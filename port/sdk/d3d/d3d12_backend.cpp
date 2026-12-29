@@ -555,7 +555,8 @@ struct s_d3d12 {
     // A non-null source means the batch's global UAV barrier is still queued.
     s_buffer *particle_source, *particle_copy;
     dx12_particles::batch particles;
-    uint32_t particle_rows, particle_shared;
+    uint32_t particle_rows, particle_shared, particle_refreshes;
+    uint64_t particle_saved_bytes;
     // rendering
     uint32_t rendering, rendering_width, rendering_height;
     s_image *colors[GPU_MAX_COLOR_ATTACHMENTS];
@@ -6494,6 +6495,9 @@ void backend_destroy(s_d3d12 *d)
         return;
     if (d->particle_rows)
         log_text(d, "d3d12: particle rows sharing a snapshot: %u of %u", d->particle_shared, d->particle_rows);
+    if (d->particle_refreshes)
+        log_text(d, "d3d12: partial particle snapshot refreshes: %u, %llu KiB avoided",
+                 d->particle_refreshes, (unsigned long long)(d->particle_saved_bytes >> 10));
     if (d->heaps_created)
         log_text(d, "d3d12: placed %u buffers and %u images in %u heaps",
                  d->placed_buffers, d->placed_images, d->heaps_created);
@@ -6660,18 +6664,26 @@ extern "C" void d3d12_gpu_dispatch_particles(s_gpu_backend *gpu)
 
     // Nothing that consumes our result has run while the sole pending
     // barrier is ours. Move it past the next row only if it is independent.
-    const bool reuse = d->particle_source == source && d->particle_copy == read.copy &&
-                       d->uavs_ordered && d->barriers.count == 1 && d->particles.independent(row);
+    const bool continuous = d->particle_source == source && d->particle_copy == read.copy &&
+                            d->uavs_ordered && d->barriers.count == 1;
+    const bool reuse = continuous && d->particles.independent(row);
     if (reuse) {
         --d->barriers.count;
         d->particle_source = nullptr;
         d->uavs_ordered = false;
     } else {
+        // A dependency still needs the barrier and an up-to-date snapshot.
+        // Capture the dirty extent before flushing the barrier ends the batch.
+        const auto dirty = continuous ? d->particles.refresh(source->allocated)
+                                      : dx12_particles::span{0, source->allocated};
         op_cmd_memory_barrier(gpu);
         d->particles.count = 0;
-        // Subsequent rows can be anywhere in the pool, including before this one.
-        read.first = 0;
-        read.end = source->allocated;
+        read.first = dirty.first;
+        read.end = dirty.end;
+        if (dirty.end - dirty.first < source->allocated) {
+            ++d->particle_refreshes;
+            d->particle_saved_bytes += source->allocated - (dirty.end - dirty.first);
+        }
     }
     if (!dispatch(d, 1, 1, 1, reuse)) {
         op_cmd_memory_barrier(gpu); // restore ordering even if binding failed
