@@ -18,6 +18,7 @@
 // it). DXC runs through dxil_spawn (spawn.cpp).
 #define TOOL_LIBRARY // shaderpack's entry point is in main.cpp
 #include "shaderpack.h"
+#include "spirv_modules.h"
 
 static const u32 DXIL_PACK_VERSION = 4;
 static const u32 DXIL_HEADER_SIZE = 116;
@@ -37,7 +38,6 @@ struct Dxil_Result {
     Str profile;
     xenos::Meta meta;
     Str error;
-    isize spv_module;
     isize module;
 };
 
@@ -350,27 +350,16 @@ void dxil_build(Microcode_Set *mc, isize maps) {
 
     // modules: the translated shaders deduplicated by source, which must group them as the SPIR-V modules do
     Modules modules = {};
-    Map<u64, Array<isize>> spv_index = {};
-    Array<Slice<u8>> spv_codes = {};
+    Spirv_Validation spv = {};
     for (isize i = 0; i < n; i++) {
         Dxil_Result &r = pool.results[i];
         r.module = modules.add(r.text, r.profile, S("main"), afmt("%s %016x", r.profile, mc->shaders[i].hash));
-        Slice<u8> code = Slice<u8>{(u8 *)r.spirv.data, r.spirv.len * 4};
-        u64 hs = fnv64a(code.data, (size_t)code.len);
-        r.spv_module = -1;
-        if (Array<isize> *l = spv_index.find(hs)) {
-            for (isize mi : *l)
-                if (slice_equal(spv_codes[mi].data, spv_codes[mi].len, code.data, code.len)) r.spv_module = mi;
-        }
-        if (r.spv_module < 0) {
-            r.spv_module = spv_codes.len;
-            spv_codes.push(code);
-            spv_index[hs].push(r.spv_module);
-        }
-        if (r.spv_module != r.module)
+        isize spv_module = spv.add(r.spirv.slice(), r.module);
+        if (spv_module != r.module)
             fail("shader %016x: HLSL module %d, SPIR-V module %d (the backends group the shaders differently)", mc->shaders[i].hash,
-                 r.module, r.spv_module);
+                 r.module, spv_module);
     }
+    spv.free_all();
     isize translated = modules.list.len;
     isize tess_vs = modules.add(glsl ? glsl_helper_tess_vs() : xenos::hlsl_helper_tess_vs(), S("vs_6_0"), S("main"), S("tessellation VS"));
     // (shader model 4.0 has no hull shader: the slot repeats the vertex shader, and the device draws grids)

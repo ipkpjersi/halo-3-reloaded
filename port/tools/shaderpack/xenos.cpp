@@ -13,16 +13,16 @@
 // entry overlays and descriptor keys (ABI 6 only) | string table | blob (one zlib stream per unique module).
 #define TOOL_LIBRARY // shaderpack's entry point is in main.cpp
 #include "shaderpack.h"
+#include "spirv_modules.h"
 
 static const u32 XENOS_PACK_VERSION = 3;
 static const u32 XENOS_HEADER_SIZE = 104;
 static const u32 XENOS_HEADER_SIZE_ABI6 = 128;
 
-static Slice<u8> words_bytes(Slice<u32> w) { return Slice<u8>{(u8 *)w.data, w.len * 4}; }
 static Slice<u8> sl(const Array<u8> &a) { return a.slice(); }
 
 struct Xenos_Result {
-    Array<u32> words;
+    Spirv_Code code;
     xenos::Meta meta;
     Str error;
     isize module;
@@ -49,25 +49,15 @@ static void xenos_worker(Xenos_Pool *pool) {
     isize total = pool->results.len;
     // Keep one copy of identical bytecode per worker during translation. The
     // launcher uses one worker, so duplicates never accumulate across maps.
-    // Metadata stays per shader; add_module still compares descriptor keys.
-    Map<u64, Array<u32>> shared_words = {};
+    // Metadata stays per shader. Final grouping still compares descriptor keys.
+    Map<u64, Slice<u8>> shared_words = {};
     for (;;) {
         isize i = atomic_add(&pool->next, (isize)1);
         if (i >= total) break;
         Microcode_Shader *s = &pool->set->shaders[i];
         xenos::Result r = xenos::translate_shader(s->object.slice(), s->ucode.slice(), xenos_stage(s->stage), opts.xenos_abi, guest_grid(s));
-        if (r.error.n == 0 && r.words.len != 0) {
-            u64 key = fnv64a(r.words.data, (size_t)r.words.len * 4);
-            Array<u32> *prior = shared_words.find(key);
-            if (!prior) {
-                shared_words.set(key, r.words);
-            } else if (slice_equal(prior->data, prior->len, r.words.data, r.words.len)) {
-                r.words.free_all();
-                r.words = *prior;
-            }
-        }
         Xenos_Result &out = pool->results[i];
-        out.words = r.words;
+        if (r.error.n == 0) out.code = share_spirv(&shared_words, &r.words);
         out.meta = r.meta;
         out.error = r.error.n > 0 ? str_clone(r.error) : Str{};
         if (opts.progress && total > 0) {
@@ -77,19 +67,6 @@ static void xenos_worker(Xenos_Pool *pool) {
         temp_reset();
     }
     shared_words.free_all();
-}
-
-static void union_module_reads(xenos::Module_Meta *a, const xenos::Module_Meta &b) {
-    for (int i = 0; i < 8; i++) a->direct_float_mask[i] |= b.direct_float_mask[i];
-    if (b.relative_hi_exclusive != 0) {
-        a->relative_lo = a->relative_hi_exclusive == 0 ? b.relative_lo : tmin(a->relative_lo, b.relative_lo);
-        a->relative_hi_exclusive = tmax(a->relative_hi_exclusive, b.relative_hi_exclusive);
-    }
-    for (int i = 0; i < 8; i++) a->bool_mask[i] |= b.bool_mask[i];
-    a->loop_mask |= b.loop_mask;
-    a->system_rows |= b.system_rows;
-    for (int i = 0; i < 3; i++) a->fetch_rows[i] |= b.fetch_rows[i];
-    for (int i = 0; i < 4; i++) a->vertex_fetch_rows[i] |= b.vertex_fetch_rows[i];
 }
 
 static void put_module_meta(Buf *table, const xenos::Module_Meta &meta) {
@@ -217,48 +194,8 @@ void xenos_manifest_row(Buf *mb, Microcode_Shader *s, xenos::Meta *m, isize modu
 
 namespace {
 
-struct Module {
-    Slice<u8> code;
-    u64 hash;
-    Slice<u8> compressed;
-    xenos::Module_Meta meta;
-    Slice<u32> image_keys;
-    Slice<u32> sampler_keys;
-};
-
-struct Modules {
-    Array<Module> list;
-    Map<u64, Array<isize>> by_hash;
-
-    isize add(Slice<u32> words, const xenos::Module_Meta &meta = {}, Slice<u32> image_keys = {}, Slice<u32> sampler_keys = {}) {
-        Slice<u8> code = words_bytes(words);
-        u64 h = fnv64a(code.data, (size_t)code.len);
-        if (Array<isize> *l = by_hash.find(h)) {
-            for (isize mi : *l) {
-                Module &m = list[mi];
-                if (slice_equal(m.code.data, m.code.len, code.data, code.len) &&
-                    slice_equal(m.image_keys.data, m.image_keys.len, image_keys.data, image_keys.len) &&
-                    slice_equal(m.sampler_keys.data, m.sampler_keys.len, sampler_keys.data, sampler_keys.len)) {
-                    union_module_reads(&m.meta, meta);
-                    return mi;
-                }
-            }
-        }
-        isize mi = list.len;
-        Module m = {};
-        m.code = code;
-        m.hash = h;
-        m.meta = meta;
-        m.image_keys = image_keys;
-        m.sampler_keys = sampler_keys;
-        list.push(m);
-        by_hash[h].push(mi);
-        return mi;
-    }
-};
-
 struct Opt_Pool {
-    Slice<Module> modules;
+    Slice<Spirv_Module> modules;
     Str dir;
     Str tool;
     Str target_env;
@@ -275,7 +212,7 @@ void opt_worker(Opt_Pool *pool) {
     for (;;) {
         isize i = atomic_add(&pool->next, (isize)1);
         if (i >= total) return;
-        Module *m = &pool->modules[i];
+        Spirv_Module *m = &pool->modules[i];
         Str in_path = tfmt("%s/%d.in.spv", pool->dir, i);
         Str out_path = tfmt("%s/%d.out.spv", pool->dir, i);
         if (!write_entire_file(in_path, m->code.data, m->code.len)) {
@@ -316,7 +253,7 @@ void opt_worker(Opt_Pool *pool) {
 }
 
 struct Compress_Pool {
-    Slice<Module> modules;
+    Slice<Spirv_Module> modules;
     isize next;
     isize done;
     isize base_pct;
@@ -329,7 +266,7 @@ void compress_worker(Compress_Pool *pool) {
     for (;;) {
         isize i = atomic_add(&pool->next, (isize)1);
         if (i >= total) return;
-        Module *m = &pool->modules[i];
+        Spirv_Module *m = &pool->modules[i];
         m->compressed = compress9(m->code);
         if (opts.progress && total > 0) {
             isize done = atomic_add(&pool->done, (isize)1) + 1;
@@ -376,17 +313,17 @@ void xenos_build(Microcode_Set *mc, isize maps) {
     if (failed > 0) fail("%d of %d shaders did not translate; no pack written", failed, n);
 
     // modules: the translated shaders (deduplicated by content), then the tessellation helpers
-    Modules modules = {};
+    Spirv_Modules modules = {};
     isize raw_total = 0;
     for (Xenos_Result &r : pool.results) {
-        r.module = modules.add(r.words.slice(), r.meta.module_meta, r.meta.image_keys.slice(), r.meta.sampler_keys.slice());
-        raw_total += r.words.len * 4;
+        r.module = modules.add(r.code, r.meta.module_meta, r.meta.image_keys.slice(), r.meta.sampler_keys.slice());
+        raw_total += r.code.bytes.len;
     }
     xenos::Module_Meta tess_vs_meta = {};
     Array<u32> tess_vs_words = xenos::helper_tess_vs(abi6 ? &tess_vs_meta : nullptr, spirv_version);
-    isize tess_vs = modules.add(tess_vs_words.slice(), tess_vs_meta);
+    isize tess_vs = modules.add(spirv_code(tess_vs_words.slice()), tess_vs_meta);
     Array<u32> tess_tcs_words = xenos::helper_tess_tcs(spirv_version);
-    isize tess_tcs = modules.add(tess_tcs_words.slice());
+    isize tess_tcs = modules.add(spirv_code(tess_tcs_words.slice()));
     // rectangle-list geometry shaders, one per distinct vertex shader output set (sorted)
     Array<u32> rect_masks = {};
     for (Xenos_Result &r : pool.results) {
@@ -398,8 +335,10 @@ void xenos_build(Microcode_Set *mc, isize maps) {
     for (u32 mask : rect_masks) {
         rect_table.put32(mask);
         Array<u32> rect_words = opts.xenos_rect_tess ? xenos::helper_rect_tess(mask, spirv_version) : xenos::helper_rect_gs(mask, spirv_version);
-        rect_table.put32((u32)modules.add(rect_words.slice()));
+        rect_table.put32((u32)modules.add(spirv_code(rect_words.slice())));
     }
+
+    modules.index.free_all();
 
     // optimize unique SPIR-V modules offline with spirv-opt --target-env=vulkan1.3 -O (vulkan1.2 for ABI 7; preserving
     // SpecId 0 and module indices)
@@ -473,7 +412,7 @@ void xenos_build(Microcode_Set *mc, isize maps) {
     Buf module_table = {}, blob = {};
     u32 blob_off = 0;
     isize unique_raw = 0;
-    for (Module &m : modules.list) {
+    for (Spirv_Module &m : modules.list) {
         module_table.put32(blob_off);
         module_table.put32((u32)m.compressed.len);
         module_table.put32((u32)m.code.len);
@@ -505,7 +444,7 @@ void xenos_build(Microcode_Set *mc, isize maps) {
     if (abi6) {
         u32 module_meta_offset = (u32)file.len();
         Array<u32> image_keys = {}, sampler_keys = {};
-        for (Module &m : modules.list) {
+        for (Spirv_Module &m : modules.list) {
             m.meta.first_image_key = (u32)image_keys.len;
             m.meta.first_sampler_key = (u32)sampler_keys.len;
             m.meta.image_count = (u16)m.image_keys.len;
