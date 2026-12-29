@@ -108,7 +108,8 @@ int main()
             assert(shader_pack_opaque_pixel_module(&pack, 0) == expected);
             assert(shader_pack_opaque_pixel_module(&pack, 1) == 1);
             assert(shader_pack_opaque_pixel_module(&pack, SHADER_PACK_NOT_FOUND) == SHADER_PACK_NOT_FOUND);
-            assert(shader_pack_dxil_rows(&pack, 0) == (f.row_header[0] ? &f.rows : nullptr));
+            const bool have_rows = f.header.module_format == SHADER_PACK_MODULE_FORMAT_DXIL && f.row_header[0];
+            assert(shader_pack_dxil_rows(&pack, 0) == (have_rows ? &f.rows : nullptr));
             assert(!shader_pack_dxil_rows(&pack, 1) && !shader_pack_dxil_rows(nullptr, 0));
         }
     };
