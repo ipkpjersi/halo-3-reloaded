@@ -15,8 +15,9 @@ def release(tag, *files, beta=False, draft=False):
     }
 
 
-def document(branch, rows="old buttons"):
-    return f"Launcher\n\n{downloads.START}\n\n{rows}\n\n{downloads.END}\n\n{branch} guide\n"
+def document(branch, rows="old buttons", launcher="old heading"):
+    return (f"Intro\n\n{downloads.LAUNCHER_START}\n\n{launcher}\n\n{downloads.LAUNCHER_END}\n\n"
+            f"Launcher buttons\n\n{downloads.START}\n\n{rows}\n\n{downloads.END}\n\n{branch} guide\n")
 
 
 def file(branch, text):
@@ -49,7 +50,53 @@ class DownloadTests(unittest.TestCase):
         self.assertIn("/download/v1.0.0-beta.18/Halo3-v1.0.0-beta.18-Linux-x86_64.tar.gz", beta)
         self.assertIn("macos-arm64.svg", beta)
         self.assertIn("macos-intel.svg", beta)
-        self.assertEqual(beta.count("<img "), 5)
+        self.assertEqual(beta.count("/download/"), 5)
+
+    def test_newest_badge_follows_publication_dates_not_version_order(self):
+        self.beta["published_at"] = "2026-12-28T00:21:23Z"
+        backfill = release("v0.19.0", "Halo3-Setup.exe")
+        backfill["published_at"] = "2027-01-03T00:00:00Z"
+        stable, beta = downloads.download_rows([self.beta, backfill, self.stable])
+        self.assertIn("Standalone · Stable", stable)
+        self.assertIn("1 Dec 2026", stable)
+        self.assertNotIn("newest.svg", stable)
+        self.assertIn("Standalone · Beta", beta)
+        self.assertIn("28 Dec 2026", beta)
+        self.assertIn("newest.svg", beta)
+
+        self.stable["published_at"] = "2027-01-04T00:00:00Z"
+        stable, beta = downloads.download_rows([self.beta, self.stable])
+        self.assertIn("4 Jan 2027", stable)
+        self.assertIn("newest.svg", stable)
+        self.assertNotIn("newest.svg", beta)
+
+    def test_same_day_shows_times_and_equal_instants_have_no_winner(self):
+        self.beta["published_at"] = "2026-12-01T04:05:00+01:00"
+        stable, beta = downloads.download_rows([self.stable, self.beta])
+        self.assertIn("1 Dec 2026 at 00:00 UTC", stable)
+        self.assertIn("1 Dec 2026 at 03:05 UTC", beta)
+        self.assertIn("newest.svg", beta)
+        self.stable["published_at"] = "2026-12-01T03:05:00Z"
+        self.assertNotIn("newest.svg", "".join(downloads.download_rows([self.stable, self.beta])))
+
+    @patch.object(downloads, "api")
+    def test_launcher_updates_only_its_heading_and_never_competes_with_the_game(self, api):
+        api.return_value = release("v1.6.0")
+        heading = downloads.launcher_info()
+        api.assert_called_once_with("releases/latest", repo=downloads.LAUNCHER)
+        self.assertIn("halo-reloaded-launcher/releases/tag/v1.6.0", heading)
+        self.assertIn("1 Dec 2026", heading)
+        self.assertNotIn("newest.svg", heading)
+        updated = downloads.update(document("beta"), ["new buttons"], heading)
+        self.assertEqual(updated, document("beta", "new buttons", heading))
+        self.assertEqual(updated, downloads.update(updated, ["new buttons"], heading))
+
+    @patch.object(downloads, "api")
+    def test_unavailable_launcher_keeps_its_heading_without_blocking_game_updates(self, api):
+        api.side_effect = [OSError("unavailable"), release("bad tag"), release("v2.0.0", draft=True)]
+        for _ in range(3):
+            self.assertIsNone(downloads.launcher_info())
+        self.assertEqual(downloads.update(document("master"), ["new"], None), document("master", "new"))
 
     def test_missing_channel_or_unfinished_assets(self):
         self.beta["assets"][0]["state"] = "starter"
@@ -126,7 +173,8 @@ class DownloadTests(unittest.TestCase):
 
     @patch.object(downloads, "api")
     def test_bad_markers_stop_both_writes(self, api):
-        for invalid in ("", document("beta") * 2, downloads.END + downloads.START):
+        overlapping = downloads.LAUNCHER_START + downloads.START + downloads.LAUNCHER_END + downloads.END
+        for invalid in ("", document("beta") * 2, overlapping, downloads.END + downloads.START):
             api.side_effect = [file("master", document("master")), file("beta", invalid)]
             with self.assertRaises(ValueError):
                 downloads.refresh(["new"])

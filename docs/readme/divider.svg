@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="800" height="28" viewBox="0 0 800 28">
+  <defs>
+    <g id="trace">
+      <path d="M1 1v6l12 12h56l5-5h235l6 6h50l6-6h9" stroke="#4b81a3" stroke-width="1.5" fill="none"/>
+      <path d="m7 7 8 8h48l4-4H17l-4-4Zm304 3 6 6h46l-6-6Z" fill="#4b81a3" opacity=".45"/>
+      <path d="M14 18h24l3 3H17Zm349-8 5 5-3 3-8-8Zm9 0 4 4h-5l-4-4Z" fill="#68b6ea"/>
+    </g>
+  </defs>
+  <use xlink:href="#trace"/>
+  <use xlink:href="#trace" transform="translate(800) scale(-1 1)"/>
+  <path d="m393 6-8 8 8 8m14-16 8 8-8 8M400 2l12 12-12 12-12-12Z" stroke="#4b81a3" stroke-width="1.5" fill="none"/>
+  <path d="m400 8 6 6-6 6-6-6Z" fill="#6ac9ff"/>
+</svg>

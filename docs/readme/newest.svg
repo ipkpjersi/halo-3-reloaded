@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="88" height="22" viewBox="0 0 88 22">
+  <title>Newest game release</title>
+  <path d="M6 0h82v16l-6 6H0V6Z" fill="#a6e2ff"/>
+  <path d="m7 14 5-5 5 5m-10-4 5-5 5 5" fill="none" stroke="#0d3858" stroke-width="1.7"/>
+  <text x="23" y="15" font-family="Segoe UI, Helvetica, Arial, sans-serif" fill="#0c2b42" font-size="11.5" font-weight="700" letter-spacing="1">NEWEST</text>
+</svg>
