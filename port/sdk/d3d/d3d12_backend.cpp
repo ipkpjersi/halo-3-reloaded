@@ -1778,7 +1778,7 @@ s_image *image_make(s_d3d12 *d, const s_gpu_image_desc *in)
     D3D12_CLEAR_VALUE clear = {};
     clear.Format = internal.format;
     if (flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
-        clear.DepthStencil.Depth = image->internal_format == k_gpu_format_d32_sfloat_s8_uint ? 0.0f : 1.0f;
+        clear.DepthStencil.Depth = 1.0f;
     const bool attachment = (desc.usage & (k_gpu_image_color_attachment | k_gpu_image_depth_stencil_attachment)) != 0;
     if (!flags && (upload_only || desc.usage == (k_gpu_image_sampled | k_gpu_image_transfer_dst)))
         result = place_resource(d, resource, image->placement, &image->resource);
@@ -4129,8 +4129,7 @@ s_pso_entry *copy_pass(s_d3d12 *d, uint32_t pass, DXGI_FORMAT format, uint32_t b
 // One draw of a copy pass into the targets bound (OMSetRenderTargets): `rect` its destination rectangle (viewport and
 // scissor), `constants` d3d12_copy.hlsl's copy_constants, `source` t0 and `stencil` t1.
 bool copy_draw(s_d3d12 *d, ID3D12GraphicsCommandList *list, s_pso_entry *pass, const s_view *source,
-               const s_view *stencil, const int32_t constants[12], const D3D12_RECT &rect,
-               const s_image *overwrite = nullptr)
+               const s_view *stencil, const int32_t constants[12], const D3D12_RECT &rect)
 {
     if (pass == 0)
         return false;
@@ -4162,15 +4161,6 @@ bool copy_draw(s_d3d12 *d, ID3D12GraphicsCommandList *list, s_pso_entry *pass, c
     D3D12_GPU_DESCRIPTOR_HANDLE table;
     table.ptr = view_heap_gpu(d, base);
     list->lpVtbl->SetGraphicsRootDescriptorTable(list, 1, table);
-    // Only unblended whole image replacements opt in. All setup that can
-    // fail has succeeded, and the destination is already writable. Partial
-    // shadow borders, array slices and other mips must keep their contents.
-    if (overwrite && overwrite->desc.view_type == k_gpu_view_2d &&
-        overwrite->desc.mip_levels == 1 && overwrite->desc.array_layers == 1 &&
-        !rect.left && !rect.top && rect.right == (int32_t)overwrite->desc.width &&
-        rect.bottom == (int32_t)overwrite->desc.height &&
-        (overwrite->state == D3D12_RESOURCE_STATE_RENDER_TARGET || overwrite->state == D3D12_RESOURCE_STATE_DEPTH_WRITE))
-        list->lpVtbl->DiscardResource(list, overwrite->resource, nullptr);
     count_draw(d);
     list->lpVtbl->DrawInstanced(list, 3, 1, 0, 0);
     return true;
@@ -4215,7 +4205,7 @@ void depth_copy_rects(s_d3d12 *d, ID3D12GraphicsCommandList *list, s_image *sour
             list->lpVtbl->OMSetRenderTargets(list, 0, nullptr, 0, &dsv);
             const int32_t w = (int32_t)first.width, h = (int32_t)first.height;
             const int32_t constants[12] = { 0, 0, w, h, 0, 0, w, h };
-            if (copy_draw(d, list, resolve, &source->raw_view, &source->stencil_view, constants, { 0, 0, w, h }, destination))
+            if (copy_draw(d, list, resolve, &source->raw_view, &source->stencil_view, constants, { 0, 0, w, h }))
                 return;
         }
         image_state(d, source, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -4334,7 +4324,7 @@ void copy_image(s_d3d12 *d, s_image *source, int32_t source_x, int32_t source_y,
                                             destination_x, destination_y, (int32_t)width, (int32_t)height };
             const D3D12_RECT rect = { destination_x, destination_y, destination_x + (int32_t)width,
                                       destination_y + (int32_t)height };
-            if (copy_draw(d, list, pass, &source->raw_view, nullptr, constants, rect, full ? destination : nullptr))
+            if (copy_draw(d, list, pass, &source->raw_view, nullptr, constants, rect))
                 return;
         }
     }
@@ -5716,7 +5706,7 @@ bool draw_color_conversion(s_d3d12 *d, s_image *from, s_image *to, e_copy_pass k
     list->lpVtbl->OMSetRenderTargets(list, 1, &rtv, 0, nullptr);
     const D3D12_RECT rect = {0, 0, (int32_t)width, (int32_t)height};
     const int32_t constants[12] = {};
-    return copy_draw(d, list, pass, &from->view, nullptr, constants, rect, to);
+    return copy_draw(d, list, pass, &from->view, nullptr, constants, rect);
 }
 
 void op_cmd_reinterpret_7e3(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination)
