@@ -19,6 +19,7 @@
 #ifdef _WIN32
 #include "d3d12_particles.h"
 #include "d3d12_present.h"
+#include "d3d12_stipple.h"
 #endif
 #include "gpu_fastpath.h"
 #include "gpu_crt.h"
@@ -18660,7 +18661,8 @@ static void trace_bloom_draw(s_draw_geometry draw, s_shader_entry *vs, s_shader_
                              uint32_t primitive, uint32_t indexed, uint32_t start, uint32_t count, bool accepted)
 {
     const auto *t = g_bound_color[0];
-    if (!t || (t->host_format != k_gpu_format_r16g16b16a16_sfloat && !t->snapshot_texture)) return;
+    if (!t || (t->host_format != k_gpu_format_r16g16b16a16_sfloat && !t->snapshot_texture &&
+               t->logical_target != 3u)) return;
     const auto &rs = draw->state;
     const auto &v = draw.stream(0);
     const auto *e = static_cast<const s_xenos_d3d_vertex_element *>(draw.declaration());
@@ -19325,7 +19327,29 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
         draw_indexed_from(index_binding, index_count, indexed ? base_vertex : 0, 1, 0);
     } else {
 #ifdef _WIN32
-        if (bloom.target && g_gpu->caps.kind == k_gpu_backend_d3d12) {
+        // rasterizer_stipple_initialize draws the same point-sampled
+        // pattern into the red channel of the depth-fill colour alias.
+        // Keep the logical bind, load and state changes even on a hit.
+        auto *target = g_bound_color[0];
+        if (count == 3 && !start && primitive_type == PORT_VK_PT_RECTLIST && ps_entry &&
+            ps_entry->hash_lo == 0xa8d18d79u && ps_entry->hash_hi == 0x56518515u &&
+            vs_entry->hash_lo == 0x54bf4353u && vs_entry->hash_hi == 0x2167141eu &&
+            g_gpu->caps.kind == k_gpu_backend_d3d12 && slots == 1 && target && target->logical_target == 3 &&
+            !target->msaa && !target->depth && !target->strip_height && !g_bound_depth &&
+            !g_active_query && !g_export.base && g_present_resolve < 0 && !resolve_dumping() &&
+            draw->samplers[0].bound && draw.override &&
+            xe_bloom_fullscreen(*draw.packet, draw.stream(0),
+                               static_cast<const s_xenos_d3d_vertex_element *>(draw.declaration()),
+                               target->width, target->height, 1)) {
+            s_stipple_inputs inputs = {};
+            memcpy(inputs.scale, sys_ptr->ndc_scale, sizeof(inputs.scale));
+            memcpy(inputs.offset, sys_ptr->ndc_offset, sizeof(inputs.offset));
+            memcpy(inputs.pixel, sys_ptr->pixel_scale, sizeof(inputs.pixel));
+            inputs.exponent = sys_ptr->color_exp_bias[0];
+            memcpy(inputs.fetch, draw->samplers[0].texture.source.fetch_constant, sizeof(inputs.fetch));
+            inputs.linear = linear_gamma_mask & 1u;
+            d3d12_gpu_draw_stipple(g_gpu, &inputs);
+        } else if (bloom.target && g_gpu->caps.kind == k_gpu_backend_d3d12) {
             if (!d3d12_gpu_draw_overwrite(g_gpu))
                 return; // descriptor allocation or binding failed, retain the previous pixels
         } else

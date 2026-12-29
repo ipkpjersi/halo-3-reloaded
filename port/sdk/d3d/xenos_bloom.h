@@ -24,11 +24,12 @@ static inline bool xe_bloom_overwrite_target(uint32_t target, bool dx12)
 // Only a DrawVerticesUP rectangle matching draw_fullscreen_quad can replace
 // every pixel. Check the viewport and pixel centres even on split-screen targets.
 static inline bool xe_bloom_fullscreen(const s_port_vk_draw &draw, const s_port_vk_stream &v,
-                                       const s_xenos_d3d_vertex_element *e, uint32_t width, uint32_t height)
+                                       const s_xenos_d3d_vertex_element *e, uint32_t width, uint32_t height,
+                                       uint32_t write_mask = 15)
 {
     if (!width || !height) return false;
     const auto &rs = draw.state;
-    if (rs.color_write_enable[0] != 15 || rs.blend_control[0] != 0x10001 || rs.alpha_test_enable ||
+    if (rs.color_write_enable[0] != write_mask || rs.blend_control[0] != 0x10001 || rs.alpha_test_enable ||
         rs.scissor_test_enable || rs.z_enable || rs.stencil_enable || rs.cull_mode || draw.clip_plane_enable ||
         (rs.fill_mode != 0 && rs.fill_mode != 2) || draw.viewport[0] != 0 || draw.viewport[1] != 0 ||
         draw.viewport[2] != float(width) || draw.viewport[3] != float(height) ||

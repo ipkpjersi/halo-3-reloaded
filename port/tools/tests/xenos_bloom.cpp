@@ -1,6 +1,7 @@
 // Run from dxil_opaque.py. Cover Guardian at 960x540 and Sierra 117 at 2560x1440.
 #include "../../sdk/runtime/port_abi.h"
 #include "../../sdk/d3d/xenos_bloom.h"
+#include "../../sdk/d3d/d3d12_stipple.h"
 #include <assert.h>
 #include <initializer_list>
 
@@ -35,6 +36,10 @@ static void check_level(uint32_t target, uint32_t width, uint32_t height)
     draw.fragment_offset[0] = 0;
     draw.state.color_write_enable[0] = 7;
     assert(!covers());
+    assert(!xe_bloom_fullscreen(draw, stream, &position, width, height, 1));
+    draw.state.color_write_enable[0] = 1;
+    assert(!covers());
+    assert(xe_bloom_fullscreen(draw, stream, &position, width, height, 1));
     draw.state.color_write_enable[0] = 15;
     stream.size -= 4;
     assert(!covers());
@@ -46,6 +51,20 @@ static void check_level(uint32_t target, uint32_t width, uint32_t height)
 
 int main()
 {
+    int a, b, other;
+    s_stipple_contents stamp{&a, &b, false};
+    stamp.write();
+    stamp.invalidate(&other);
+    assert(stamp.target == &b);
+    stamp.attached = true;
+    stamp.write();
+    assert(!stamp.target && !stamp.attached);
+    for (auto *image : {&a, &b}) {
+        stamp = {&a, &b, true};
+        stamp.invalidate(image);
+        assert(!stamp.source && !stamp.target && !stamp.attached);
+    }
+    check_level(26, 2560, 1440);
     check_level(26, 640, 360);
     check_level(30, 284, 160);
     check_level(30, 240, 135);

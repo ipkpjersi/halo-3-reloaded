@@ -33,6 +33,7 @@
 #include "d3d12_dispatch_timing.h"
 #include "d3d12_particles.h"
 #include "d3d12_present.h"
+#include "d3d12_stipple.h"
 #include "../kernel/win32_host.h"
 #include "../runtime/port_runtime.h"
 
@@ -558,6 +559,13 @@ struct s_d3d12 {
     s_buffer *index_buffer;
     uint32_t index_offset, index_type, index_valid;
     s_array<D3D12_RESOURCE_BARRIER> barriers;
+    struct {
+        s_stipple_contents contents;
+        s_stipple_inputs inputs;
+        D3D12_VIEWPORT viewport;
+        D3D12_RECT scissor;
+        uint32_t sampler, hits, draws;
+    } stipple;
     bool uavs_ordered; // a global barrier with no subsequent UAV use on this list
     // A non-null source means the batch's global UAV barrier is still queued.
     s_buffer *particle_source, *particle_copy;
@@ -1041,9 +1049,11 @@ void touch(s_d3d12 *d, s_image *image)
 
 // An image into `state` (whole resource) in the recording frame's lists. A read state the image is in already needs
 // nothing; UNORDERED_ACCESS to itself is a UAV barrier (the writes before and after are ordered).
-void image_state(s_d3d12 *d, s_image *image, uint32_t state)
+void image_state(s_d3d12 *d, s_image *image, uint32_t state, bool load_pattern = false)
 {
     touch(d, image);
+    if (!load_pattern && !is_read_state(state))
+        d->stipple.contents.invalidate(image);
     if (state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
         d->uavs_ordered = false;
     if (is_read_state(state) && is_read_state(image->state))
@@ -1275,6 +1285,7 @@ void image_release(s_d3d12 *d, s_image *image)
 {
     if (image == 0)
         return;
+    d->stipple.contents.invalidate(image);
     if (d->recording && image->touched_serial == d->frame_serial) {
         s_array<s_image *> &touched = d->frames[d->frame_index].touched;
         for (uint32_t i = 0; i < touched.count; i++) {
@@ -1955,6 +1966,7 @@ struct s_upload_copy {
 gpu_result image_upload(s_d3d12 *d, s_image *image, const s_gpu_image_region *regions, uint32_t region_count,
                         const void *data, uint32_t size)
 {
+    d->stipple.contents.invalidate(image);
     uint32_t block_width, block_height, block_bytes;
     if (!gpu_format_block_info(image->desc.format, &block_width, &block_height, &block_bytes)) {
         log_text(d, "d3d12: image upload: format %s has no block size", gpu_format_name(image->desc.format));
@@ -2879,6 +2891,7 @@ struct s_timed_pass {
 
 void count_draw(s_d3d12 *d)
 {
+    d->stipple.contents.write();
     s_frame *f = d->pass_frame;
     if (f && f->pass_active)
         ++f->passes[f->pass_count].draws;
@@ -3298,6 +3311,7 @@ void end_rendering(s_d3d12 *d)
     if (d->rendering)
         end_timing(d->pass_frame);
     d->rendering = 0;
+    d->stipple.contents.attached = false;
 }
 
 // A Xenos render area is the intersection of its attachments. Only use a whole-view
@@ -3341,7 +3355,12 @@ void begin_rendering(s_d3d12 *d, s_gpu_image *const *colors_in, uint32_t color_c
         if (!sized || image->desc.height < height)
             height = image->desc.height;
         sized = true;
-        image_state(d, image, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        // A plain load preserves the prior contents up to the first
+        // draw. Other uses (including clears and copies) invalidate them.
+        const bool load_pattern = image == d->stipple.contents.target &&
+                                  color_count == 1 && !depth_in && !flags;
+        image_state(d, image, D3D12_RESOURCE_STATE_RENDER_TARGET, load_pattern);
+        if (load_pattern) d->stipple.contents.attached = true;
         targets[i] = pool_cpu(&d->rtvs, image->rtv);
     }
     s_image *depth = (s_image *)depth_in;
@@ -3410,6 +3429,7 @@ void clear_attachments(s_d3d12 *d, const s_gpu_clear *clear, const int32_t *rect
         log_text(d, "d3d12: gpu_cmd_clear_attachments outside rendering");
         return;
     }
+    d->stipple.contents.write();
     D3D12_RECT local[16];
     D3D12_RECT *areas = rect_count <= 16u ? local : (D3D12_RECT *)malloc(rect_count * sizeof(D3D12_RECT));
     if (areas == 0)
@@ -6589,6 +6609,8 @@ void backend_destroy(s_d3d12 *d)
 {
     if (d == 0)
         return;
+    if (d->stipple.draws)
+        log_text(d, "d3d12: reused %u of %u stipple fills", d->stipple.hits, d->stipple.draws);
     if (d->particle_rows)
         log_text(d, "d3d12: particle rows sharing a snapshot: %u of %u", d->particle_shared, d->particle_rows);
     for (uint32_t i = 0; i < 256; ++i)
@@ -6828,6 +6850,43 @@ extern "C" uint32_t d3d12_gpu_present_gamma(s_gpu_backend *gpu, s_gpu_image *sou
         return 0;
     const s_view table = {nullptr, buffer->srv};
     return blit_to_swapchain(d, from, from->desc.width, from->desc.height, &table, offset);
+}
+
+extern "C" void d3d12_gpu_draw_stipple(s_gpu_backend *gpu, const s_stipple_inputs *inputs)
+{
+    auto *d = self_of(gpu);
+    auto &s = d->stipple;
+    ++s.draws;
+    const auto *group = d->bind[k_gpu_bind_graphics].textures;
+    auto *source = group && group->image_count == 1 ? group->images[0] : nullptr;
+    auto *target = d->rendering && d->color_count == 1 ? d->colors[0] : nullptr;
+    // Only accept an ordinary static texture in t0, its default view,
+    // and the point sampler in s192. No other draw can be elided here.
+    if (s.draws == 2 && getenv("HALO3_BLOOM_TRACE_FRAME"))
+        log_text(d, "d3d12: pattern load %u images %u upload %u native view %u samplers %u slot %u",
+                 unsigned(s.contents.attached), group ? group->image_count : 0u,
+                 source ? unsigned(source->desc.usage) : 0u,
+                 unsigned(source && group->sources[0] == source->view.descriptor),
+                 group ? group->sampler_count : 0u, group && group->sampler_count ? unsigned(group->sampler_slot[0]) : 0u);
+    if (!source || !target || d->depth || d->occlusion_active ||
+        !(source->desc.usage & k_gpu_image_upload_only) || source->view.descriptor == k_none ||
+        group->sources[0] != source->view.descriptor || group->sampler_count != 1 ||
+        group->sampler_slot[0] != 192u - k_group_srvs) {
+        draw(d, 3, 1, 0, 0);
+        return;
+    }
+    if (s.contents.attached && s.contents.source == source && s.contents.target == target &&
+        s.sampler == group->sampler_id[0] && !memcmp(&s.inputs, inputs, sizeof(*inputs)) &&
+        !memcmp(&s.viewport, &d->viewport, sizeof(s.viewport)) && !memcmp(&s.scissor, &d->scissor, sizeof(s.scissor))) {
+        ++s.hits;
+        return;
+    }
+    if (!draw(d, 3, 1, 0, 0)) return;
+    s.contents = {source, target, true};
+    s.sampler = group->sampler_id[0];
+    s.inputs = *inputs;
+    s.viewport = d->viewport;
+    s.scissor = d->scissor;
 }
 
 extern "C" uint32_t d3d12_gpu_draw_overwrite(s_gpu_backend *gpu)
