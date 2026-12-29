@@ -23,6 +23,7 @@ SHADERS = {
         ("k_ao_raw_cs", "deferred_ao_raw.hlsl", "cs_6_0", "main", [], "k_ao_raw_cs"),
         ("k_ao_shadow_vs", "deferred_ao_shadow.hlsl", "vs_6_0", "vs_main", [], "k_ao_shadow_vs"),
         ("k_ao_shadow_ps", "deferred_ao_shadow.hlsl", "ps_6_0", "ps_main", [], "k_ao_shadow_ps"),
+        (None, "deferred_ao_shadow.hlsl", "ps_6_0", "ps_main", ["AO_QUAD"], "k_ao_shadow_quad_ps"),
     ]),
     "pcss_shadow": ("port/sdk/d3d/pcss_shadow.hlsl", [
         ("k_pcss_shadow_vs", "pcss_shadow.hlsl", "vs_6_0", "vs_main", [], "k_pcss_shadow_vs"),
@@ -64,16 +65,17 @@ def build(stem, tmp):
     for name, source, profile, entry, defines, dxil_name in entries:
         src = os.path.join(D3D, source)
         dflags = [f for d in defines for f in ("-D", d)]
-        raw = os.path.join(tmp, name + ".raw.spv")
-        opt = os.path.join(tmp, name + ".spv")
-        run(["dxc", "-spirv", "-T", profile, "-E", entry, "-fspv-target-env=vulkan1.3", "-O3", "-WX", "-I", D3D] + dflags +
-            [src, "-Fo", raw])
-        run(["spirv-opt", "-O", raw, "-o", opt])
-        run(["spirv-val", "--target-env", "vulkan1.3", opt])
-        with open(opt, "rb") as f:
-            spirv += ["static const uint32_t %s_spirv[] = {" % name, words(f.read(), "spirv"), "};", ""]
+        if name:
+            raw = os.path.join(tmp, name + ".raw.spv")
+            opt = os.path.join(tmp, name + ".spv")
+            run(["dxc", "-spirv", "-T", profile, "-E", entry, "-fspv-target-env=vulkan1.3", "-O3", "-WX", "-I", D3D] + dflags +
+                [src, "-Fo", raw])
+            run(["spirv-opt", "-O", raw, "-o", opt])
+            run(["spirv-val", "--target-env", "vulkan1.3", opt])
+            with open(opt, "rb") as f:
+                spirv += ["static const uint32_t %s_spirv[] = {" % name, words(f.read(), "spirv"), "};", ""]
         if dxil_name:
-            out = os.path.join(tmp, name + ".dxil")
+            out = os.path.join(tmp, dxil_name + ".dxil")
             run(["dxc", "-T", profile, "-E", entry, "-HV", "2021", "-O3", "-WX", "-I", D3D] + dflags + [src, "-Fo", out])
             with open(out, "rb") as f:
                 dxil += ["static const uint8_t %s_dxil[] = {" % dxil_name, words(f.read(), "dxil"), "};", ""]

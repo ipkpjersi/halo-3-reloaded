@@ -105,13 +105,30 @@ float4 load_ao(int2 tap)
 
 // x: the taps' weighted visibility, y: their weight, exp(-distance^2 / 18) * exp(-error^2). A tap pass 1 marked as not
 // valid (the sky) holds a view distance beyond every surface: its weight is 0 by itself.
-float2 weighted_taps(AoTaps t, bool at_edge)
+float2 weighted_taps(AoTaps t, bool at_edge, bool share = false)
 {
     float2 sums = 0.0f;
 #ifndef __spirv__
     // In each 2x2 host block, only the phase within the block varies.
     // Reuse each row and column's integer distance across five taps.
     const float2 phase = float2(t.px - 2 * t.base_half);
+#endif
+#ifdef AO_QUAD
+    // Each 2x2 quad has one common 5x5 footprint. Load the first four
+    // columns by lane, then four rows of the right edge. All four pixels
+    // read the last corner and still evaluate their own 25 plane weights.
+    float2 rows[5], edge = 0.0f;
+    [unroll]
+    for (int r = 0; r < 5; ++r)
+        rows[r] = 0.0f;
+    if (share)
+    {
+        const int lane = (t.px.x & 1) + 2 * (t.px.y & 1);
+        [unroll]
+        for (int j = 0; j < 5; ++j)
+            rows[j] = ao_raw.Load(int3(t.base_half + int2(lane - 2, j - 2), 0)).xy;
+        edge = ao_raw.Load(int3(t.base_half + int2(2, lane - 2), 0)).xy;
+    }
 #endif
     [unroll]
     for (int ty = -2; ty <= 2; ++ty)
@@ -122,7 +139,19 @@ float2 weighted_taps(AoTaps t, bool at_edge)
             const int2 tap = t.base_half + int2(tx, ty);
             if (at_edge && outside(tap, t))
                 continue;
+#ifdef AO_QUAD
+            float4 s;
+            if (share && (tx != 2 || ty != 2))
+            {
+                const float2 value = tx != 2 ? QuadReadLaneAt(rows[ty + 2], (tx + 2) & 3)
+                                              : QuadReadLaneAt(edge, (ty + 2) & 3);
+                s = float4(abs(value.x), 1.0f, value.y, 1.0f);
+            }
+            else
+                s = load_ao(tap);
+#else
             const float4 s = load_ao(tap);
+#endif
             // half-resolution texel `tap` was traced at host pixel 2 * tap
 #ifdef __spirv__
             const float2 offset = float2(tap * 2 - t.px);
@@ -197,7 +226,15 @@ PsOut ps_main(float4 sv_pos : SV_Position)
     const float view_dist = view_distance(clamp(px, lo, hi));
     const float2 inner = float2(ddx_fine(view_dist), ddy_fine(view_dist));
     const float2 parity = float2(px & 1) * 2.0f - 1.0f;
-    const bool2 second = parity * float2(ddx_fine(parity.x), ddy_fine(parity.y)) > 0.0f;
+    const float2 orientation = float2(ddx_fine(parity.x), ddy_fine(parity.y));
+    const bool2 second = parity * orientation > 0.0f;
+#endif
+#ifdef AO_QUAD
+    // Only aligned, interior quads may exchange samples. Decide before
+    // any pixel can leave, even on a silhouette against the sky.
+    const bool aligned = all(orientation > 0.0f);
+    const int2 origin = px & ~1;
+    const bool share = aligned && all(origin >= lo + 4) && all(origin + 4 <= hi);
 #endif
     if (px.x < lo.x || px.x > hi.x || px.y < lo.y || px.y > hi.y)
         return plain(1.0f);
@@ -205,7 +242,18 @@ PsOut ps_main(float4 sv_pos : SV_Position)
     const float view_dist = view_distance(px);
 #endif
     const float near_fade = smoothstep(k_first_person_near, k_first_person_far, view_dist);
+#ifdef AO_QUAD
+    bool inactive = near_fade <= 0.001f;
+    if (share)
+    {
+        const uint skip = inactive ? 1u : 0u;
+        const uint row = skip & QuadReadAcrossX(skip);
+        inactive = (row & QuadReadAcrossY(row)) != 0u;
+    }
+    if (inactive)
+#else
     if (near_fade <= 0.001f)
+#endif
         return plain(1.0f); // sky, or the weapon in hand
 
     // The depth slope per host pixel, on each axis from the neighbour nearer in depth (as pass 1's normal).
@@ -226,7 +274,11 @@ PsOut ps_main(float4 sv_pos : SV_Position)
     float2 slope = select(abs(before) < abs(after), before, after);
 #endif
     // a slope steeper than this is a silhouette on both sides, not a surface
+#ifdef AO_QUAD
+    const float max_slope = max(view_dist, 0.0f) * 0.05f;
+#else
     const float max_slope = view_dist * 0.05f;
+#endif
     slope = clamp(slope, -max_slope, max_slope);
     const float inv_tolerance = 1.0f / (view_dist * 0.006f + 0.5f * (abs(slope.x) + abs(slope.y)) + 1e-4f);
 
@@ -237,12 +289,22 @@ PsOut ps_main(float4 sv_pos : SV_Position)
 
     // away from the window's edges every tap is inside it: no test per tap
     float2 sums;
+#ifdef AO_QUAD
+    [branch]
+    if (share)
+        sums = weighted_taps(taps, false, true);
+    else
+#endif
     [branch]
     if (all(base_half - 2 >= half_lo) && all(base_half + 2 <= half_hi))
         sums = weighted_taps(taps, false);
     else
         sums = weighted_taps(taps, true);
 
+#ifdef AO_QUAD
+    if (near_fade <= 0.001f)
+        return plain(1.0f);
+#endif
     float visibility;
     [branch]
     if (sums.y > 1e-3f)

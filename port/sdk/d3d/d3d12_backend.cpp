@@ -5888,7 +5888,11 @@ uint32_t op_cmd_draw_ao_shadow(s_gpu_backend *gpu, const s_gpu_graphics_state *s
         d->ao_shadow.layout.root =
             root_signature_make(d, k_ao_shadow_ps_dxil, sizeof(k_ao_shadow_ps_dxil), "ao_shadow");
         d->ao_shadow.vs = shader_wrap(k_ao_shadow_vs_dxil, sizeof(k_ao_shadow_vs_dxil));
-        d->ao_shadow.ps = shader_wrap(k_ao_shadow_ps_dxil, sizeof(k_ao_shadow_ps_dxil));
+        D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves = {};
+        const bool quads = SUCCEEDED(d->device->lpVtbl->CheckFeatureSupport(d->device, D3D12_FEATURE_D3D12_OPTIONS1,
+                                                                           &waves, sizeof(waves))) && waves.WaveOps;
+        d->ao_shadow.ps = quads ? shader_wrap(k_ao_shadow_quad_ps_dxil, sizeof(k_ao_shadow_quad_ps_dxil))
+                                : shader_wrap(k_ao_shadow_ps_dxil, sizeof(k_ao_shadow_ps_dxil));
         if (d->ao_shadow.layout.root == 0 || d->ao_shadow.vs == 0 || d->ao_shadow.ps == 0) {
             d->ao_shadow.failed = 1;
             return 0;

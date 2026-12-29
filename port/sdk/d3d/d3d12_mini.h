@@ -655,6 +655,7 @@ enum D3D12_FEATURE {
     D3D12_FEATURE_FEATURE_LEVELS = 2,
     D3D12_FEATURE_FORMAT_SUPPORT = 3,
     D3D12_FEATURE_SHADER_MODEL = 7,
+    D3D12_FEATURE_D3D12_OPTIONS1 = 8,
     D3D12_FEATURE_ROOT_SIGNATURE = 12,
     D3D12_FEATURE_D3D12_OPTIONS8 = 36,
     D3D12_FEATURE_D3D12_OPTIONS13 = 42,
@@ -1173,6 +1174,12 @@ struct D3D12_FEATURE_DATA_D3D12_OPTIONS {
     BOOL CrossAdapterRowMajorTextureSupported;
     BOOL VPAndRTArrayIndexFromAnyShaderFeedingRasterizerSupportedWithoutGSEmulation;
     D3D12_RESOURCE_HEAP_TIER ResourceHeapTier;
+};
+
+struct D3D12_FEATURE_DATA_D3D12_OPTIONS1 {
+    BOOL WaveOps;
+    UINT WaveLaneCountMin, WaveLaneCountMax, TotalLaneCount;
+    BOOL ExpandedComputeResourceStates, Int64ShaderOps;
 };
 
 struct D3D12_FEATURE_DATA_D3D12_OPTIONS16 {
@@ -1756,6 +1763,7 @@ static_assert(offsetof(ID3D12DescriptorHeapVtbl, GetCPUDescriptorHandleForHeapSt
 static_assert(sizeof(DXGI_QUERY_VIDEO_MEMORY_INFO) == 32 &&
                   offsetof(IDXGIAdapter3Vtbl, QueryVideoMemoryInfo) == 14 * sizeof(void *), "IDXGIAdapter3 budget");
 static_assert(sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS16) == 8, "D3D12 options 16");
+static_assert(sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS1) == 24, "D3D12 options 1");
 static_assert(offsetof(IDXGIFactory6Vtbl, CreateSwapChainForHwnd) == 15 * sizeof(void *) &&
                   offsetof(IDXGIFactory6Vtbl, EnumAdapterByGpuPreference) == 29 * sizeof(void *),
               "IDXGIFactory6 slots");
