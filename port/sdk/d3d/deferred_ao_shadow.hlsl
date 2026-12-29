@@ -17,13 +17,8 @@
 #define AO_SHADOW_ROOT_SIGNATURE \
     "RootFlags(0), " \
     "DescriptorTable(SRV(t0, numDescriptors = 2, flags = DESCRIPTORS_VOLATILE), visibility = SHADER_VISIBILITY_PIXEL), " \
-    "CBV(b0, visibility = SHADER_VISIBILITY_PIXEL), " \
-    "StaticSampler(s0, filter = FILTER_MIN_MAG_MIP_POINT, addressU = TEXTURE_ADDRESS_CLAMP, " \
-    "addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP, visibility = SHADER_VISIBILITY_PIXEL)"
+    "CBV(b0, visibility = SHADER_VISIBILITY_PIXEL)"
 
-#ifndef __spirv__
-SamplerState ao_sampler : register(s0);
-#endif
 AO_VK([[vk::binding(0, 0)]]) Texture2D<float> scene_depth : register(t0);
 AO_VK([[vk::binding(1, 0)]]) Texture2D<float4> ao_raw : register(t1);
 AO_VK([[vk::binding(2, 0)]]) cbuffer AoShadowParams : register(b0)
@@ -117,29 +112,6 @@ float2 weighted_taps(AoTaps t, bool at_edge)
     // In each 2x2 host block, only the phase within the block varies.
     // Reuse each row and column's integer distance across five taps.
     const float2 phase = float2(t.px - 2 * t.base_half);
-    // Four gathers per channel cover the inner 4x4. At the junction
-    // between texel centres the footprint starts half a texel inside
-    // the first texel. Gather returns BL, BR, TR, TL. Preserve row
-    // order below and keep the guarded loads at split-screen edges.
-    float2 block[4][4];
-    if (!at_edge)
-    {
-        [unroll]
-        for (int y = 0; y < 4; y += 2)
-        {
-            [unroll]
-            for (int x = 0; x < 4; x += 2)
-            {
-                const float2 uv = float2(t.base_half + int2(x, y) - 1) / target_bounds.zw;
-                const float4 v = abs(ao_raw.GatherRed(ao_sampler, uv));
-                const float4 z = ao_raw.GatherGreen(ao_sampler, uv);
-                block[y][x] = float2(v.w, z.w);
-                block[y][x + 1] = float2(v.z, z.z);
-                block[y + 1][x] = float2(v.x, z.x);
-                block[y + 1][x + 1] = float2(v.y, z.y);
-            }
-        }
-    }
 #endif
     [unroll]
     for (int ty = -2; ty <= 2; ++ty)
@@ -150,20 +122,15 @@ float2 weighted_taps(AoTaps t, bool at_edge)
             const int2 tap = t.base_half + int2(tx, ty);
             if (at_edge && outside(tap, t))
                 continue;
+            const float4 s = load_ao(tap);
             // half-resolution texel `tap` was traced at host pixel 2 * tap
 #ifdef __spirv__
-            const float4 s = load_ao(tap);
             const float2 offset = float2(tap * 2 - t.px);
             const float error = plane_error(s.z, offset, t);
             const float w = exp2(-1.44269504f * (error * error + dot(offset, offset) * (1.0f / 18.0f)));
 #else
-            float2 s;
-            if (!at_edge && tx < 2 && ty < 2)
-                s = block[ty + 2][tx + 2];
-            else
-                s = load_ao(tap).xz;
             const float2 offset = float2(2 * tx, 2 * ty) - phase;
-            const float error = plane_error(s.y, offset, t);
+            const float error = plane_error(s.z, offset, t);
             const float distance2 = offset.x * offset.x + offset.y * offset.y;
             const float w = exp2(-1.44269504f * (error * error + distance2 * (1.0f / 18.0f)));
 #endif
