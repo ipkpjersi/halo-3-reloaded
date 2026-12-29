@@ -1,39 +1,72 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="324" height="48" viewBox="0 0 324 48" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="64" viewBox="0 0 760 64" fill="none">
   <title>HALO RELOADED LAUNCHER</title>
   <style>
-    .mark { stroke: #246788 }
+    .mark { color: #246788 }
     .label { stroke: #233e54 }
     @media (prefers-color-scheme: dark) {
-      .mark { stroke: #80bedf }
+      .mark { color: #80bedf }
       .label { stroke: #cedfee }
     }
+    .heading { transform-origin: 380px 32px }
+    @media (max-width: 650px) {
+      .heading { transform: scale(1.26) }
+      #plate { transform: scaleX(.78) }
+    }
+    @media (max-width: 515px) {
+      .heading { transform: translateX(-11px) scale(1.9) }
+      .symbol { transform-origin: 48px 24px; transform: scale(.7) }
+      #plate { display: none }
+    }
   </style>
-  <g class="mark" stroke-width="2.25" transform="translate(2.4 2.4) scale(.9)">
-    <path d="M3 24H14A10 10 0 0 1 24 14V3M41 24A17 17 0 0 0 28 7.5M7.5 20A17 17 0 0 1 20 7.5"/>
-    <path d="M7 24A17 17 0 0 0 20 40.5M28 40.5A17 17 0 0 0 41 24H34"/>
-    <path d="M24 39V27A5 5 0 1 1 29 32M13 29A12 12 0 0 0 20 35"/>
-    <circle cx="24" cy="42" r="3.1"/>
-  </g>
-  <g class="label" transform="translate(53 16)" stroke-width="1.85" stroke-linecap="square" stroke-linejoin="round">
-    <path transform="translate(0)" d="M0 0V16M8.5 0V16M0 7.7H8.5"/>
-    <path transform="translate(13.2)" d="M0 16 4.6 0H5.4L10 16M1.5 11H8.5"/>
-    <path transform="translate(27.5)" d="M0 0V16H7"/>
-    <path transform="translate(38.6)" d="M0 4.6Q0-.2 4.5-.2T9 4.6V11.4Q9 16.2 4.5 16.2T0 11.4Z"/>
-    <path transform="translate(58.3)" d="M0 16V0H4.4Q8.5 0 8.5 4V4.7Q8.5 8.7 4.4 8.7H0M4.6 8.7 8.9 16"/>
-    <path transform="translate(71.5)" d="M7.5 0H0V16H7.5M0 7.7H6.5"/>
-    <path transform="translate(83.7)" d="M0 0V16H7"/>
-    <path transform="translate(94.8)" d="M0 4.6Q0-.2 4.5-.2T9 4.6V11.4Q9 16.2 4.5 16.2T0 11.4Z"/>
-    <path transform="translate(108)" d="M0 16 4.6 0H5.4L10 16M1.5 11H8.5"/>
-    <path transform="translate(122.3)" d="M0 0H4Q9 0 9 5V11Q9 16 4 16H0Z"/>
-    <path transform="translate(136)" d="M7.5 0H0V16H7.5M0 7.7H6.5"/>
-    <path transform="translate(148.2)" d="M0 0H4Q9 0 9 5V11Q9 16 4 16H0Z"/>
-    <path transform="translate(167.9)" d="M0 0V16H7"/>
-    <path transform="translate(179)" d="M0 16 4.6 0H5.4L10 16M1.5 11H8.5"/>
-    <path transform="translate(193.4)" d="M0 0V11.8Q0 16.2 4.35 16.2T8.7 11.8V0"/>
-    <path transform="translate(206.8)" d="M0 16V0H.2L8.8 16H9V0"/>
-    <path transform="translate(220.5)" d="M8.6 4V3.7Q8.6-.2 4.4-.2Q0-.2 0 4.4V11.6Q0 16.2 4.4 16.2Q8.6 16.2 8.6 12.3V12"/>
-    <path transform="translate(233.7)" d="M0 0V16M8.5 0V16M0 7.7H8.5"/>
-    <path transform="translate(246.9)" d="M7.5 0H0V16H7.5M0 7.7H6.5"/>
-    <path transform="translate(259.1)" d="M0 16V0H4.4Q8.5 0 8.5 4V4.7Q8.5 8.7 4.4 8.7H0M4.6 8.7 8.9 16"/>
+  <defs>
+    <linearGradient id="faces">
+      <stop stop-color="#719abd" stop-opacity="0"/>
+      <stop offset=".48" stop-color="#719abd" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#719abd" stop-opacity="0"/>
+    </linearGradient>
+    <g id="plate">
+      <path fill="url(#faces)" d="M0 12H53L67 26H98L104 32H125L145 52H72L60 40H0V33H57L68 44H93L88 39H70L61 30H0Z
+        M61 12H99L107 20H137L146 29H204V52H152L128 28H105L99 22H71Z
+        M106 12H204V25H147L137 15H109Z
+        M0 44H58L66 52H0Z"/>
+    </g>
+    <clipPath id="rim"><circle cx="50" cy="50" r="48.5"/></clipPath>
+  </defs>
+  <use href="#plate"/>
+  <use href="#plate" transform="translate(760 64) scale(-1)"/>
+  <g class="heading">
+    <g transform="translate(217 8)">
+      <g class="symbol">
+        <g class="mark" transform="translate(2.25 2.25) scale(0.435)">
+          <circle cx="50" cy="50" r="48.2" fill="none" stroke="currentColor" stroke-width="3.6"/>
+          <path clip-path="url(#rim)" fill="currentColor" d="M37 3H43L40.8 5.5V65.3L48.4 73V98H45.2V73.7L37.5 66V49L34.5 46V18L38.6 13.9V5Z
+            M59.5 3 69 5 65.4 9V34L67 35.6V44L58.5 52.5H55L53.2 54.3V62.2L56.4 65.4V75.6L53.2 78.8V95L55.2 98H49L50.6 95V52.8L61.4 42V5Z
+            M2 58.5H20.5L36 74V95H31.2V85L32.6 83.6V75.5L24 66.9H21.5L15.4 60.8H2Z
+            M98 54.5V60L90.4 52.6H71.5L63.1 61V73L70.8 80.7V94H67.9V81.5L60.7 74.3V59.8L70.7 49.8H90.1L96 55.7Z"/>
+        </g>
+      </g>
+      <g class="label" transform="translate(55 16)" stroke-width="1.85" stroke-linecap="square" stroke-linejoin="round">
+        <path transform="translate(0)" d="M0 0V16M8.5 0V16M0 7.7H8.5"/>
+        <path transform="translate(13.2)" d="M0 16 4.6 0H5.4L10 16M1.5 11H8.5"/>
+        <path transform="translate(27.5)" d="M0 0V16H7"/>
+        <path transform="translate(38.6)" d="M0 4.6Q0-.2 4.5-.2T9 4.6V11.4Q9 16.2 4.5 16.2T0 11.4Z"/>
+        <path transform="translate(58.3)" d="M0 16V0H4.4Q8.5 0 8.5 4V4.7Q8.5 8.7 4.4 8.7H0M4.6 8.7 8.9 16"/>
+        <path transform="translate(71.5)" d="M7.5 0H0V16H7.5M0 7.7H6.5"/>
+        <path transform="translate(83.7)" d="M0 0V16H7"/>
+        <path transform="translate(94.8)" d="M0 4.6Q0-.2 4.5-.2T9 4.6V11.4Q9 16.2 4.5 16.2T0 11.4Z"/>
+        <path transform="translate(108)" d="M0 16 4.6 0H5.4L10 16M1.5 11H8.5"/>
+        <path transform="translate(122.3)" d="M0 0H4Q9 0 9 5V11Q9 16 4 16H0Z"/>
+        <path transform="translate(136)" d="M7.5 0H0V16H7.5M0 7.7H6.5"/>
+        <path transform="translate(148.2)" d="M0 0H4Q9 0 9 5V11Q9 16 4 16H0Z"/>
+        <path transform="translate(167.9)" d="M0 0V16H7"/>
+        <path transform="translate(179)" d="M0 16 4.6 0H5.4L10 16M1.5 11H8.5"/>
+        <path transform="translate(193.4)" d="M0 0V11.8Q0 16.2 4.35 16.2T8.7 11.8V0"/>
+        <path transform="translate(206.8)" d="M0 16V0H.2L8.8 16H9V0"/>
+        <path transform="translate(220.5)" d="M8.6 4V3.7Q8.6-.2 4.4-.2Q0-.2 0 4.4V11.6Q0 16.2 4.4 16.2Q8.6 16.2 8.6 12.3V12"/>
+        <path transform="translate(233.7)" d="M0 0V16M8.5 0V16M0 7.7H8.5"/>
+        <path transform="translate(246.9)" d="M7.5 0H0V16H7.5M0 7.7H6.5"/>
+        <path transform="translate(259.1)" d="M0 16V0H4.4Q8.5 0 8.5 4V4.7Q8.5 8.7 4.4 8.7H0M4.6 8.7 8.9 16"/>
+      </g>
+    </g>
   </g>
 </svg>

@@ -1,23 +1,54 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="104" height="48" viewBox="0 0 104 48" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="64" viewBox="0 0 760 64" fill="none">
   <title>BETA</title>
   <style>
-    .mark { stroke: #246788 }
+    .mark { color: #246788 }
     .label { stroke: #233e54 }
     @media (prefers-color-scheme: dark) {
-      .mark { stroke: #80bedf }
+      .mark { color: #80bedf }
       .label { stroke: #cedfee }
     }
+    .heading { transform-origin: 380px 32px }
+    @media (max-width: 650px) {
+      .heading { transform: scale(1.26) }
+    }
+    @media (max-width: 515px) {
+      .heading { transform: translateX(-11px) scale(1.9) }
+      .symbol { transform-origin: 48px 24px; transform: scale(.7) }
+    }
   </style>
-  <g class="mark" stroke-width="2.25" transform="translate(2.4 2.4) scale(.9)">
-    <path d="M3 24H24V3M7.5 20A17 17 0 0 1 20 7.5M24 7A17 17 0 0 1 41 24M7 24A17 17 0 0 0 20 40.5M28 40.5A17 17 0 0 0 40.5 28"/>
-    <path d="M29 13A12 12 0 0 1 36 24H45M12 24A12 12 0 0 0 24 36V45"/>
-    <circle cx="20" cy="20" r="4"/>
-    <circle cx="28" cy="28" r="4"/>
-  </g>
-  <g class="label" transform="translate(53 16)" stroke-width="1.85" stroke-linecap="square" stroke-linejoin="round">
-    <path transform="translate(0)" d="M0 0H4.4Q8.2 0 8.2 3.6V4.1Q8.2 7.7 4.4 7.7H0M0 0V16H4.6Q8.6 16 8.6 12V11.6Q8.6 7.7 4.5 7.7"/>
-    <path transform="translate(13.2)" d="M7.5 0H0V16H7.5M0 7.7H6.5"/>
-    <path transform="translate(25.2)" d="M0 0H9.5M4.75 0V16"/>
-    <path transform="translate(37.6)" d="M0 16 4.6 0H5.4L10 16M1.5 11H8.5"/>
+  <defs>
+    <linearGradient id="faces">
+      <stop stop-color="#719abd" stop-opacity="0"/>
+      <stop offset=".48" stop-color="#719abd" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#719abd" stop-opacity="0"/>
+    </linearGradient>
+    <g id="plate">
+      <path fill="url(#faces)" d="M0 12H40L54 26H74L94 46H125L131 52H0V31H42L51 40H65L54 29H47L41 23H0Z
+        M48 12H108L114 18H145L170 43H204V52H137L127 42H98L77 21H57Z
+        M115 12H204V38H171L147 14H117Z"/>
+    </g>
+    <clipPath id="rim"><circle cx="50" cy="50" r="48.5"/></clipPath>
+  </defs>
+  <use href="#plate"/>
+  <use href="#plate" transform="translate(760 64) scale(-1)"/>
+  <g class="heading">
+    <g transform="translate(327 8)">
+      <g class="symbol">
+        <g class="mark" transform="translate(2.25 2.25) scale(0.435)">
+          <circle cx="50" cy="50" r="48.2" fill="none" stroke="currentColor" stroke-width="3.6"/>
+          <path clip-path="url(#rim)" fill="currentColor" d="M22 9V22L30 30H48L58 40V62L64 68V97H60V72L52 64V48L54 46V41L47 34H42L40 32H28L18 22V12Z
+            M61 1V17L73 29V51L82 60H99V64H80L68 52V35L64 31V25L58 19V7L55 4Z
+            M1 49H30L43 62V78L49 84V98H46V85L37 76V66L39 64V62L31 54H22L20 52H1Z
+            M1 65H16L29 78V94H25V82L17 74H13L8 69H1Z
+            M98 40H87L81 34V6H77V37L85 45H90L92 43H99Z"/>
+        </g>
+      </g>
+      <g class="label" transform="translate(55 16)" stroke-width="1.85" stroke-linecap="square" stroke-linejoin="round">
+        <path transform="translate(0)" d="M0 0H4.4Q8.2 0 8.2 3.6V4.1Q8.2 7.7 4.4 7.7H0M0 0V16H4.6Q8.6 16 8.6 12V11.6Q8.6 7.7 4.5 7.7"/>
+        <path transform="translate(13.2)" d="M7.5 0H0V16H7.5M0 7.7H6.5"/>
+        <path transform="translate(25.2)" d="M0 0H9.5M4.75 0V16"/>
+        <path transform="translate(37.6)" d="M0 16 4.6 0H5.4L10 16M1.5 11H8.5"/>
+      </g>
+    </g>
   </g>
 </svg>
