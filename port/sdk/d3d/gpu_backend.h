@@ -883,8 +883,9 @@ gpu_result gpu_backend_create(uint32_t kind, const struct s_gpu_backend_create_i
 gpu_result vulkan_gpu_backend_create(const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
 #ifdef HALO3_64BIT
 #ifdef _WIN32
-/* One non-indexed rectangle replacing a whole target. Only retire its snapshot if the draw was recorded. */
-uint32_t d3d12_gpu_draw_overwrite(s_gpu_backend *gpu);
+/* A non-indexed rectangle list replacing a whole target. Only retire its snapshot if the draw was recorded. */
+uint32_t d3d12_gpu_draw_overwrite(s_gpu_backend *gpu, uint32_t vertices);
+uint32_t d3d12_gpu_reads_snapshot_alpha(gpu_bind_group textures, s_gpu_image *snapshot);
 #endif
 /* Fast path for a 4x EDRAM depth view. Returns 0 when the caller should use rectangle copies.
  * values contains width, height, scale and whether to gather rows. DX12 consumes it directly.

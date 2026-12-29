@@ -157,7 +157,8 @@ void xenos_table_row(Xenos_Tables *t, Strings *st, Microcode_Shader *s, xenos::M
     if (opts.dxil && !opts.dxbc && !opts.glsl && m->model == xenos::Model_Compute)
         flags |= XENOS_FLAG_BOUNDED_FETCH;
     if (layout) {
-        flags |= m->model == xenos::Model_Fragment ? XENOS_FLAG_ZERO_ALPHA :
+        flags |= m->model == xenos::Model_Fragment ?
+                     (s->hash == 0xd055afea7d4f0f8cull ? XENOS_FLAG_SNAPSHOT_ALPHA : XENOS_FLAG_ZERO_ALPHA) :
                  m->model == xenos::Model_Compute ? XENOS_FLAG_PARTICLE_LAYOUT_V1 : XENOS_FLAG_MESH_LAYOUT_NO_CLIP;
         flags |= layout << 16;
     }

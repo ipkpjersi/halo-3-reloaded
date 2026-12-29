@@ -6889,9 +6889,27 @@ extern "C" void d3d12_gpu_draw_stipple(s_gpu_backend *gpu, const s_stipple_input
     s.scissor = d->scissor;
 }
 
-extern "C" uint32_t d3d12_gpu_draw_overwrite(s_gpu_backend *gpu)
+extern "C" uint32_t d3d12_gpu_reads_snapshot_alpha(gpu_bind_group textures, s_gpu_image *snapshot)
 {
-    return draw(self_of(gpu), 3, 1, 0, 0);
+    const auto *group = pointer_of<s_group>(textures);
+    const auto *source = image_of(snapshot);
+    if (!source || !group || group->kind != k_bind_textures ||
+        source->internal_format != k_gpu_format_r16g16b16a16_unorm || source->desc.view_type != k_gpu_view_2d ||
+        source->desc.mip_levels != 1 || source->desc.array_layers != 1)
+        return 0;
+    const uint32_t descriptor = group->sources[1];
+    if (descriptor == k_none) return 0;
+    if (descriptor == source->raw_view.descriptor) return 1;
+    uint32_t swizzle;
+    if (descriptor == source->view.descriptor) swizzle = source->desc.swizzle;
+    else if (descriptor == source->swizzled_view.descriptor) swizzle = source->swizzled_swizzle;
+    else return 0;
+    return (swizzle >> 24) == 0 || (swizzle >> 24) == k_gpu_swizzle_a;
+}
+
+extern "C" uint32_t d3d12_gpu_draw_overwrite(s_gpu_backend *gpu, uint32_t vertices)
+{
+    return draw(self_of(gpu), vertices, 1, 0, 0);
 }
 
 extern "C" uint32_t d3d12_gpu_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination,

@@ -29,6 +29,7 @@ struct H {
     bool decorator_alpha;
     bool tested_alpha;
     bool zero_alpha;
+    bool snapshot_alpha;
     bool particle_layout;
     bool particle_address;
     const xe_mesh_layout::declaration *mesh;

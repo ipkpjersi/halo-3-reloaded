@@ -214,6 +214,7 @@ static const u32 XENOS_FLAG_BOUNDED_FETCH = 256;
 static const u32 XENOS_FLAG_PARTICLE_LAYOUT_V1 = 512;
 static const u32 XENOS_FLAG_MESH_LAYOUT_NO_CLIP = 2048;
 static const u32 XENOS_FLAG_ZERO_ALPHA = 4096;
+static const u32 XENOS_FLAG_SNAPSHOT_ALPHA = 8192;
 
 void read_game_shaders(Microcode_Set *mc);
 void xenos_build(Microcode_Set *mc, isize maps);

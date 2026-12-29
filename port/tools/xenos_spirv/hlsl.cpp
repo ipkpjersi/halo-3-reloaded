@@ -128,7 +128,8 @@ static HLSL_Result translate_hlsl_program(Container *c, Program *p, bool dxil, u
     h->foliage_albedo = dxil && h->model == Model_Fragment &&
         (microcode_hash == 0xd61978a5de8e3932ull || microcode_hash == 0x04986fedc59de34bull ||
          microcode_hash == 0x774257f4dcbfb340ull || microcode_hash == 0x777ca432a8fff519ull);
-    h->zero_alpha = fixed && h->model == Model_Fragment;
+    h->snapshot_alpha = fixed && h->model == Model_Fragment && microcode_hash == 0xd055afea7d4f0f8cull;
+    h->zero_alpha = fixed && h->model == Model_Fragment && !h->snapshot_alpha;
     h->decorator_alpha = h->zero_alpha && !p->has_labels && !p->kills && !p->memexport &&
         p->tfetch_count == 1 &&
         (microcode_hash == 0xa7d978f08a6f13f8ull || microcode_hash == 0xef37fa07505be607ull);
@@ -239,7 +240,7 @@ static HLSL_Result translate_hlsl_program(Container *c, Program *p, bool dxil, u
     }
     if (p->memexport) hl_memexport_flush(h);
     const isize before_outputs = h->body.b.len;
-    hl_stage_outputs(h, true);
+    hl_stage_outputs(h, !h->snapshot_alpha);
     if (h->err.n != 0) {
         res.error = h->err;
         Meta &m = h->meta;
@@ -277,7 +278,8 @@ HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil, u64 microcode_ha
         // Decorators and foliage lighting. Keep the shared base module
         // identical for other microcode that translates to the same PS.
         if (!r.opaque_text.n || (microcode_hash != 0xa7d978f08a6f13f8ull &&
-            microcode_hash != 0xef37fa07505be607ull && microcode_hash != 0x7bcdaa495e6914d5ull))
+            microcode_hash != 0xef37fa07505be607ull && microcode_hash != 0x7bcdaa495e6914d5ull &&
+            microcode_hash != 0xd055afea7d4f0f8cull))
             return r;
     } else if (r.meta.model == Model_Compute && microcode_hash == xe_particle_layout::update_hash) {
         if (c->vertex_elements.len != xe_particle_layout::fields) return r;

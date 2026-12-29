@@ -336,6 +336,16 @@ bool validate_v3(s_shader_pack *pack, uint32_t version)
              (x.flags >> 16) <= pack->root_signature_module || (x.flags >> 16) >= h->module_count ||
              (x.flags >> 16) == x.module_index))
             return fail("shader pack: invalid zero-alpha specialization");
+        if (x.flags & k_shader_pack_xenos_snapshot_alpha) {
+            const uint32_t variant = x.flags >> 16;
+            if (pack->module_format != SHADER_PACK_MODULE_FORMAT_DXIL || x.stage != k_shader_pack_stage_pixel ||
+                x.model != k_shader_pack_xenos_fragment || x.color_outputs != 1u ||
+                (x.flags & (k_shader_pack_xenos_zero_alpha | k_shader_pack_xenos_kills |
+                            k_shader_pack_xenos_depth | k_shader_pack_xenos_memexport)) ||
+                ((uint64_t)x.hash_hi << 32 | x.hash_lo) != 0xd055afea7d4f0f8cull ||
+                variant <= pack->root_signature_module || variant >= h->module_count || variant == x.module_index)
+                return fail("shader pack: invalid displacement specialization");
+        }
         if (x.flags & (k_shader_pack_xenos_mesh_layout_v1 | k_shader_pack_xenos_mesh_layout_no_clip)) {
             if ((x.flags & k_shader_pack_xenos_mesh_layout_v1) && (x.flags & k_shader_pack_xenos_mesh_layout_no_clip))
                 return fail("shader pack: conflicting mesh layout specializations");

@@ -143,6 +143,11 @@ void hl_stage_outputs(H *h, bool alpha_test) {
             hl_line(h, "xe_out.oC%d = oC%d * xe_color_exp_bias.%s;", i, i, XYZW_STR[i]);
             if (i == 0 && h->zero_alpha)
                 hl_line(h, "xe_out.oC0.w = 0.0;");
+            // The RGB-only displacement pass preserves the unfiltered
+            // destination alpha. Fetch it at the output pixel, before
+            // any displacement, independently of the guest sampler.
+            if (i == 0 && h->snapshot_alpha)
+                hl_line(h, "xe_out.oC0.w = xe_tf1_2d.Load(int3(xe_in.position.xy, 0)).w;");
         }
         // clamped as the SPIR-V FragDepth
         if (h->meta.depth_output) hl_line(h, "xe_out.depth = saturate(oDepth.x);");

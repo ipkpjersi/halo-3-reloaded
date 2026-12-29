@@ -17288,6 +17288,8 @@ void xe_direct_cutout(const s_shader_pack_xenos *ps, s_gpu_graphics_state &state
 uint32_t xe_pixel_module(const s_shader_pack_xenos *ps, const s_gpu_graphics_state &state)
 {
     if (!ps) return SHADER_PACK_NOT_FOUND;
+    if ((ps->flags & k_shader_pack_xenos_snapshot_alpha) && state.fragcoord_offset[1] == 2)
+        return ps->flags >> 16;
     const auto &blend = state.blend[0];
     if ((ps->flags & k_shader_pack_xenos_zero_alpha) && state.fragcoord_offset[0] &&
         !blend.enable && blend.src_alpha == k_gpu_blend_constant_alpha && state.blend_constants[3] == 0.0f)
@@ -17319,6 +17321,15 @@ void xe_queue_replay(s_xe_pipeline_key key, bool monolithic)
         key.state.fragcoord_offset[1] = 1;
     if (key.pixel != SHADER_PACK_NOT_FOUND)
         xe_direct_cutout(&ps, key.state);
+    // Prewarm the common full-window displacement variant. A live draw
+    // must independently prove coverage and the actual t1 descriptor.
+    if (key.pixel != SHADER_PACK_NOT_FOUND && (ps.flags & k_shader_pack_xenos_snapshot_alpha) &&
+        key.kind == k_xe_pipeline_rectangles && !key.state.fragcoord_offset[0] &&
+        !key.state.blend[0].enable && key.state.blend[0].write_mask == 7 &&
+        key.state.color_formats[0] == k_gpu_format_r16g16b16a16_unorm) {
+        key.state.fragcoord_offset[1] = 2;
+        key.state.blend[0].write_mask = 15;
+    }
     const uint32_t hash = xe_hash_words(&key, sizeof(key));
     const uint32_t map_key = hash != 0 ? hash : 1u;
     if (xe_replay_find(key, map_key) != 0)
@@ -18597,14 +18608,16 @@ s_xe_static_state xe_static_state(const s_port_vk_render_state &rs, const s_shad
 
 bool xe_graphics_pipeline(s_xe_pipeline_fast_cache &cache, const s_xe_rows_memo &live, const s_port_vk_draw *draw,
                            const s_shader_pack_xenos *vs, const s_shader_pack_xenos *ps,
-                           uint32_t topology, bool restart, uint32_t slots, bool generic_mesh = false)
+                           uint32_t topology, bool restart, uint32_t slots, bool generic_mesh = false,
+                           bool snapshot_alpha = false)
 {
+    const int32_t variant = snapshot_alpha ? 2 : generic_mesh ? 1 : 0;
     const uint32_t scale = g_pass_depth && draw->state.slope_scale_depth_bias ? bound_res_scale() : 1u;
     const bool same_draw = draw->state_gen != 0 && cache.dynamic_gen == draw->state_gen;
     const bool same_pass = cache.pass_epoch == g_pass_format_epoch;
     const bool same_identity = cache.pipeline && cache.live == &live && cache.topology == topology &&
                                cache.restart == (uint32_t)restart && cache.slots == slots &&
-                               cache.state.fragcoord_offset[1] == (int32_t)generic_mesh;
+                               cache.state.fragcoord_offset[1] == variant;
     if (same_identity && same_draw && same_pass && cache.scale == scale) {
         if (cache.entry - 1u < g_xe_pipelines.count)
             g_xe_pipelines.items[cache.entry - 1u].used_frame = g_presented;
@@ -18633,7 +18646,8 @@ bool xe_graphics_pipeline(s_xe_pipeline_fast_cache &cache, const s_xe_rows_memo 
     } else {
         xe_state(draw, topology, restart, ps, slots, &cache.state);
         xe_direct_cutout(ps, cache.state);
-        cache.state.fragcoord_offset[1] = generic_mesh ? 1 : 0;
+        cache.state.fragcoord_offset[1] = variant;
+        if (snapshot_alpha) cache.state.blend[0].write_mask = 15;
         cache.pipeline = xe_pipeline(live.kind, vs, ps, live.extra, cache.state);
         cache.entry = cache.pipeline != 0 ? g_xe_last_entry : 0u;
         if (cache.pipeline && g_vk && gpu_fp_pipeline_is_dynamic(cache.pipeline))
@@ -18745,6 +18759,39 @@ static bool bloom_spirv_pair(uint32_t vertex, uint32_t pixel, const s_shader_ent
     }
     return false;
 }
+
+#ifdef _WIN32
+static s_target_entry *displacement_overwrite(s_draw_geometry draw, const s_shader_entry &vs,
+                                               const s_shader_pack_xenos &ps, uint32_t slots, gpu_bind_group textures)
+{
+    auto *t = g_bound_color[0];
+    if (!(ps.flags & k_shader_pack_xenos_snapshot_alpha) || vs.hash_hi != 0x6e6b1b07u || vs.hash_lo != 0x00db1c5au ||
+        g_gpu->caps.kind != k_gpu_backend_d3d12 || !t || !t->snapshot_texture || t->logical_target != 13 ||
+        t->host_format != k_gpu_format_r16g16b16a16_unorm || t->host_width != t->width || t->host_height != t->height ||
+        t->msaa || t->scale != 1 || t->strip_height || g_bound_depth || t->pending_clear_flags || logical_needs_sync(t) ||
+        g_active_query || g_export.base || tracing() || resolve_dumping() || g_present_resolve >= 0 || !draw.override ||
+        !(slots & 1u) || !xe_displacement_fullscreen(*draw.packet, draw.stream(0),
+            static_cast<const s_xenos_d3d_vertex_element *>(draw.declaration()), t->width, t->height))
+        return nullptr;
+    for (uint32_t i = 1; i < 4; ++i) {
+        const auto *other = g_bound_color[i];
+        if ((slots & (1u << i)) && (!other || other->host_width != t->host_width || other->host_height != t->host_height ||
+                                   other->logical_target == t->logical_target))
+            return nullptr;
+    }
+    auto *snapshot = &g_textures.items[t->snapshot_texture - 1u];
+    if (slot_resolved(draw.packet, 1) != snapshot || !snapshot->image || snapshot->image == t->image ||
+        !d3d12_gpu_reads_snapshot_alpha(textures, snapshot->image))
+        return nullptr;
+    for (unsigned i = 0; i < ps.texture_count; ++i) {
+        const auto fetch = ps.textures[i].fetch;
+        if (fetch >= PORT_VK_SAMPLER_COUNT) return nullptr;
+        const auto *sampled = slot_resolved(draw.packet, fetch);
+        if (sampled && sampled->image == t->image) return nullptr;
+    }
+    return t;
+}
+#endif
 
 static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs, s_shader_entry *ps,
                                        uint32_t slots)
@@ -19246,6 +19293,26 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
     } bloom;
     if (primitive_type == PORT_VK_PT_RECTLIST && !indexed && !start && count == 3)
         bloom.target = bloom_overwrite(draw, vs_entry, ps_entry, slots);
+    bool snapshot_alpha = false;
+#ifdef _WIN32
+    if (primitive_type == PORT_VK_PT_RECTLIST && !indexed && !start && count == 300 && ps) {
+        bloom.target = displacement_overwrite(draw, *vs_entry, *ps, slots, textures.set);
+        snapshot_alpha = bloom.target != nullptr;
+        if (g_presented == g_bloom_trace_frame && g_bound_color[0]) {
+            const auto &t = *g_bound_color[0];
+            auto *src = slot_resolved(draw.packet, 1);
+            char msg[245];
+            snprintf(msg, sizeof(msg), "colour: displacement %u variant %x scissor %d %d %d %d strip %u grid %u source %u alpha %u\n",
+                     unsigned(snapshot_alpha), ps->flags, draw->scissor[0], draw->scissor[1], draw->scissor[2], draw->scissor[3],
+                     t.strip_height, unsigned(xe_displacement_fullscreen(*draw.packet, draw.stream(0),
+                        static_cast<const s_xenos_d3d_vertex_element *>(draw.declaration()), t.width, t.height)),
+                     src ? unsigned(src - g_textures.items + 1) : 0u,
+                     src && src->image && g_gpu->caps.kind == k_gpu_backend_d3d12 ?
+                        d3d12_gpu_reads_snapshot_alpha(textures.set, src->image) : 0u);
+            port_write_error(msg);
+        }
+    }
+#endif
     if (g_presented == g_bloom_trace_frame) {
         // A logical colour conversion can happen on the very first draw
         // in a pass. Include the bindings that trigger it, even if there
@@ -19293,7 +19360,7 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
         generic_mesh = (needs_clip && (vs->flags & k_shader_pack_xenos_mesh_layout_no_clip)) ||
                        !mesh || !vf_ptr || !mesh->matches(*vf_ptr);
     }
-    if (!xe_graphics_pipeline(graphics, live, draw.packet, vs, ps, topology, restart, slots, generic_mesh)) {
+    if (!xe_graphics_pipeline(graphics, live, draw.packet, vs, ps, topology, restart, slots, generic_mesh, snapshot_alpha)) {
         if (!has_mesh || generic_mesh || g_xe_async ||
             !xe_graphics_pipeline(graphics, live, draw.packet, vs, ps, topology, restart, slots, true))
             return;
@@ -19367,13 +19434,13 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
             inputs.linear = linear_gamma_mask & 1u;
             d3d12_gpu_draw_stipple(g_gpu, &inputs);
         } else if (bloom.target && g_gpu->caps.kind == k_gpu_backend_d3d12) {
-            if (!d3d12_gpu_draw_overwrite(g_gpu))
+            if (!d3d12_gpu_draw_overwrite(g_gpu, count))
                 return; // descriptor allocation or binding failed, retain the previous pixels
         } else
 #endif
             record_draw(count, 1, start, 0);
         if (bloom.target) {
-            if (g_frame_stats_window) ++g_frame_stats.bloom_overwrites;
+            if (g_frame_stats_window && !snapshot_alpha) ++g_frame_stats.bloom_overwrites;
             unlink_color_snapshot(bloom.target);
             logical_written(bloom.target);
             bloom.target = nullptr;

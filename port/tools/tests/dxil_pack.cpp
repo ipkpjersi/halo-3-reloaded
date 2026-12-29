@@ -130,6 +130,14 @@ int main()
     check(false);
     f.ps.flags = k_shader_pack_xenos_zero_alpha;
     check(false);
+    f.ps.flags = k_shader_pack_xenos_snapshot_alpha | (3u << 16);
+    check(false);
+    f.ps.hash_hi = 0xd055afeau;
+    f.ps.hash_lo = 0x7d4f0f8cu;
+    check(true);
+    f.ps.flags |= k_shader_pack_xenos_kills;
+    check(false);
+    f.ps.hash_hi = f.ps.hash_lo = 0;
     f.ps.flags = 0;
     memcpy(f.extension, "OPA1", 4);
     f.extension[1] = 1;
