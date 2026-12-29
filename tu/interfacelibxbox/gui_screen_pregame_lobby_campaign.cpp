@@ -18,6 +18,9 @@
 #include "interface/gui_screens/pregame_lobby/gui_screen_pregame_lobby_campaign.h"
 #include "interface/c_controller.h"
 #include "interface/c_gui_bitmap_widget.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "interface/main_menu_scene.h"
+#endif
 #include "interface/user_interface_allocation.h"
 #include "networking/logic/network_session_interface.h"
 #include "networking/logic/network_life_cycle.h"
@@ -92,6 +95,7 @@ void c_gui_screen_pregame_lobby_campaign::initialize()
 {
     c_gui_screen_pregame_lobby::initialize();
 #if !defined(_XBOX) || defined(__clang__)
+    mythic_menu_fit_campaign_lobby(this);
     set_initial_focus_by_name(_string_id_gui__lobby_list, _string_id_global__name, _string_id_gui__start_game);
 #else
     set_initial_focus(_string_id_gui__lobby_list, 4);

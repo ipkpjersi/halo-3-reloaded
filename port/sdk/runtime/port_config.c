@@ -219,7 +219,7 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
       "number of built-in bots to add to your Custom Games lobby when hosting (0 to 15)" },
     { k_section_network, "bot_difficulty", "HALO3_BOT_DIFFICULTY", k_kind_choice, 1, 0, 0, k_bot_difficulties, "auto",
       "how well the bots in Custom Games you host play: auto (each bot's own level, as before), easy, normal, heroic,\n"
-      "legendary, mythic, or mixed (each bot draws one of easy to legendary for the match). Matchmaking bots always\n"
+      "legendary, mythic, or mixed (each bot draws one of easy to mythic for the match). Matchmaking bots always\n"
       "use auto" },
     { k_section_network, "diagnostics", "HALO3_DIAGNOSTICS", k_kind_choice, 1, 0, 0, k_diagnostic_modes, "auto",
       "diagnostics: auto (share on beta and dev, off on stable), off, local, or share numeric stability,\n"

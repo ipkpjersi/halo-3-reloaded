@@ -130,6 +130,8 @@ class c_user_interface_text_parse_manager;
 #include "tag_files/string_ids.h"
 #include <new>
 #if !defined(_XBOX) || defined(__clang__)
+#include "interface/interface_constants_inline.h"
+#include "../../port/probe/splitscreen_view.h"
 #include "render/splitscreen_layout_setting.h"
 #endif
 
@@ -1336,8 +1338,22 @@ extern "C" void gui_screen_widget_reposition_for_splitscreen(c_gui_screen_widget
     interface_get_current_display_settings(0, 0, &render_bounds, &inset_render_bounds);
     long width = (render_bounds.x1 - render_bounds.x0) - (inset_render_bounds.x1 - inset_render_bounds.x0);
     long height = (render_bounds.y1 - render_bounds.y0) - (inset_render_bounds.y1 - inset_render_bounds.y0);
+#if !defined(_XBOX) || defined(__clang__)
+    // On a display that is not 16:9 the title-safe bounds are those of the centred 16:9 frame. The area outside that frame
+    // is no margin of a split-screen view, which reaches the display's edges.
+    long outside_width, outside_height;
+    rasterizer_get_area_outside_widescreen_frame(&outside_width, &outside_height);
+    width -= outside_width;
+    height -= outside_height;
+#endif
     float dy = (float)height * 0.25f;
     float dx = (float)width * 0.25f;
+#if !defined(_XBOX) || defined(__clang__)
+    // The margins are render pixels, and the widget bounds are authored units that are scaled to render pixels later.
+    const real_vector2d scaling = interface_get_authoring_to_target_dimensions_scaling();
+    dx /= scaling.i;
+    dy /= scaling.j;
+#endif
     if ((long)window >= (player_count >> 1))
         dy = -dy;
     float fx = 0.0f;

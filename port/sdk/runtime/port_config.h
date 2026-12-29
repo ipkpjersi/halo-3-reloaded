@@ -236,7 +236,7 @@ PORT_MS_ABI int port_config_custom_bots(void); // 0..15 bots in Custom Games lob
 PORT_MS_ABI int port_config_custom_bots_locked(void);
 PORT_MS_ABI void port_config_set_custom_bots(int count);
 // Custom Games bots you host: 0 auto (each bot's own baked-in tier, as before), 1 easy, 2 normal, 3 heroic,
-// 4 legendary, 5 mythic, 6 mixed (each bot draws one of easy..legendary for the match). Matchmaking always uses auto.
+// 4 legendary, 5 mythic, 6 mixed (each bot draws one of easy..mythic for the match). Matchmaking always uses auto.
 // Edit Game Options lists it beneath Bot Count (include/interface/custom_game_bots.h).
 PORT_MS_ABI int port_config_bot_difficulty(void);
 PORT_MS_ABI int port_config_bot_difficulty_locked(void);
