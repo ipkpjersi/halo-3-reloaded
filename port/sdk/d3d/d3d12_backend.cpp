@@ -556,6 +556,8 @@ struct s_d3d12 {
     s_buffer *particle_source, *particle_copy;
     dx12_particles::batch particles;
     uint32_t particle_rows, particle_shared, particle_refreshes;
+    uint32_t particle_binding_changes[256];
+    const s_group *particle_textures;
     uint64_t particle_saved_bytes;
     // rendering
     uint32_t rendering, rendering_width, rendering_height;
@@ -6563,6 +6565,9 @@ void backend_destroy(s_d3d12 *d)
         return;
     if (d->particle_rows)
         log_text(d, "d3d12: particle rows sharing a snapshot: %u of %u", d->particle_shared, d->particle_rows);
+    for (uint32_t i = 0; i < 256; ++i)
+        if (d->particle_binding_changes[i])
+            log_text(d, "d3d12: independent particle rows changing bindings %02x: %u", i, d->particle_binding_changes[i]);
     if (d->particle_refreshes)
         log_text(d, "d3d12: partial particle snapshot refreshes: %u, %llu KiB avoided",
                  d->particle_refreshes, (unsigned long long)(d->particle_saved_bytes >> 10));
@@ -6735,6 +6740,21 @@ extern "C" void d3d12_gpu_dispatch_particles(s_gpu_backend *gpu)
     const bool continuous = d->particle_source == source && d->particle_copy == read.copy &&
                             d->uavs_ordered && d->barriers.count == 1;
     const bool reuse = continuous && d->particles.independent(row);
+    if (d->pass_frame && d->pass_frame->full_profile) {
+        // Bits 0..5 are the constant blocks. 6 and 7 mark changes of
+        // vertex/export views and the texture group respectively.
+        if (reuse) {
+            uint32_t mask = 0;
+            for (uint32_t i = 0; i < 6; ++i) {
+                const auto address = b.cbv[i] ? b.cbv[i] : d->zero_buffer->address;
+                if (address != b.cbv_set[i]) mask |= 1u << i;
+            }
+            if (b.table_set[2] != view_heap_gpu(d, b.memory_base)) mask |= 64u;
+            if (b.textures != d->particle_textures) mask |= 128u;
+            ++d->particle_binding_changes[mask];
+        }
+        d->particle_textures = b.textures;
+    }
     if (reuse) {
         --d->barriers.count;
         d->particle_source = nullptr;
