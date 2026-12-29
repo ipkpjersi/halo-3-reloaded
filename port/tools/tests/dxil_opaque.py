@@ -322,6 +322,10 @@ int main() {
     assert(!early.error.n && str_index(early.text, opacity_read) >= 0);
     assert(str_index(early.text, opacity_read) < str_index(early.text, "discard;"));
     assert(str_index(early.text, "discard;") < str_index(early.text, normal_read));
+    assert(str_contains(early.text, "xe_fetch_derived[2].x & 8u"));
+    assert(str_contains(early.text, "xe_fetch_derived[1].x & 7u"));
+    assert(str_contains(early.text, "precise float4 c = g * 255.0"));
+    assert(!str_contains(translate_hlsl(&c, &p).text, "precise float4 c = g * 255.0"));
     assert(str_index(early.opaque_text, normal_read) < str_index(early.opaque_text, opacity_read));
     assert(!str_contains(early.opaque_text, "discard;"));
     assert(write_entire_file(S("early.hlsl"), early.text));

@@ -559,7 +559,7 @@ static Str hl_sample_stacked(H *h, Texture_Fetch *f, HV3 c, Str depth) {
     return hl_tmp(h, "float4", tfmt("%s + ((%s - %s) * %s)", s0, s1, s0, frac));
 }
 
-static Str hl_fetch_gamma(H *h, u32 fc, Str r);
+static Str hl_fetch_gamma(H *h, u32 fc, u32 swizzle, Str r);
 static Str hl_weights(H *h, Texture_Fetch *f, HV3 c, HV3 sizes, int n);
 static HV3 hl_fetch_sizes(H *h, u32 fc, u32 kind);
 static HV3 hl_fetch_coords(H *h, Texture_Fetch *f, HV3 c, HV3 sizes, int n);
@@ -687,7 +687,7 @@ void hl_emit_tfetch(H *h, Instr *in) {
     }
     }
     // GPUSIGN_GAMMA: degammaed here, after the swizzle, as Xenia does (the host image holds the raw codes)
-    r = hl_fetch_gamma(h, fc, r);
+    r = hl_fetch_gamma(h, fc, f->dst_swz, r);
     // the fetch constant's exp_adjust as the scale 2^exp_adjust (XeFetch.derived[n].y)
     r = hl_tmp(h, "float4", tfmt("%s * asfloat(xe_fetch_derived[%d].y)", r, fc));
     hl_store_fetch_result(h, f->dst_reg, f->dst_rel, f->dst_swz, r);
@@ -714,6 +714,21 @@ static void hl_pwl_gamma_fn(H *h) {
     Buf *s = &h->fns;
     s->str("float4 xe_pwl_gamma_to_linear(float4 gamma) {\n");
     s->str("\tfloat4 g = saturate(gamma); // NaN to 0\n");
+    if (h->dxil) {
+        // The four linear segments meet at 64, 96 and 192, with increasing
+        // slopes. Their maximum gives the same result without selecting
+        // separate scale/offset pairs. Round to code units first (as in
+        // g * 261120 followed by power-of-two scaling). Below code 96 the
+        // correction truncates to zero even with the third segment's scale.
+        s->str("\tprecise float4 c = g * 255.0;\n"
+               "\tfloat4 lo = max(c, mad(c, 2.0, -64.0));\n"
+               "\tfloat4 hi = max(mad(c, 4.0, -256.0), mad(c, 8.0, -1024.0));\n"
+               "\tfloat4 lin = max(lo, hi);\n"
+               "\tfloat4 scale = select(lin >= 512.0, (float4)(8.0 / 1024.0), (float4)(4.0 / 1024.0));\n"
+               "\tlin = lin + trunc(lin * scale);\n");
+        sb_fmt(s, "\treturn lin * %s;\n}\n\n", hl_flit((float)(1.0 / 1023.0)));
+        return;
+    }
     sb_fmt(s, "\tbool4 ge3 = g >= %s;\n", hl_flit((float)(192.0 / 255.0)));
     sb_fmt(s, "\tfloat4 scale32 = select(ge3, (float4)%s, (float4)%s);\n", hl_flit((float)(8.0 / 1024.0)),
            hl_flit((float)(4.0 / 1024.0)));
@@ -732,9 +747,20 @@ static void hl_pwl_gamma_fn(H *h) {
 }
 
 // GPUSIGN_GAMMA per result component (as fetch_gamma)
-static Str hl_fetch_gamma(H *h, u32 fc, Str r) {
+static Str hl_fetch_gamma(H *h, u32 fc, u32 swizzle, Str r) {
+    // The DXIL branch tests the whole mask. A fetch of just opacity
+    // should not enter the RGB conversion path for a gamma colour map.
+    u32 used = 0;
+    if (h->dxil) {
+        for (u32 k = 0; k < 4; ++k) {
+            const u32 channel = fetch_dst_component(swizzle, k);
+            if (channel < 4) used |= 1u << channel;
+        }
+        if (!used) return r;
+    }
     hl_pwl_gamma_fn(h);
-    Str m = hl_tmp(h, "uint", tfmt("xe_fetch_derived[%d].x", fc));
+    Str m = hl_tmp(h, "uint", h->dxil && used != 15 ? tfmt("xe_fetch_derived[%d].x & %s", fc, hl_ulit(used))
+                                                   : tfmt("xe_fetch_derived[%d].x", fc));
     Str mask = hl_tmp(h, "bool4", tfmt("(uint4(%s, %s, %s, %s) & uint4(1u, 2u, 4u, 8u)) != 0u", m, m, m, m));
     return hl_tmp(h, "float4", tfmt("select(%s, xe_pwl_gamma_to_linear(%s), %s)", mask, r, r));
 }
