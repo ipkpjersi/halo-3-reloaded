@@ -156,11 +156,7 @@ int main()
     f.ps.hash_lo = uint32_t(xe_particle_layout::update_hash);
     f.ps.flags = k_shader_pack_xenos_memexport | k_shader_pack_xenos_bounded_fetch;
     check(true);
-    f.ps.flags |= k_shader_pack_xenos_particle_rows;
-    check(false);
     f.ps.flags |= k_shader_pack_xenos_particle_layout_v1 | (3u << 16);
-    check(true);
-    f.ps.flags &= ~k_shader_pack_xenos_particle_rows;
     check(true);
     f.ps.flags ^= 1u << 16;
     check(false);

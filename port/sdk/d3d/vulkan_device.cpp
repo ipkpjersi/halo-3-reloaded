@@ -18520,8 +18520,7 @@ void xenos_memexport_draw(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
                                       stream_views);
 #ifdef _WIN32
         if (particle_row) {
-            const bool rows = (cs.flags & k_shader_pack_xenos_particle_rows) && pipeline == cs_entry->xenos_particle;
-            d3d12_gpu_dispatch_particles(g_gpu, rows ? &sys : nullptr);
+            d3d12_gpu_dispatch_particles(g_gpu);
             return;
         }
 #endif

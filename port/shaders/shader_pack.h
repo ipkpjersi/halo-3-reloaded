@@ -542,7 +542,6 @@ enum e_shader_pack_xenos_flags {
     k_shader_pack_xenos_mesh_layout_v1 = 1024, /* checked DXIL vertex module in flags[31:16] */
     k_shader_pack_xenos_mesh_layout_no_clip = 2048, /* direct draws without enabled clip planes only */
     k_shader_pack_xenos_zero_alpha = 4096, /* DXIL variant in flags[31:16] writes zero after the alpha test */
-    k_shader_pack_xenos_particle_rows = 8192, /* particle_layout_v1 also accepts four rows along dispatch Y */
 };
 
 struct s_shader_pack_file_xenos {

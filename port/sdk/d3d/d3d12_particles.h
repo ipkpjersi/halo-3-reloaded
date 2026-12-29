@@ -1,47 +1,14 @@
 #pragma once
 
 #include <stdint.h>
-#include "gpu_crt.h"
 
 struct s_gpu_backend;
-struct xe_system;
-extern "C" void d3d12_gpu_dispatch_particles(s_gpu_backend *gpu, const xe_system *rows);
+extern "C" void d3d12_gpu_dispatch_particles(s_gpu_backend *gpu);
 
 // The particle update kernel reads from a separate, immutable snapshot. A new
 // row must see all earlier writes it reads and cannot race an earlier writer.
 // Earlier reads never conflict with a later write to the original buffer.
 namespace dx12_particles {
-// Packed b0 for the four-row update shader. Only the export ranges and
-// vertex parameters are live. The offsets of both match a one-row b0.
-struct constants {
-    uint32_t unused[20], ranges[4][4], point[4], vertices[4][4];
-};
-
-struct group {
-    static constexpr uint32_t capacity = 4;
-    constants *upload;
-    uint32_t ranges[4][4], count;
-
-    void begin(constants *dst, const uint32_t (&exports)[4][4], const uint32_t (&vertex)[4])
-    {
-        upload = dst;
-        count = 1;
-        memcpy(ranges, exports, sizeof(ranges));
-        memcpy(dst->ranges, exports, sizeof(ranges));
-        memcpy(dst->vertices[0], vertex, sizeof(vertex));
-        memset(dst->vertices + 1, 0, sizeof(dst->vertices) - sizeof(vertex));
-    }
-
-    bool append(const uint32_t (&exports)[4][4], const uint32_t (&vertex)[4])
-    {
-        if (!upload || count >= capacity || memcmp(ranges, exports, sizeof(ranges)) != 0)
-            return false;
-        // Full writes only. Never read from the write-combined upload heap.
-        memcpy(upload->vertices[count++], vertex, sizeof(vertex));
-        return true;
-    }
-};
-
 struct span {
     uint32_t first, end;
 
