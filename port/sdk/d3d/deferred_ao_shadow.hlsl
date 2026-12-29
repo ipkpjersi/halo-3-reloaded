@@ -8,6 +8,10 @@
 //
 // Rebuild deferred_ao_shadow_spirv.h / deferred_ao_shadow_dxil.h with port/tools/helper_shaders.py.
 
+#ifdef AO_TILED
+#include "helper_binding.hlsli"
+#endif
+
 #ifdef __spirv__
 #define AO_VK(...) __VA_ARGS__
 #else
@@ -46,6 +50,15 @@ float4 vs_main(uint vertex_id : SV_VertexID) : SV_Position
     return float4(pos, 0.0f, 1.0f);
 }
 
+#ifdef AO_TILED
+RWTexture2D<float> filtered : register(u0);
+// One 16x16 output tile reuses 12x12 visibility and 18x18 depth
+// values. Offset consecutive visibility rows by 16 banks on a GPU
+// with 32 four-byte banks. Each pair of pixel rows shares eight taps.
+groupshared float2 visibility_tile[12][24];
+groupshared float depth_tile[18][18];
+#endif
+
 struct PsOut
 {
     float4 ldr : SV_Target0;
@@ -60,6 +73,7 @@ float view_distance(int2 px)
     return (z_ndc <= 1e-5f || abs(denom) <= 1e-7f) ? -1.0f : max(-1.0f / denom, 0.0f);
 }
 
+#ifndef AO_TILED
 PsOut plain(float v)
 {
 #ifndef __spirv__
@@ -73,6 +87,7 @@ PsOut plain(float v)
     o.hdr = float4(v, v, v, 1.0f);
     return o;
 }
+#endif
 
 struct AoTaps
 {
@@ -93,13 +108,19 @@ float plane_error(float z, float2 offset, AoTaps t)
     return abs(z - (t.view_dist + dot(t.slope, offset))) * t.inv_tolerance;
 }
 
-float4 load_ao(int2 tap)
+float4 load_ao(int2 tap, AoTaps t)
 {
+#ifdef AO_TILED
+    const int2 at = tap - (t.base_half & ~7) + 2;
+    const float2 s = visibility_tile[at.y][at.x];
+    return float4(abs(s.x), 1.0f, s.y, s.x < 0.0f ? 0.0f : 1.0f);
+#else
     float4 s = ao_raw.Load(int3(tap, 0));
 #ifdef __spirv__
     return s;
 #else
     return float4(abs(s.x), 1.0f, s.y, s.x < 0.0f ? 0.0f : 1.0f);
+#endif
 #endif
 }
 
@@ -122,7 +143,7 @@ float2 weighted_taps(AoTaps t, bool at_edge)
             const int2 tap = t.base_half + int2(tx, ty);
             if (at_edge && outside(tap, t))
                 continue;
-            const float4 s = load_ao(tap);
+            const float4 s = load_ao(tap, t);
             // half-resolution texel `tap` was traced at host pixel 2 * tap
 #ifdef __spirv__
             const float2 offset = float2(tap * 2 - t.px);
@@ -159,7 +180,7 @@ float nearest_tap(AoTaps t)
 #ifdef __spirv__
         if (outside(tap, t))
             continue;
-        const float4 s = load_ao(tap);
+        const float4 s = load_ao(tap, t);
         if (s.w < 0.5f)
             continue;
         const float error = plane_error(s.z, float2(tap * 2 - t.px), t);
@@ -171,10 +192,14 @@ float nearest_tap(AoTaps t)
 #else
         // Load returns zero off the resource. The explicit window check
         // also excludes taps in other players' windows.
-        const float4 s = load_ao(tap);
+        const float4 s = load_ao(tap, t);
         const float2 offset = float2(2 * (i % 5 - 2), 2 * (i / 5 - 2)) - phase;
         const float error = plane_error(s.z, offset, t);
+#ifdef AO_TILED
+        const bool take = (s.w >= 0.5f) & (error < nearest_error);
+#else
         const bool take = !outside(tap, t) & (s.w >= 0.5f) & (error < nearest_error);
+#endif
         nearest_error = select(take, error, nearest_error);
         nearest = select(take, s.x, nearest);
 #endif
@@ -182,9 +207,53 @@ float nearest_tap(AoTaps t)
     return (nearest_error < 8.0f) ? nearest : 1.0f;
 }
 
+#ifdef AO_TILED
+[RootSignature(XE_HELPER_ROOT_SIGNATURE)]
+[numthreads(16, 16, 1)]
+void filter_main(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID, uint flat : SV_GroupIndex)
+{
+    const int2 lo = int2(window_host.xy);
+    const int2 hi = int2(window_host.zw);
+    const int2 origin = int2(gid.xy) * 16;
+    const int2 px = origin + int2(lid.xy);
+    if (flat < 144u)
+    {
+        const int2 at = int2(flat % 12u, flat / 12u);
+        const int2 tap = origin / 2 + at - 2;
+        // Treat off-window taps as sky. Sky uses negative visibility
+        // and infinite distance (1e5 stored as half). Its weight is zero
+        // and it cannot win the nearest-tap fallback.
+        const bool inside = all(2 * tap >= lo) && all(2 * tap <= hi);
+        visibility_tile[at.y][at.x] = inside ? ao_raw.Load(int3(tap, 0)).xy
+                                            : float2(-1.0f, asfloat(0x7f800000u));
+    }
+    for (uint i = flat; i < 324u; i += 256u)
+    {
+        const int2 at = int2(i % 18u, i / 18u);
+        depth_tile[at.y][at.x] = view_distance(clamp(origin + at - 1, lo, hi));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (any(px > int2(target_bounds.xy)))
+        return;
+    const int x = int(lid.x) + 1, y = int(lid.y) + 1;
+    const float view_dist = depth_tile[y][x];
+    const float near_fade = smoothstep(k_first_person_near, k_first_person_far, view_dist);
+    if (any(px < lo) || any(px > hi) || near_fade <= 0.001f)
+    {
+        filtered[px] = 1.0f;
+        return;
+    }
+    const float2 before = view_dist - float2(depth_tile[y][x - 1], depth_tile[y - 1][x]);
+    const float2 after = float2(depth_tile[y][x + 1], depth_tile[y + 1][x]) - view_dist;
+    float2 slope = select(abs(before) < abs(after), before, after);
+#else
 [RootSignature(AO_SHADOW_ROOT_SIGNATURE)]
 PsOut ps_main(float4 sv_pos : SV_Position)
 {
+#ifndef __spirv__
+    [branch] if (reserved0.x == 1.0f)
+        return plain(ao_raw.Load(int3(sv_pos.xy, 0)).x);
+#endif
     const int2 lo = int2(window_host.xy);
     const int2 hi = int2(window_host.zw);
 #ifdef __spirv__
@@ -225,6 +294,7 @@ PsOut ps_main(float4 sv_pos : SV_Position)
     // Keep right/down on ties, including the two sides of a silhouette.
     float2 slope = select(abs(before) < abs(after), before, after);
 #endif
+#endif
     // a slope steeper than this is a silhouette on both sides, not a surface
     const float max_slope = view_dist * 0.05f;
     slope = clamp(slope, -max_slope, max_slope);
@@ -235,6 +305,9 @@ PsOut ps_main(float4 sv_pos : SV_Position)
     const int2 base_half = px / 2;
     const AoTaps taps = { base_half, px, half_lo, half_hi, view_dist, slope, inv_tolerance };
 
+#ifdef AO_TILED
+    const float2 sums = weighted_taps(taps, false);
+#else
     // away from the window's edges every tap is inside it: no test per tap
     float2 sums;
     [branch]
@@ -242,6 +315,7 @@ PsOut ps_main(float4 sv_pos : SV_Position)
         sums = weighted_taps(taps, false);
     else
         sums = weighted_taps(taps, true);
+#endif
 
     float visibility;
     [branch]
@@ -249,5 +323,9 @@ PsOut ps_main(float4 sv_pos : SV_Position)
         visibility = sums.x / sums.y;
     else
         visibility = nearest_tap(taps);
+#ifdef AO_TILED
+    filtered[px] = lerp(1.0f, saturate(visibility), near_fade);
+#else
     return plain(lerp(1.0f, saturate(visibility), near_fade));
+#endif
 }

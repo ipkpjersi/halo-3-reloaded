@@ -31,6 +31,7 @@
 #include "../../shaders/shader_pack.h"
 #include "../../shaders/xenos_spirv_abi.h"
 #include "d3d12_dispatch_timing.h"
+#include "d3d12_ao.h"
 #include "d3d12_particles.h"
 #include "d3d12_present.h"
 #include "../kernel/win32_host.h"
@@ -464,6 +465,7 @@ enum e_helper {
     k_helper_resolve_scale,
     k_helper_downscale,
     k_helper_ao_raw,
+    k_helper_ao_filter,
     k_helper_cas,
     k_helper_count,
 };
@@ -4494,6 +4496,7 @@ s_pso_entry *helper_pso(s_d3d12 *d, uint32_t helper, const char *name)
         { k_resolve_scale_dxil, sizeof(k_resolve_scale_dxil) },
         { k_resolve_downscale_dxil, sizeof(k_resolve_downscale_dxil) },
         { k_ao_raw_cs_dxil, sizeof(k_ao_raw_cs_dxil) },
+        { k_ao_filter_cs_dxil, sizeof(k_ao_filter_cs_dxil) },
         { k_cas_dxil, sizeof(k_cas_dxil) },
     };
     s_shader shader = {};
@@ -4508,7 +4511,7 @@ s_pso_entry *helper_pso(s_d3d12 *d, uint32_t helper, const char *name)
     return d->helpers[helper];
 }
 
-// One helper dispatch: 8x8 groups over width x height of the destination's storage view.
+// One helper dispatch over width x height of the destination's storage view.
 bool helper_pass(s_d3d12 *d, uint32_t helper, const char *name, s_image *source, const s_view *t0, const s_view *t1,
                  s_image *destination, D3D12_GPU_VIRTUAL_ADDRESS constants, uint32_t width, uint32_t height)
 {
@@ -4548,7 +4551,8 @@ bool helper_pass(s_d3d12 *d, uint32_t helper, const char *name, s_image *source,
     table.ptr = view_heap_gpu(d, base);
     list->lpVtbl->SetComputeRootDescriptorTable(list, 0, table);
     list->lpVtbl->SetComputeRootConstantBufferView(list, 1, constants != 0 ? constants : d->zero_buffer->address);
-    list->lpVtbl->Dispatch(list, (width + 7u) / 8u, (height + 7u) / 8u, 1);
+    const uint32_t tile = helper == k_helper_ao_filter ? 16u : 8u;
+    list->lpVtbl->Dispatch(list, (width + tile - 1u) / tile, (height + tile - 1u) / tile, 1);
     return true;
 }
 
@@ -6812,6 +6816,30 @@ extern "C" void d3d12_gpu_dispatch_particles(s_gpu_backend *gpu)
         d->particle_source = source;
         d->particle_copy = read.copy;
     }
+}
+
+extern "C" uint32_t d3d12_gpu_filter_ao(s_gpu_backend *gpu, s_gpu_image *depth, s_gpu_image *visibility,
+                                         s_gpu_image *filtered, s_gpu_buffer *parameters, uint32_t offset)
+{
+    s_d3d12 *d = self_of(gpu);
+    s_image *from = image_of(depth);
+    s_image *ao = image_of(visibility);
+    s_image *to = image_of(filtered);
+    if (!from || !ao || !to || !parameters || to->desc.format != k_gpu_format_r32_sfloat ||
+        to->desc.width != from->desc.width || to->desc.height != from->desc.height ||
+        ao->desc.width != (from->desc.width + 1u) / 2u || ao->desc.height != (from->desc.height + 1u) / 2u)
+        return 0;
+    const s_view *depth_view = from->sampled_view.descriptor != k_none ? &from->sampled_view : &from->view;
+    const s_view *ao_view = ao->sampled_view.descriptor != k_none ? &ao->sampled_view : &ao->view;
+    const auto cb = buffer_of(parameters)->address + offset;
+    if (depth_view->descriptor == k_none || ao_view->descriptor == k_none)
+        return 0;
+    image_state(d, ao, k_state_shader_read);
+    if (!helper_pass(d, k_helper_ao_filter, "ao_filter", from, depth_view, ao_view, to, cb, to->desc.width, to->desc.height))
+        return 0;
+    image_state(d, to, k_state_shader_read);
+    flush_barriers(d, frame_list(d));
+    return 1;
 }
 
 extern "C" uint32_t d3d12_gpu_present_gamma(s_gpu_backend *gpu, s_gpu_image *source,

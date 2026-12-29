@@ -17,6 +17,7 @@
 
 #include "gpu_backend.h"
 #ifdef _WIN32
+#include "d3d12_ao.h"
 #include "d3d12_particles.h"
 #include "d3d12_present.h"
 #endif
@@ -2363,6 +2364,7 @@ struct s_scratch_image {
 s_scratch_image g_resolve_scratch[8];
 s_scratch_image g_aa_scratch, g_aa_edges, g_aa_weights; // port_vk_apply_antialiasing's result, SMAA edges and weights
 s_scratch_image g_ao_scratch; // port_vk_draw_ao_shadow's half-resolution visibility
+s_scratch_image g_ao_filtered; // DX12 full-resolution visibility before blending
 uint32_t g_pcss_armed;
 float g_pcss_params[36];
 uint32_t g_display_gamma[4u * 257u]; // GPU_DISPLAY_GAMMA_RAMP_SIZE: header (.x the mode), table[256]
@@ -7648,8 +7650,8 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
         gpu_image_destroy(g_gpu, scratch.image);
         scratch = s_scratch_image();
     }
-    s_scratch_image *aa_slots[4] = { &g_aa_scratch, &g_aa_edges, &g_aa_weights, &g_ao_scratch };
-    for (int i = 0; i < 4; i++) {
+    s_scratch_image *aa_slots[] = { &g_aa_scratch, &g_aa_edges, &g_aa_weights, &g_ao_scratch, &g_ao_filtered };
+    for (size_t i = 0; i < sizeof(aa_slots) / sizeof(*aa_slots); i++) {
         if (aa_slots[i]->image != 0)
             gpu_image_destroy(g_gpu, aa_slots[i]->image);
         *aa_slots[i] = s_scratch_image();
@@ -8130,8 +8132,8 @@ void PORT_MS_ABI port_vk_resize_back_buffer(unsigned int width, unsigned int hei
             gpu_image_destroy(g_gpu, scratch.image);
         scratch = s_scratch_image();
     }
-    s_scratch_image *aa_slots[4] = { &g_aa_scratch, &g_aa_edges, &g_aa_weights, &g_ao_scratch };
-    for (int i = 0; i < 4; i++) {
+    s_scratch_image *aa_slots[] = { &g_aa_scratch, &g_aa_edges, &g_aa_weights, &g_ao_scratch, &g_ao_filtered };
+    for (size_t i = 0; i < sizeof(aa_slots) / sizeof(*aa_slots); i++) {
         if (aa_slots[i]->image != 0)
             gpu_image_destroy(g_gpu, aa_slots[i]->image);
         *aa_slots[i] = s_scratch_image();
@@ -19802,8 +19804,22 @@ void PORT_MS_ABI port_vk_draw_ao_shadow(const s_port_vk_draw *draw, const float 
         // Pass 1: half-resolution ambient occlusion from the scene depth (compute).
         if (gpu_rendering(g_gpu, 0, 0))
             end_pass();
-        if (gpu_cmd_dispatch_ao_raw(g_gpu, depth_img, ao_buf, ring_buffer(), ao_offset, half_w, half_h) == 0)
+        if (!gpu_cmd_dispatch_ao_raw(g_gpu, depth_img, ao_buf, ring_buffer(), ao_offset, half_w, half_h))
             return;
+#if defined(_WIN32) && defined(HALO3_64BIT)
+        // The DX12 pixel pass can consume a full-precision filtered image.
+        // The other passes ignore reserved0. Keep filtering in the pixel
+        // shader when the transient surface or compute pass is unavailable.
+        ub[8] = 0.0f;
+        if (g_gpu->caps.kind == k_gpu_backend_d3d12 && gpu_format_storage(g_gpu, k_gpu_format_r32_sfloat)) {
+            s_gpu_image *filtered = ensure_aa_image(&g_ao_filtered, depth_desc.width, depth_desc.height,
+                                                    k_gpu_format_r32_sfloat);
+            if (filtered && d3d12_gpu_filter_ao(g_gpu, depth_img, ao_buf, filtered, ring_buffer(), ao_offset)) {
+                ao_buf = filtered;
+                ub[8] = 1.0f;
+            }
+        }
+#endif
         clear_pass_attachments();
 
         uint32_t written = 1u;
