@@ -183,6 +183,7 @@ float2 march_slice(SliceSamples samples, int2 centre, float3 P, float3 V, float2
     [unroll]
     for (uint side = 0u; side < 2u; ++side)
     {
+        float4 candidates;
         [unroll]
         for (uint st = 0u; st < k_steps; ++st)
         {
@@ -197,11 +198,16 @@ float2 march_slice(SliceSamples samples, int2 centre, float3 P, float3 V, float2
             const float len2 = dot(d, d);
             const bool valid = (sz > 1e-5f) & (-z >= k_first_person_far) &
                                (len2 < radius * radius) & (len2 > 0.0f);
-            const float inv_len = rsqrt(select(valid, len2, 1.0f));
+            // The reciprocal needs a positive argument only. Let it run
+            // independently of the sky, weapon and radius tests.
+            const float inv_len = rsqrt(select(len2 > 0.0f, len2, 1.0f));
             const float weight = saturate((radius - len2 * inv_len) * inv_falloff);
             const float candidate = lerp(start[side], dot(d, V) * inv_len, weight);
-            horizon[side] = select(valid, max(horizon[side], candidate), horizon[side]);
+            candidates[st] = select(valid, candidate, start[side]);
         }
+        // Each candidate uses the original tangent. Reduce the four
+        // independent samples without carrying a dependency between taps.
+        horizon[side] = max(start[side], max(max(candidates.x, candidates.y), max(candidates.z, candidates.w)));
     }
     return horizon;
 }
