@@ -108,6 +108,11 @@ float4 load_ao(int2 tap)
 float2 weighted_taps(AoTaps t, bool at_edge)
 {
     float2 sums = 0.0f;
+#ifndef __spirv__
+    // In each 2x2 host block, only the phase within the block varies.
+    // Reuse each row and column's integer distance across five taps.
+    const float2 phase = float2(t.px - 2 * t.base_half);
+#endif
     [unroll]
     for (int ty = -2; ty <= 2; ++ty)
     {
@@ -119,9 +124,16 @@ float2 weighted_taps(AoTaps t, bool at_edge)
                 continue;
             const float4 s = load_ao(tap);
             // half-resolution texel `tap` was traced at host pixel 2 * tap
+#ifdef __spirv__
             const float2 offset = float2(tap * 2 - t.px);
             const float error = plane_error(s.z, offset, t);
             const float w = exp2(-1.44269504f * (error * error + dot(offset, offset) * (1.0f / 18.0f)));
+#else
+            const float2 offset = float2(2 * tx, 2 * ty) - phase;
+            const float error = plane_error(s.z, offset, t);
+            const float distance2 = offset.x * offset.x + offset.y * offset.y;
+            const float w = exp2(-1.44269504f * (error * error + distance2 * (1.0f / 18.0f)));
+#endif
             sums += float2(s.x, 1.0f) * w;
         }
     }

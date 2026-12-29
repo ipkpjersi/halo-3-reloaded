@@ -154,6 +154,14 @@ float2 march_slice(int2 centre, float2 omega, float radius_px, float noise, floa
         depths[st + k_steps] = scene_depth.Load(int3(clamp(pixels[st + k_steps], lo, hi), 0));
     }
     float2 horizon = start;
+    // The view ray is affine in host pixel coordinates. Reuse the centre
+    // ray and its pixel step across all slices. For a sample at distance z,
+    // S - P = (z - P.z) * ray + z * (sp - centre) * ray_step in xy.
+    // Keeping the displacement local also avoids subtracting two large
+    // world-space coordinates for a tap just one pixel away.
+    const float2 ray = P.xy / P.z;
+    const float2 ray_step = -scale_tile.x * viewport_transform.xy / proj_params.xy;
+    const float inv_falloff = rcp(0.6f * radius);
     [unroll]
     for (uint side = 0u; side < 2u; ++side)
     {
@@ -164,14 +172,16 @@ float2 march_slice(int2 centre, float2 omega, float radius_px, float noise, floa
             const int2 sp = pixels[side * k_steps + st];
             const float sz = depths[side * k_steps + st];
             inside = inside & all(sp >= lo) & all(sp <= hi);
-            const float3 S = view_position(sp, sz);
-            const float3 d = S - P;
+            const float z = linearize_view_z(sz);
+            const float dz = z - P.z;
+            const float2 offset = float2(sp - centre) * ray_step;
+            const float3 d = float3(ray * dz + offset * z, dz);
             const float len2 = dot(d, d);
-            const bool valid = inside & (sz > 1e-5f) & (-S.z >= k_first_person_far) &
+            const bool valid = inside & (sz > 1e-5f) & (-z >= k_first_person_far) &
                                (len2 < radius * radius) & (len2 > 0.0f);
-            const float len = sqrt(select(valid, len2, 1.0f));
-            const float weight = saturate((radius - len) / (0.6f * radius));
-            const float candidate = lerp(start[side], dot(d, V) / len, weight);
+            const float inv_len = rsqrt(select(valid, len2, 1.0f));
+            const float weight = saturate((radius - len2 * inv_len) * inv_falloff);
+            const float candidate = lerp(start[side], dot(d, V) * inv_len, weight);
             horizon[side] = select(valid, max(horizon[side], candidate), horizon[side]);
         }
     }
