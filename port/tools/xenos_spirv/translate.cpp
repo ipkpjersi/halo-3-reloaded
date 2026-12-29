@@ -987,7 +987,7 @@ static u32 composite_splat(Builder *b, u32 t, u32 v, isize n) {
     return r;
 }
 
-Result translate(Container *c, Program *p, u32 abi) {
+Result translate(Container *c, Program *p, u32 abi, Spirv_Purpose purpose) {
     Result res = {};
     if (abi != ABI_VERSION && abi != ABI_VERSION_BINDLESS && abi != ABI_VERSION_VIEWS) {
         res.error = S("unsupported Xenos SPIR-V ABI");
@@ -997,6 +997,7 @@ Result translate(Container *c, Program *p, u32 abi) {
     t->c = c;
     t->p = p;
     t->stage = c->stage;
+    t->purpose = purpose;
     t->abi6 = abi == ABI_VERSION_BINDLESS;
     t->views = abi == ABI_VERSION_VIEWS;
     t->meta.param_gen = -1;
@@ -1321,7 +1322,7 @@ u32 register_count(Container *c, Program *p) {
 }
 
 // One-call entry: the D3D shader object (+ container virtual part) and the physical microcode as stored in a tag.
-Result translate_shader(Slice<u8> object, Slice<u8> physical, Stage stage, u32 abi, Guest_Grid guest_grid) {
+Result translate_shader(Slice<u8> object, Slice<u8> physical, Stage stage, u32 abi, Guest_Grid guest_grid, Spirv_Purpose purpose) {
     Container c;
     if (container_parse(object, physical, stage, &c) != Parse_None) {
         Result r = {};
@@ -1335,7 +1336,7 @@ Result translate_shader(Slice<u8> object, Slice<u8> physical, Stage stage, u32 a
         r.error = p.error;
     } else {
         p.guest_grid = guest_grid;
-        r = translate(&c, &p, abi);
+        r = translate(&c, &p, abi, purpose);
     }
     program_destroy(&p);
     container_destroy(&c);

@@ -13,6 +13,7 @@ struct T {
     Program *p;
     Stage stage;
     Exec_Model model;
+    Spirv_Purpose purpose;
     bool abi6;
     bool views; // ABI 7: vertex streams and memexport destinations as set 2's storage buffers
     Meta meta;

@@ -700,7 +700,8 @@ static u32 sample_guest_grid(T *t, u32 si, u32 uv, u32 lod) {
 // Channels of the sampled value consumed by store_fetch_result, after the texture view's
 // swizzle but before the instruction's. Selectors 4 and 5 write constants, 7 keeps the old
 // destination. Leave reserved selectors on the full path.
-static u32 sampled_channels(u32 dst_swz) {
+static u32 sampled_channels(const T *t, u32 dst_swz) {
+    if (t->purpose != Spirv_Purpose::Vulkan_Pack) return 0xf;
     u32 used = 0;
     for (u32 k = 0; k < 4; ++k) {
         u32 s = fetch_dst_component(dst_swz, k);
@@ -729,7 +730,7 @@ static u32 sample(T *t, const Texture_Fetch *f, u32 kind, u32 coord) {
     // Keep binding declarations and table keys even for a fetch writing only constants or
     // preserved lanes. An ordinary image read has no other effect. Keep special sampling
     // paths (guest grid, cube and volume) intact.
-    if (kind == TEX_2D && !(t->p->guest_grid.sampler_mask & (1u << fc)) && !sampled_channels(f->dst_swz))
+    if (kind == TEX_2D && !(t->p->guest_grid.sampler_mask & (1u << fc)) && !sampled_channels(t, f->dst_swz))
         return const_splat(b, 4, 0);
     u32 sit = type_get(b, OpTypeSampledImage, {t->t_img[kind]});
     u32 si = op1(b, OpSampledImage, sit, {load(b, t->t_img[kind], iv), load(b, t->t_smp, sv)});
@@ -887,7 +888,7 @@ static u32 pwl_gamma_to_linear(T *t, u32 gamma, int n) {
 // constant's swizzle selects for it is a gamma channel. The device derives that mask from the fetch constant
 // (XeFetch.derived[n].x bit c; xe_fetch_derived in xenos_spirv_abi.h), the same for every fetch of the draw.
 static u32 fetch_gamma(T *t, u32 fc, u32 dst_swz, u32 r) {
-    u32 used = sampled_channels(dst_swz);
+    u32 used = sampled_channels(t, dst_swz);
     if (!used) return r;
     Builder *b = &t->b;
     u32 uv4 = b->t_uvec[4];

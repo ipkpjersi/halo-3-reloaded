@@ -1,4 +1,4 @@
-// Synthetic Vulkan translation test. Link with xenos_spirv/{container,ucode,program,spirv,translate,io}.cpp.
+// Synthetic translation test. Link with xenos_spirv/{container,ucode,program,spirv,translate,io,hlsl,hlsl_io,hlsl_helpers}.cpp.
 // An optional output directory receives the modules for spirv-val. No GPU or game data needed.
 #define TOOL_LIBRARY
 #include "../xenos_spirv/spirv.h"
@@ -29,7 +29,7 @@ static Texture_Fetch texture(u32 dst_swz) {
 }
 
 // Export all four destination lanes. Keep lanes come from a second interpolator.
-static Result pixel(u32 abi, Texture_Fetch f, bool grid = false) {
+static Result pixel(u32 abi, Texture_Fetch f, bool grid = false, HLSL_Result *validation = nullptr) {
     Container c = {};
     Program p = {};
     c.stage = p.stage = Stage_Pixel;
@@ -70,7 +70,13 @@ static Result pixel(u32 abi, Texture_Fetch f, bool grid = false) {
     cf.count = (u32)p.instrs.len;
     p.cf.push(cf);
     p.exec_first.push(0);
-    Result r = translate(&c, &p, abi);
+    // Mirror dxil_translate_worker (default comparison) and xenos_worker (Vulkan pack).
+    Result r = validation ? translate(&c, &p, abi) : translate(&c, &p, abi, Spirv_Purpose::Vulkan_Pack);
+    if (validation) {
+        *validation = translate_hlsl(&c, &p);
+        CHECK(!validation->error.n && validation->meta.textures.len == r.meta.textures.len);
+        CHECK(validation->meta.color_outputs == r.meta.color_outputs);
+    }
     program_destroy(&p);
     container_destroy(&c);
     CHECK(!r.error.n && r.meta.color_outputs == 1 && !r.meta.depth_output && !r.meta.memexport);
@@ -87,7 +93,7 @@ static Result pixel(u32 abi, Texture_Fetch f, bool grid = false) {
 }
 
 struct Ops {
-    int implicit, explicit_lod, gradients, scalar, vector, selects;
+    int implicit, explicit_lod, gradients, scalar, vector;
     u32 branch_mask, extracted, inserted;
 };
 
@@ -129,7 +135,6 @@ static Ops inspect(const Result &r) {
                 else ++o.vector;
             }
             break;
-        case OpSelect: ++o.selects; break;
         default: break;
         }
         i += size;
@@ -196,6 +201,43 @@ static void ordinary(u32 abi, u32 dst, u32 expected) {
     }
 }
 
+static bool same_words(const Result &a, const Result &b) {
+    return a.words.len == b.words.len && !memcmp(a.words.data, b.words.data, (size_t)a.words.len * sizeof(u32));
+}
+
+// HLSL still emits the sample even if all channels are ignored. Conversely it writes
+// the same zero for selectors 4 and 6, where Vulkan keeps 6 on its conservative path.
+static void check_grouping(Texture_Fetch f, Texture_Fetch g, bool hlsl_equal, bool vulkan_equal) {
+    HLSL_Result a = {}, b = {};
+    Result va = pixel(ABI_VERSION, f, false, &a);
+    Result vb = pixel(ABI_VERSION, g, false, &b);
+    CHECK((str_eq(a.text, b.text) && str_eq(a.profile, b.profile)) == hlsl_equal);
+    CHECK(same_words(va, vb) == hlsl_equal);
+    Result pack_a = pixel(ABI_VERSION, f);
+    Result pack_b = pixel(ABI_VERSION, g);
+    CHECK(same_words(pack_a, pack_b) == vulkan_equal);
+}
+
+static void test_grouping() {
+    Texture_Fetch f = texture(swz(4, 5, 7, 7));
+    Texture_Fetch g = f;
+    g.lod_bias = 1;
+    check_grouping(f, g, false, true);
+    g = f;
+    g.use_comp_lod = false;
+    check_grouping(f, g, false, true);
+    g = f;
+    g.use_reg_lod = true;
+    check_grouping(f, g, false, true);
+    g = texture(swz(6, 5, 7, 7));
+    check_grouping(f, g, true, false);
+    check_grouping(texture(swz(4, 5, 1, 7)), texture(swz(6, 5, 1, 7)), true, false);
+    f = g = texture(swz(3, 7, 7, 7));
+    g.lod_bias = 1;
+    check_grouping(f, g, false, false);
+    check_grouping(f, f, true, true);
+}
+
 int main(int argc, char **argv) {
     if (argc == 2) out_dir = argv[1];
     const u32 abis[] = {ABI_VERSION, ABI_VERSION_BINDLESS, ABI_VERSION_VIEWS};
@@ -233,6 +275,7 @@ int main(int argc, char **argv) {
         Result gradients = pixel(abi, f);
         CHECK(!gradients.meta.textures.len && !inspect(gradients).vector);
     }
-    printf("xenos_fetch_gamma: %d synthetic Vulkan modules passed\n", modules);
+    test_grouping();
+    printf("xenos_fetch_gamma: %d synthetic SPIR-V modules and HLSL grouping passed\n", modules);
     return 0;
 }

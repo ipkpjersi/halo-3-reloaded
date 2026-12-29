@@ -628,10 +628,13 @@ static const u32 TEX_STACKED = 3; // 2D array: a Xenos "3D" fetch constant whose
 
 static const float TEXEL_EPSILON = 1.5f / 1024; // Xenia shader.h kTextureCoordEpsilon
 
-// The SPIR-V translation (translate.cpp).
-Result translate(Container *c, Program *p, u32 abi = ABI_VERSION);
+// The HLSL pack builder also translates to SPIR-V and checks both backends group
+// the same shaders. Only Vulkan packs may discard differences still present in HLSL.
+enum class Spirv_Purpose : u8 { Hlsl_Validation, Vulkan_Pack };
+Result translate(Container *c, Program *p, u32 abi = ABI_VERSION, Spirv_Purpose purpose = Spirv_Purpose::Hlsl_Validation);
 // One-call entry: the D3D shader object (+ container virtual part) and the physical microcode as stored in a tag.
-Result translate_shader(Slice<u8> object, Slice<u8> physical, Stage stage, u32 abi = ABI_VERSION, Guest_Grid guest_grid = {});
+Result translate_shader(Slice<u8> object, Slice<u8> physical, Stage stage, u32 abi = ABI_VERSION, Guest_Grid guest_grid = {},
+                        Spirv_Purpose purpose = Spirv_Purpose::Hlsl_Validation);
 
 // Shared by both backends.
 Exec_Model exec_model(Container *c, Program *p);

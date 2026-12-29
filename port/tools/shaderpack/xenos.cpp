@@ -55,7 +55,8 @@ static void xenos_worker(Xenos_Pool *pool) {
         isize i = atomic_add(&pool->next, (isize)1);
         if (i >= total) break;
         Microcode_Shader *s = &pool->set->shaders[i];
-        xenos::Result r = xenos::translate_shader(s->object.slice(), s->ucode.slice(), xenos_stage(s->stage), opts.xenos_abi, guest_grid(s));
+        xenos::Result r = xenos::translate_shader(s->object.slice(), s->ucode.slice(), xenos_stage(s->stage),
+                                                   opts.xenos_abi, guest_grid(s), xenos::Spirv_Purpose::Vulkan_Pack);
         if (r.error.n == 0 && r.words.len != 0) {
             u64 key = fnv64a(r.words.data, (size_t)r.words.len * 4);
             Array<u32> *prior = shared_words.find(key);
