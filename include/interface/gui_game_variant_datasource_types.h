@@ -6,6 +6,7 @@
 #include "interface/gui_selected_items_game_variant.h"
 #include "tag_files/file_reference.h"
 #include "saved_games/saved_game_collect_files.h"
+#include "saved_games/saved_item_list.h"
 
 #include "multithreading/synchronized_value.h"
 #include "cseries/async.h"
@@ -29,7 +30,7 @@ protected:
     virtual long get_current_item_count_internal();
 public:
     e_game_engine_type m_game_engine_type;
-    c_gui_game_variant_selected_item m_game_variants[151];
+    SAVED_ITEM_LIST(c_gui_game_variant_selected_item, m_game_variants);
     long m_game_variant_count;
     long m_controller_index;
     bool m_enumeration_complete;

@@ -55,7 +55,7 @@ void PORT_MS_ABI Sleep(port_dword milliseconds); // kernel_linux.c, win32_window
 
 #define PORT_CONTENT_HOST_NAME (PORT_CONTENT_FILE_NAME * 3 + 1) // every byte escaped, and the terminator
 #define PORT_CONTENT_OPEN_CAPACITY 16                            // packages open at once (as many as drives mount)
-#define PORT_CONTENT_LIST_CAPACITY 256                           // packages of one owner, title and type listed
+#define PORT_CONTENT_LIST_CAPACITY 2048                          // packages of one owner, title and type listed
 #define PORT_CONTENT_HOST_ENTRY 256                              // a host directory entry's name and its terminator
 #define PORT_CONTENT_DLC_NAME 40                                 // a drop-in directory's longest name
 #define PORT_XCONTENTTYPE_MARKETPLACE 2ul
@@ -1267,13 +1267,18 @@ static port_list_item *port_list_add(port_listing *listing, const char *name, in
 {
     if (port_length(entry) >= PORT_CONTENT_HOST_ENTRY)
         return 0;
-    for (port_dword i = 0; i < listing->count; i++)
-        if (port_compare_names_ignoring_case(listing->items[i].name, name) == 0)
+    // its place in file-name order
+    port_dword at = 0, end = listing->count;
+    while (at < end) {
+        const port_dword middle = at + (end - at) / 2;
+        const int order = port_compare_names_ignoring_case(listing->items[middle].name, name);
+        if (order == 0)
             return 0; // found before, in a place that comes first
-    // insertion into file-name order
-    port_dword at = listing->count;
-    while (at > 0 && port_compare_names_ignoring_case(listing->items[at - 1].name, name) > 0)
-        at--;
+        if (order < 0)
+            at = middle + 1;
+        else
+            end = middle;
+    }
     listing->seen++;
     if (listing->count == PORT_CONTENT_LIST_CAPACITY) {
         if (at == PORT_CONTENT_LIST_CAPACITY)

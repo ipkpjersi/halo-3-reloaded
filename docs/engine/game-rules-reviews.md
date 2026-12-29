@@ -270,7 +270,7 @@ The last played game types, maps and films are kept in one folder: up to 25 of e
 
 **Understood** · [`content_catalogue_open_dlc`](../../tu/blamlibxbox/content_catalogue.cpp#L516)
 
-Holds up to 151 items for each controller. The list is built in the background when the player signs in or the storage changes. Before a file is read, its package must be opened; this function finds the package from the path and opens it.
+Holds up to 151 items for each controller (2048 on PC). The list is built in the background when the player signs in or the storage changes. Before a file is read, its package must be opened; this function finds the package from the path and opens it.
 
 ### Background jobs for saved items
 

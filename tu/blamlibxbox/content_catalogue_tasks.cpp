@@ -37,6 +37,7 @@
 #include "cseries/async_xoverlapped.h"
 #include "cseries/async_xoverlapped_memory.h"
 #include "saved_games/content_item_task_types.h"
+#include "saved_games/saved_item_limits.h"
 #include "saved_games/marketplace_asset_types.h"
 #include "saved_games/saved_game_item_metadata.h"
 #include "cseries/crt_xdk.h"
@@ -72,7 +73,7 @@ struct _XCONTENT_DATA;
 
 struct s_content_item_array {
     unsigned __int64 count;
-    s_content_item items[151];
+    s_content_item items[k_maximum_saved_items];
 };
 
 long c_content_item_overlapped_task::start_content_delete(void *platform_handle)
@@ -210,7 +211,7 @@ unsigned long c_content_enumeration_overlapped_task::start(void *platform_handle
     content_count = &m_user_content_data_count;
     int other_content_count;
     other_content_count = m_dlc_content_data_count;
-    remaining_count = 151 - other_content_count - *content_count;
+    remaining_count = k_maximum_saved_items - other_content_count - *content_count;
     if (remaining_count > 0) {
         bool is_marketplace_content;
         is_marketplace_content = (unsigned long)m_content_origin == _content_origin_downloaded_content;
@@ -234,12 +235,16 @@ unsigned long c_content_enumeration_overlapped_task::start(void *platform_handle
                 int enumeration_size;
                 enumeration_size = remaining_count * sizeof(_XCONTENT_DATA);
                 if (m_xcontent_data_array == 0 && m_content_origin == _content_origin_user_created) {
+#if !defined(_XBOX) || defined(__clang__)
+                    s_content_item_array *array = (s_content_item_array *)RtlAllocateHeap(GetProcessHeap(), 0, sizeof(s_content_item_array));
+#else
                     s_content_item_array *array = (s_content_item_array *)::overlapped_malloc_tracked(
                         sizeof(s_content_item_array), 0, 0);
+#endif
                     s_content_item *items = (s_content_item *)array;
                     if (items != 0) {
                         int item_count;
-                        item_count = 151;
+                        item_count = k_maximum_saved_items;
                         s_content_item_array *header = (s_content_item_array *)items;
                         header->count = item_count;
                         items = header->items;
@@ -302,7 +307,7 @@ void c_content_enumeration_overlapped_task::success(unsigned long return_result)
         m_dlc_content_data_count = return_result;
     else
         m_user_content_data_count = return_result;
-    if (stage < 1 && m_dlc_content_data_count + m_user_content_data_count < 151) {
+    if (stage < 1 && m_dlc_content_data_count + m_user_content_data_count < k_maximum_saved_items) {
         volatile long *stage_pointer = &m_content_origin;
         *stage_pointer = *stage_pointer + 1;
         reset();

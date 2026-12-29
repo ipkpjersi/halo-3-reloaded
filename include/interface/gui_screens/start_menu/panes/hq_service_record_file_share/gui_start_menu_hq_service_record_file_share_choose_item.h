@@ -12,6 +12,7 @@
 #include "tag_files/file_last_modification_date.h"
 #include "saved_games/saved_game_collect_files.h"
 #include "saved_games/saved_game_item_metadata.h"
+#include "saved_games/saved_item_list.h"
 #include "memory/static_arrays.h"
 #include "multithreading/synchronized_value.h"
 #include "tag_files/string_ids.h"
@@ -29,7 +30,7 @@ public:
 
     e_controller_index m_controller_index;
     e_saved_game_file_type m_item_type;
-    s_saved_game_item_enumeration_data m_content_items[151];
+    SAVED_ITEM_LIST(s_saved_game_item_enumeration_data, m_content_items);
     long m_content_item_count;
     bool m_enumeration_complete;
     __forceinline const s_saved_game_item_metadata *get_metadata(long element_handle) const

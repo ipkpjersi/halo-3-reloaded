@@ -132,7 +132,7 @@ namespace custom_presets
     {
         if (network_life_cycle_squad_session_get_ui_game_mode() != _gui_game_setup_mode_multiplayer)
             return;
-        for (long i = 0; i < count && data->m_game_variant_count < NUMBEROF(data->m_game_variants); ++i)
+        for (long i = 0; i < count && data->m_game_variant_count < SAVED_ITEM_LIST_CAPACITY(data->m_game_variants); ++i)
         {
             const preset &entry = presets[i];
             if (entry.engine != data->m_game_engine_type)
@@ -521,7 +521,7 @@ void c_gui_game_variant_subitem_selectable_item_datasource::update_autosave_enum
     if (!m_enumeration_complete) {
         s_saved_game_item_enumeration_data item;
         while (m_autosave_enumerator.are_items_available() && m_autosave_enumerator.dequeue_item(&item)) {
-            if (item.state == s_saved_game_item_enumeration_data::_item_state_ready && m_game_variant_count < 151) {
+            if (item.state == s_saved_game_item_enumeration_data::_item_state_ready && m_game_variant_count < SAVED_ITEM_LIST_CAPACITY(m_game_variants)) {
                 s_ui_saved_game_item_metadata metadata;
                 ui_saved_game_item_metadata_set(&metadata, &item.metadata);
                 long index = m_game_variant_count++;
@@ -558,7 +558,7 @@ extern "C" void gui_game_variant_subitem_selectable_item_datasource_update_conte
             --datasource->m_game_variant_count;
 #endif
         do {
-            if (datasource->m_game_variant_count >= 151)
+            if (datasource->m_game_variant_count >= SAVED_ITEM_LIST_CAPACITY(datasource->m_game_variants))
                 break;
             s_saved_game_item_metadata metadata;
             if (content_catalogue_content_item_get_saved_game_metadata(catalogue, index, &metadata)) {
@@ -731,7 +731,7 @@ bool c_gui_game_variant_subitem_selectable_item_datasource::initialize(long name
                 c_static_wchar_string<256> variant_description;
                 variant_name.m_string[0] = 0;
                 variant_description.m_string[0] = 0;
-                if (game_engine_tag_defined_variant_get_strings(game_engine_type, item_index, &variant_name, &variant_description) && m_game_variant_count < 151)
+                if (game_engine_tag_defined_variant_get_strings(game_engine_type, item_index, &variant_name, &variant_description) && m_game_variant_count < SAVED_ITEM_LIST_CAPACITY(m_game_variants))
                 {
                     s_saved_game_item_metadata metadata;
                     saved_game_item_metadata_initialize(&metadata, -1, game_engine_index_to_saved_game_file_type(game_engine_type),

@@ -79,6 +79,24 @@ static void check_codec(unsigned int size, int fixture)
     scratch[PORT_FORGE_FILE_SIZE] = 1;
     CHECK(!port_forge_blf_decode(scratch, PORT_FORGE_FILE_SIZE + 1));
 
+    // A 64-bit editor's mapv has four more bytes of tail padding before _eof.
+    static unsigned char padded[PORT_FORGE_FILE_SIZE + 4];
+    memcpy(padded, raw, 0xe1d8);
+    memcpy(padded + 0xe1dc, raw + 0xe1d8, 17);
+    padded[0x13f] = 0xa4;
+    memcpy(padded + 0xe1e8, "\0\0\xe1\xdc", 4);
+    CHECK(port_forge_metadata(padded, 0x240, scratch));
+    CHECK(!memcmp(metadata, scratch, sizeof(metadata)));
+    memcpy(scratch, padded, sizeof(padded));
+    CHECK(port_forge_blf_decode(scratch, sizeof(padded)));
+    CHECK(port_forge_blf_encode(scratch, sizeof(padded)));
+    CHECK(!memcmp(scratch, raw, 0xe1e4));
+    CHECK(!memcmp(scratch + 0xe1e4, "\0\0\xe1\xd8\0\0\0\0", 8));
+    CHECK(!port_forge_blf_decode(padded, sizeof(padded) - 1));
+    padded[0x13f] = 0xa4;
+    padded[0xe1d8] = 1; // not padding
+    CHECK(!port_forge_blf_decode(padded, sizeof(padded)));
+
     const unsigned int bad[] = { 0, 4, 8, 12, 0x30, 0x34, 0x38, 0x40 + 0xb8,
         0x138, 0x13c, 0x140, 0x148 + 0xf8, 0x148 + 0xfa, 0x148 + 0xfc, 0x148 + 0xfe,
         0x148 + 0x100, 0xe1d8, 0xe1dc, 0xe1e0, 0xe1e4, 0xe1e8 };
@@ -138,6 +156,14 @@ static void check_console_files(void)
     CHECK(port_console_blf_inspect(file, 953, &layout));
     CHECK(layout.content == 0x30 && layout.payload == 0x138 && layout.footer == 0x3a8 && !layout.screenshot);
     CHECK(port_console_blf_inspect(file, sizeof(file), &layout));
+    // Console saves keep stray bytes in the structure's tail padding, never after it.
+    unsigned char padded[960] = {0};
+    memcpy(padded, file, sizeof(file));
+    memset(padded + 953, 0xff, 3);
+    CHECK(port_console_blf_inspect(padded, 954, &layout));
+    CHECK(port_console_blf_inspect(padded, sizeof(padded), &layout) && layout.end == 953);
+    padded[956] = 1;
+    CHECK(!port_console_blf_inspect(padded, sizeof(padded), &layout));
     for (unsigned int bytes = 0; bytes < 953; ++bytes)
         CHECK(!port_console_blf_inspect(file, bytes, &layout));
     big32(file + 0x13c, 0xffffffffu);
@@ -210,6 +236,25 @@ static void list_imports(int delete_first)
     CHECK(deleted == delete_first);
 }
 
+// More saves than the console's 151: every one is listed once, in file-name order, from any position.
+static void list_many(unsigned int expected)
+{
+    static port_content_package items[256];
+    char last[PORT_CONTENT_FILE_NAME + 1] = "";
+    unsigned int n, total, seen = 0;
+    do {
+        CHECK(!port_content_list(owner, title, 1, seen, items, 256, &n, &total) && total == expected);
+        for (unsigned int i = 0; i < n; ++i) {
+            char name[PORT_CONTENT_FILE_NAME + 1] = "";
+            memcpy(name, items[i].file_name, PORT_CONTENT_FILE_NAME);
+            CHECK(strcmp(last, name) < 0);
+            strcpy(last, name);
+        }
+        seen += n;
+    } while (n);
+    CHECK(seen == expected);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 3 && getenv("HALO3_DATA") && !strcmp(getenv("HALO3_DATA"), argv[1]));
@@ -217,6 +262,10 @@ int main(int argc, char **argv)
     if (!strcmp(argv[2], "imports") || !strcmp(argv[2], "imports-delete")) {
         check_console_files();
         list_imports(!strcmp(argv[2], "imports-delete"));
+        return 0;
+    }
+    if (!strncmp(argv[2], "many-", 5)) {
+        list_many((unsigned int)atoi(argv[2] + 5));
         return 0;
     }
     const char *src = "Source:\\sandbox.map", *dst = "Save:\\sandbox.map";

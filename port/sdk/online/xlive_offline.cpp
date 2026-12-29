@@ -515,7 +515,7 @@ bool content_open_in_background(const s_content_open_request &request)
     return false;
 }
 
-port_content_package g_content_scratch[16]; // enumerate_content's, under the lock
+port_content_package g_content_scratch[256]; // enumerate_content's, under the lock
 
 // Under the lock: the next content packages, the user's own first, then (unless XCONTENTFLAG_ENUM_EXCLUDECOMMON)
 // those every profile shares.

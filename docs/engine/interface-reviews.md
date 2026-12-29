@@ -464,7 +464,7 @@ Lists the visible playlists of one category; those that cannot be played now are
 
 **Understood** · [`c_gui_game_variant_subitem_selectable_item_datasource::initialize`](../../tu/interfacelibxbox/gui_selected_items_game_variant.cpp#L712)
 
-For each kind of game: the types built into the game first, then those saved by the player. The "recent" list comes from what the game keeps by itself. Lists stop at 151 items. A saved file is checked when it is chosen: one that cannot be read is refused with a message, and values out of range are put right. On PC, extra ready-made game types are added in the custom games lobby, after Bungie's own and before the ones the player saved.
+For each kind of game: the types built into the game first, then those saved by the player. The "recent" list comes from what the game keeps by itself. Lists stop at 151 items (2048 on PC). A saved file is checked when it is chosen: one that cannot be read is refused with a message, and values out of range are put right. On PC, extra ready-made game types are added in the custom games lobby, after Bungie's own and before the ones the player saved.
 
 ### The list of maps
 

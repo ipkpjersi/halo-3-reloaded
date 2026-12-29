@@ -120,14 +120,27 @@ static int header_valid(const unsigned char *file)
         chunk(file + k_map, "mapv", 0xe0a0, 12, 1);
 }
 
+// Some map editors write a 64-bit mapv: the same variant, then one zero word of tail padding
+// that moves _eof down. Give the console-order header the length the game uses.
+static int shorten_padded_map(unsigned char *file)
+{
+    static const unsigned char padded[4] = {0, 0, 0xe0, 0xa4};
+    if (__builtin_memcmp(file + k_map + 4, padded, 4))
+        return 0;
+    file[k_map + 7] = 0xa0;
+    return 1;
+}
+
 int port_forge_blf_header(const unsigned char *prefix, unsigned int size, void *metadata)
 {
     unsigned char header[PORT_FORGE_VARIANT];
     if (!prefix || size < sizeof(header) || !metadata)
         return 0;
     __builtin_memcpy(header, prefix, sizeof(header));
-    if (get16(header + 12) == 0xfeff)
+    if (get16(header + 12) == 0xfeff) {
+        shorten_padded_map(header);
         swap_header(header);
+    }
     if (!header_valid(header))
         return 0;
     __builtin_memcpy(metadata, header + PORT_FORGE_METADATA, PORT_FORGE_METADATA_SIZE);
@@ -187,7 +200,11 @@ static int console_blf_scan(const unsigned char *file, unsigned int size, port_c
                 return 0;
             found.footer = at;
             found.end = at + length;
-            for (unsigned int i = found.end; i < size; ++i)
+            // The console saved a variant as a C++ structure and never cleared its tail padding.
+            unsigned int data_end = found.end;
+            if (!found.screenshot)
+                data_end = (data_end + 3) & ~3u;
+            for (unsigned int i = data_end; i < size; ++i)
                 if (file[i])
                     return 0;
             *layout = found;
@@ -282,6 +299,17 @@ int port_forge_blf_decode(unsigned char *file, unsigned int size)
     if (!file || size < PORT_FORGE_FILE_SIZE || size > PORT_FORGE_MAX_SIZE)
         return 0;
     const int xbox = get16(file + 12) == 0xfeff;
+    if (xbox && size >= PORT_FORGE_FILE_SIZE + 4 && shorten_padded_map(file)) {
+        unsigned char *footer = file + PORT_FORGE_FOOTER;
+        static const unsigned char padded_offset[4] = {0, 0, 0xe1, 0xdc};
+        if (get32(footer))
+            return 0;
+        for (unsigned int i = 0; i < PORT_FORGE_FILE_SIZE - PORT_FORGE_FOOTER; ++i)
+            footer[i] = footer[i + 4];
+        __builtin_memset(file + PORT_FORGE_FILE_SIZE, 0, 4);
+        if (!__builtin_memcmp(footer + 12, padded_offset, 4))
+            footer[15] = 0xd8;
+    }
     // Only the old PC C++ struct has unspecified tail padding. Extra disk
     // padding on a loose Xbox file must be zero, never another chunk.
     for (unsigned int i = xbox ? PORT_FORGE_FILE_SIZE : PORT_FORGE_NATIVE_SIZE; i < size; ++i)

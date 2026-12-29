@@ -557,7 +557,7 @@ extern "C" void gui_saved_film_subitem_datasource_update_content_enumeration(c_g
     int index = content_catalogue_first_content_item_index(catalogue);
     {
         while (index != -1) {
-            if (screen->m_saved_film_count >= 151)
+            if (screen->m_saved_film_count >= SAVED_ITEM_LIST_CAPACITY(screen->m_saved_films))
                 break;
             if (content_catalogue_content_item_get_saved_game_metadata(catalogue, index, &entry)) {
                 if (entry.file_type == _saved_game_film || entry.file_type == _saved_game_film_clip) {
@@ -615,7 +615,7 @@ extern "C" void gui_saved_film_subitem_datasource_update_autosave_enumeration(c_
             if (scratch.item.state == s_saved_game_item_enumeration_data::_item_state_ready &&
                 gui_saved_film_subitem_datasource_film_matches_category(screen, &scratch.item.metadata))
             {
-                if (screen->m_saved_film_count < 151)
+                if (screen->m_saved_film_count < SAVED_ITEM_LIST_CAPACITY(screen->m_saved_films))
                 {
                     long slot = screen->m_saved_film_count++;
                     screen->m_saved_films[slot] = c_gui_saved_film_selected_item(&scratch.item.metadata,
