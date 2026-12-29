@@ -201,6 +201,21 @@ float2 march_slice(int2 centre, float2 omega, float radius_px, float noise, floa
 [numthreads(8, 8, 1)]
 void main(uint3 tid : SV_DispatchThreadID)
 {
+#ifndef __spirv__
+    // Schedule neighbouring groups in 8x8 blocks. The long, jittered rays
+    // of adjacent pixels then read the same region of the depth cache.
+    // Permute only complete blocks, before bounds checks or noise. The
+    // right and bottom remainders retain their original coordinates.
+    const uint2 group = tid.xy >> 3u;
+    const uint2 full = uint2(target_bounds.zw) >> 6u;
+    if (all((group >> 3u) < full))
+    {
+        const uint index = (group.y & 7u) * (full.x * 8u) + group.x;
+        const uint x = ((index >> 6u) << 3u) | (index & 7u);
+        const uint y = (group.y & ~7u) | ((index >> 3u) & 7u);
+        tid.xy = (uint2(x, y) << 3u) | (tid.xy & 7u);
+    }
+#endif
     if (tid.x >= (uint)target_bounds.z || tid.y >= (uint)target_bounds.w)
         return;
     const int2 lo = int2(window_host.xy);
