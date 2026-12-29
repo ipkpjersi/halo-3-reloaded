@@ -296,10 +296,10 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
       "dead zone, even diagonals, turn acceleration only with the stick pushed right over)" },
     { k_section_input, "guide_shortcut", "HALO3_GUIDE_SHORTCUT", k_kind_flag, 1, 0, 0, 0, "0",
       "hold Back and press Start on a controller to open the Guide" },
-    { k_section_engine, "native_streaming", "HALO3_NATIVE_STREAMING", k_kind_flag, 0, 0, 0, 0, "1",
-      "Use native map and sound reads (1) or the compatibility reader (0). Restart to apply." },
     { k_section_engine, "expanded_saves", "HALO3_EXPANDED_SAVES", k_kind_flag, 0, 0, 0, 0, "0",
       "List up to 2048 saved items per profile instead of 151. Restart to apply." },
+    { k_section_engine, "native_streaming", "HALO3_NATIVE_STREAMING", k_kind_flag, 0, 0, 0, 0, "1",
+      "Use native map and sound reads (1) or the compatibility reader (0). Restart to apply." },
 #define CONFIG_BINDING_ROW(id, key, label, modern, classic) \
     { k_section_bindings, key, "", k_kind_binding, 1, 0, 0, 0, modern, "" },
     PORT_KBM_ACTIONS(CONFIG_BINDING_ROW)
