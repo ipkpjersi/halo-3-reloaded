@@ -4264,19 +4264,28 @@ void copy_image(s_d3d12 *d, s_image *source, int32_t source_x, int32_t source_y,
     const bool exact = same_size && source->internal_format == destination->internal_format && source != destination;
     const auto &a = source->desc;
     const auto &b = destination->desc;
-    const bool full = exact && !level && !layer && !source_x && !source_y && !destination_x && !destination_y &&
-        a.view_type == k_gpu_view_2d && b.view_type == k_gpu_view_2d &&
+    const bool single = exact && !level && !layer && a.view_type == k_gpu_view_2d && b.view_type == k_gpu_view_2d &&
         a.mip_levels == 1 && b.mip_levels == 1 && a.array_layers == 1 && b.array_layers == 1 &&
-        a.depth == 1 && b.depth == 1 && width == a.width && width == b.width &&
-        height == a.height && height == b.height;
+        a.depth == 1 && b.depth == 1;
+    const bool full = single && !source_x && !source_y && !destination_x && !destination_y &&
+                      width == a.width && width == b.width && height == a.height && height == b.height;
     // A colour snapshot is typically already sampled, and its destination
     // will immediately be drawn into. Keep them in those states instead of
     // taking both through COPY and decompressing the destination for a read.
-    // The unswizzled Load and unblended RTV round-trip every UNORM16 code
+    // The unswizzled Load and unblended RTV round-trip every UNORM8/16 code
     // via float32. Other formats (in particular half-float NaNs) stay bit copies.
-    if (full && source->internal_format == k_gpu_format_r16g16b16a16_unorm &&
-        source->rtv != k_none && destination->rtv != k_none && source->raw_view.descriptor != k_none) {
-        s_pso_entry *pass = copy_pass(d, k_copy_color, DXGI_FORMAT_R16G16B16A16_UNORM, 0);
+    // Keep the one-texel border fills that follow a shadow resolve in this
+    // same render target. The viewport and scissor preserve the interior.
+    const bool unorm = source->internal_format == k_gpu_format_r16g16b16a16_unorm ||
+                       source->internal_format == k_gpu_format_b8g8r8a8_unorm ||
+                       source->internal_format == k_gpu_format_r8g8b8a8_unorm;
+    const auto inside = [](int32_t x, uint32_t w, uint32_t limit) {
+        return x >= 0 && w <= limit && uint32_t(x) <= limit - w;
+    };
+    if (single && unorm && source->rtv != k_none && destination->rtv != k_none &&
+        source->raw_view.descriptor != k_none && inside(source_x, width, a.width) && inside(source_y, height, a.height) &&
+        inside(destination_x, width, b.width) && inside(destination_y, height, b.height)) {
+        s_pso_entry *pass = copy_pass(d, k_copy_color, format_of(destination->internal_format).format, 0);
         if (pass) {
             s_timed_pass timer{begin_timing(d, "draw_restore", width, height, b.format)};
             image_state(d, source, k_state_shader_read);
@@ -4284,9 +4293,10 @@ void copy_image(s_d3d12 *d, s_image *source, int32_t source_x, int32_t source_y,
             flush_barriers(d, list);
             const D3D12_CPU_DESCRIPTOR_HANDLE rtv = pool_cpu(&d->rtvs, destination->rtv);
             list->lpVtbl->OMSetRenderTargets(list, 1, &rtv, 0, nullptr);
-            const int32_t constants[12] = { 0, 0, (int32_t)width, (int32_t)height,
-                                            0, 0, (int32_t)width, (int32_t)height };
-            const D3D12_RECT rect = { 0, 0, (int32_t)width, (int32_t)height };
+            const int32_t constants[12] = { source_x, source_y, (int32_t)width, (int32_t)height,
+                                            destination_x, destination_y, (int32_t)width, (int32_t)height };
+            const D3D12_RECT rect = { destination_x, destination_y, destination_x + (int32_t)width,
+                                      destination_y + (int32_t)height };
             if (copy_draw(d, list, pass, &source->raw_view, nullptr, constants, rect))
                 return;
         }
