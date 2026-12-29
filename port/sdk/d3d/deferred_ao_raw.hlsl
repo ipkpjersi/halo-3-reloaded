@@ -94,7 +94,6 @@ float3 geometric_normal(int2 px, float3 P, float3 V, int2 lo, int2 hi)
     return (dot(N, V) < 0.0f) ? -N : N;
 }
 
-#ifdef __spirv__
 // The cosine-weighted visible share of one slice between horizon angles h1 <= n <= h2, for a normal at angle n.
 float integrate_arc(float h1, float h2, float n)
 {
@@ -103,6 +102,7 @@ float integrate_arc(float h1, float h2, float n)
     return 0.25f * ((-cos(2.0f * h1 - n) + cos_n + 2.0f * h1 * sin_n) + (-cos(2.0f * h2 - n) + cos_n + 2.0f * h2 * sin_n));
 }
 
+#ifdef __spirv__
 // The highest horizon cosine along one side of a slice. `start` is the unoccluded (tangent plane) horizon.
 float march_horizon(int2 centre, float2 direction, float radius_px, float noise, float3 P, float3 V, float start,
                     float radius, int2 lo, int2 hi)
@@ -137,20 +137,19 @@ float march_horizon(int2 centre, float2 direction, float radius_px, float noise,
 // the eight independent depth reads together instead of waiting on each
 // sample to decide whether to issue the next. A DX12 Texture2D.Load beyond
 // the resource returns zero, which fails the existing sky test.
-float2 march_slice(int2 centre, float2 omega, float4 distances, float3 P, float3 V,
-                   float2 start, float radius, float2 ray, float2 ray_step, float inv_falloff, int2 lo, int2 hi)
+float2 march_slice(int2 centre, float2 omega, float radius_px, float noise, float3 P, float3 V,
+                   float2 start, float radius, int2 lo, int2 hi)
 {
     static const uint k_steps = 4u;
-    // Integer pixel positions fit exactly in float. Convert only for Load,
-    // keeping the same rounded coordinates for the local displacement.
-    float2 pixels[2 * k_steps];
+    int2 pixels[2 * k_steps];
     float depths[2 * k_steps];
     [unroll]
     for (uint st = 0u; st < k_steps; ++st)
     {
-        const float dist = distances[st];
-        pixels[st] = floor(float2(centre) + 0.5f + omega * dist);
-        pixels[st + k_steps] = floor(float2(centre) + 0.5f - omega * dist);
+        const float f = ((float)st + 0.2f + 0.8f * noise) / (float)k_steps;
+        const float dist = max(f * f * radius_px, 1.5f);
+        pixels[st] = int2(floor(float2(centre) + 0.5f + omega * dist));
+        pixels[st + k_steps] = int2(floor(float2(centre) + 0.5f - omega * dist));
         depths[st] = scene_depth.Load(int3(pixels[st], 0));
         depths[st + k_steps] = scene_depth.Load(int3(pixels[st + k_steps], 0));
     }
@@ -162,7 +161,7 @@ float2 march_slice(int2 centre, float2 omega, float4 distances, float3 P, float3
     {
         [unroll]
         for (uint i = 0; i < k_steps * 2u; ++i)
-            depths[i] = all(uint2(int2(pixels[i]) - lo) <= uint2(hi - lo)) ? depths[i] : 0.0f;
+            depths[i] = all(uint2(pixels[i] - lo) <= uint2(hi - lo)) ? depths[i] : 0.0f;
     }
     float2 horizon = start;
     // The view ray is affine in host pixel coordinates. Reuse the centre
@@ -170,17 +169,20 @@ float2 march_slice(int2 centre, float2 omega, float4 distances, float3 P, float3
     // S - P = (z - P.z) * ray + z * (sp - centre) * ray_step in xy.
     // Keeping the displacement local also avoids subtracting two large
     // world-space coordinates for a tap just one pixel away.
+    const float2 ray = P.xy / P.z;
+    const float2 ray_step = -scale_tile.x * viewport_transform.xy / proj_params.xy;
+    const float inv_falloff = rcp(0.6f * radius);
     [unroll]
     for (uint side = 0u; side < 2u; ++side)
     {
         [unroll]
         for (uint st = 0u; st < k_steps; ++st)
         {
-            const float2 sp = pixels[side * k_steps + st];
+            const int2 sp = pixels[side * k_steps + st];
             const float sz = depths[side * k_steps + st];
             const float z = linearize_view_z(sz);
             const float dz = z - P.z;
-            const float2 offset = (sp - float2(centre)) * ray_step;
+            const float2 offset = float2(sp - centre) * ray_step;
             const float3 d = float3(ray * dz + offset * z, dz);
             const float len2 = dot(d, d);
             const bool valid = (sz > 1e-5f) & (-z >= k_first_person_far) &
@@ -242,20 +244,10 @@ void main(uint3 tid : SV_DispatchThreadID)
     const float3 N = geometric_normal(px, P, V, lo, hi);
     const float noise_direction = ign(float2(tid.xy));
     const float noise_step = ign(float2(tid.xy) + float2(7.31f, 13.73f));
-    // Start a few degrees above the tangent plane to avoid self-occlusion on quantized depth.
+    // a few degrees above the tangent plane: depth is stored per pixel, so a flat surface is a staircase of samples
     static const float k_horizon_bias = 0.07f;
     static const uint k_slices = 6u;
 
-#ifndef __spirv__
-    // The six directions share the same four jittered distances, camera
-    // ray and falloff. Keep the operation order used for the sample grid.
-    const float4 f = (float4(0, 1, 2, 3) + 0.2f + 0.8f * noise_step) / 4.0f;
-    const float4 distances = max(f * f * radius_px, 1.5f);
-    const float2 ray = P.xy / P.z;
-    const float2 ray_step = -scale_tile.x * viewport_transform.xy / proj_params.xy;
-    const float inv_falloff = rcp(0.6f * radius);
-    const float n_v = dot(N, V);
-#endif
     float visibility = 0.0f;
     for (uint s = 0u; s < k_slices; ++s)
     {
@@ -273,9 +265,7 @@ void main(uint3 tid : SV_DispatchThreadID)
             continue;
         }
         T *= rsqrt(t_len2);
-#ifdef __spirv__
         const float n_v = dot(N, V);
-#endif
         const float n_t = dot(N, T);
         const float n_len = sqrt(n_v * n_v + n_t * n_t);
         if (n_len <= 1e-4f)
@@ -283,38 +273,22 @@ void main(uint3 tid : SV_DispatchThreadID)
             visibility += 1.0f;
             continue;
         }
-#ifdef __spirv__
         const float n = atan2(n_t, max(n_v, 1e-4f));
         const float start_pos = cos(min(n + k_half_pi - k_horizon_bias, k_pi));
         const float start_neg = cos(min(k_half_pi - n - k_horizon_bias, k_pi));
+#ifdef __spirv__
         const float cos_pos = march_horizon(px, omega, radius_px, noise_step, P, V, start_pos, radius, lo, hi);
         const float cos_neg = march_horizon(px, -omega, radius_px, noise_step, P, V, start_neg, radius, lo, hi);
+#else
+        const float2 horizons = march_slice(px, omega, radius_px, noise_step, P, V, float2(start_pos, start_neg), radius, lo, hi);
+        const float cos_pos = horizons.x, cos_neg = horizons.y;
+#endif
         // an untouched horizon is the tangent plane itself (the bias taken back out): a flat surface is exactly 1
         float h2 = (cos_pos <= start_pos + 1e-4f) ? (n + k_half_pi) : acos(clamp(cos_pos, -1.0f, 1.0f));
         float h1 = (cos_neg <= start_neg + 1e-4f) ? (n - k_half_pi) : -acos(clamp(cos_neg, -1.0f, 1.0f));
         h1 = n + max(h1 - n, -k_half_pi);
         h2 = n + min(h2 - n, k_half_pi);
         visibility += n_len * integrate_arc(h1, h2, n);
-#else
-        // The projected normal gives cos(n), sin(n) directly. Retain the
-        // original length above even when the angle needs a grazing clamp.
-        const float2 normal = normalize(float2(max(n_v, 1e-4f), n_t));
-        const float cn = normal.x, sn = normal.y;
-        // x follows omega, y follows -omega. Both horizon angles below
-        // are unsigned, so the tangent limits are pi/2 + n and pi/2 - n.
-        const float2 tangent = float2(-sn, sn);
-        const float2 start = sin(k_horizon_bias) * cn + cos(k_horizon_bias) * tangent;
-        const float2 horizons = march_slice(px, omega, distances, P, V, start,
-                                            radius, ray, ray_step, inv_falloff, lo, hi);
-        const bool2 flat = horizons <= max(start + 1e-4f, tangent);
-        const float2 c = select(flat, tangent, min(horizons, 1.0f));
-        const float2 u = select(flat, float2(cn, cn), sqrt(max(0.0f, (1.0f - c) * (1.0f + c))));
-        // Expand cos(2h - n) in integrate_arc. The only angle left is
-        // h2 + h1 = acos(c.x) - acos(c.y), recovered from its sine and
-        // cosine. Both unsigned angles are in [0, pi], so no wrap occurs.
-        const float delta = atan2(u.x * c.y - c.x * u.y, c.x * c.y + u.x * u.y);
-        visibility += 0.5f * n_len * (cn * dot(u, u) + sn * (delta + c.y * u.y - c.x * u.x));
-#endif
     }
     visibility = saturate(visibility / (float)k_slices);
 
