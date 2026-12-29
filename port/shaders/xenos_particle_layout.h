@@ -1,7 +1,7 @@
 #pragma once
 
 #include "xenos_spirv_abi.h"
-#include <string.h>
+#include "../data/data_crt.h"
 
 // Contract for the optional DXIL particle update variant. Changing any
 // value baked into the shader also requires a new variant flag. The host

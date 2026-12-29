@@ -1,7 +1,7 @@
 #pragma once
 
 #include "xenos_spirv_abi.h"
-#include <string.h>
+#include "../data/data_crt.h"
 
 // Version 1 DXIL vertex declarations. A hash predicts a useful compilation
 // target only. Every draw must also match the actual patched declaration.
