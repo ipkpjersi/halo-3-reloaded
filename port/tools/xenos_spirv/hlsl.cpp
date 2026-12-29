@@ -123,10 +123,15 @@ static HLSL_Result translate_hlsl_program(Container *c, Program *p, bool dxil, u
     h->mesh = fixed ? xe_mesh_layout::lookup(microcode_hash) : nullptr;
     h->meta.param_gen = -1;
     h->model = exec_model(c, p);
-    // This straight-line foliage shader transforms Texcoord0.xy by c99
+    // These straight-line foliage programs transform Texcoord0.xy by c99
     // for base colour and by c235 for opacity, with no intervening kills.
-    h->foliage_albedo = dxil && h->model == Model_Fragment && microcode_hash == 0xd61978a5de8e3932ull;
+    h->foliage_albedo = dxil && h->model == Model_Fragment &&
+        (microcode_hash == 0xd61978a5de8e3932ull || microcode_hash == 0x04986fedc59de34bull ||
+         microcode_hash == 0x774257f4dcbfb340ull || microcode_hash == 0x777ca432a8fff519ull);
     h->zero_alpha = fixed && h->model == Model_Fragment;
+    h->decorator_alpha = h->zero_alpha && !p->has_labels && !p->kills && !p->memexport &&
+        p->tfetch_count == 1 &&
+        (microcode_hash == 0xa7d978f08a6f13f8ull || microcode_hash == 0xef37fa07505be607ull);
     if (h->foliage_albedo) {
         for (const Float_Def &d : c->float_defs)
             if (d.reg == 99 || d.reg == 235) h->foliage_albedo = false;

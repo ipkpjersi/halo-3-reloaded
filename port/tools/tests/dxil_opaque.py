@@ -268,8 +268,23 @@ int main() {
         assert(str_eq(cutout.text, sample.text) && str_eq(cutout.opaque_text, sample.opaque_text));
         assert(str_contains(cutout.layout_text, zero) && str_contains(cutout.layout_text, "discard;"));
         assert(str_index(cutout.layout_text, "discard;") < str_index(cutout.layout_text, zero));
+        assert(!str_contains(cutout.layout_text, "abs(r1.w)"));
         assert(!translate_hlsl(&c, &p, false, hash).layout_text.n);
     }
+    p.max_temp = 2;
+    p.instrs[0].tf.src_reg = 2;
+    p.instrs[0].tf.dst_reg = 0;
+    for (auto hash : {0xa7d978f08a6f13f8ull, 0xef37fa07505be607ull}) {
+        auto grass = translate_hlsl(&c, &p, true, hash);
+        Str s = grass.layout_text;
+        assert(!grass.error.n && str_contains(s, "abs(r1.w)") && str_contains(s, " + r2.w) * asfloat(0x3FD55555u)"));
+        assert(str_index(s, "xe_fetch_derived[0].x & 8u") >= 0);
+        assert(str_index(s, "xe_fetch_derived[0].x & 8u") < str_index(s, "discard;"));
+        assert(str_index(s, "discard;") < str_index(s, "r0 = t"));
+        assert(!str_contains(grass.text, "abs(r1.w)"));
+    }
+    p.max_temp = 1;
+    p.instrs[0] = read;
     p.instrs[0].tf.offset_x = -3;
     p.instrs[0].tf.unnormalized = true;
     auto offset = translate_hlsl(&c, &p, true);
@@ -342,6 +357,18 @@ int main() {
     assert(str_contains(early.text, "precise float4 c = g * 255.0"));
     assert(!str_contains(translate_hlsl(&c, &p).text, "precise float4 c = g * 255.0"));
     assert(str_index(early.opaque_text, normal_read) < str_index(early.opaque_text, opacity_read));
+    for (auto hash : {0x04986fedc59de34bull, 0x774257f4dcbfb340ull, 0x777ca432a8fff519ull}) {
+        assert(str_eq(translate_hlsl(&c, &p, true, hash).text, early.text));
+        assert(!str_contains(translate_hlsl(&c, &p, false, hash).text, "asuint(xe_c[235])"));
+    }
+    p.instrs[0].tf.dst_reg = 2;
+    p.instrs[0].tf.dst_swz = 0xe88;
+    auto albedo = translate_hlsl(&c, &p, true, foliage);
+    assert(str_index(albedo.text, "xe_tf0_2d.Sample(") < str_index(albedo.text, "discard;"));
+    assert(str_index(albedo.text, "discard;") < str_index(albedo.text, "xe_fetch_derived[0].x & 7u"));
+    assert(str_index(albedo.opaque_text, "xe_fetch_derived[0].x & 7u") < str_index(albedo.opaque_text, normal_read));
+    p.instrs[0].tf.dst_reg = 1;
+    p.instrs[0].tf.dst_swz = 0x688;
     assert(!str_contains(early.opaque_text, "discard;"));
     assert(write_entire_file(S("early.hlsl"), early.text));
     auto late = [&](const HLSL_Result &s) {

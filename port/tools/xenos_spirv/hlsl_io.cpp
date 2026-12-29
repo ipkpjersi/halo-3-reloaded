@@ -83,6 +83,18 @@ void hl_stage_inputs(H *h) {
     }
 }
 
+// Xenos CompareFunction bits (1 less, 2 equal, 4 greater), 7 = always.
+static void hl_test_alpha(H *h, Str alpha) {
+    Str fn = hl_tmp(h, "uint", "xe_alpha_test.x");
+    Str ref = hl_tmp(h, "float", "asfloat(xe_alpha_test.y)");
+    Str a = hl_tmp(h, "float", alpha);
+    Str lt = hl_tmp(h, "bool", tfmt("(%s < %s) && ((%s & 1u) != 0u)", a, ref, fn));
+    Str eq = hl_tmp(h, "bool", tfmt("(%s == %s) && ((%s & 2u) != 0u)", a, ref, fn));
+    Str gt = hl_tmp(h, "bool", tfmt("(%s > %s) && ((%s & 4u) != 0u)", a, ref, fn));
+    Str pass = hl_tmp(h, "bool", tfmt("((%s || %s) || %s) || (%s == 7u)", lt, eq, gt, fn));
+    hl_line(h, "if (!%s) discard;", pass);
+}
+
 void hl_stage_outputs(H *h, bool alpha_test) {
     switch (h->model) {
     case Model_Vertex: case Model_Tess_Eval: {
@@ -119,18 +131,10 @@ void hl_stage_outputs(H *h, bool alpha_test) {
     case Model_Fragment: {
         auto &order = h->foliage;
         order.after_test = 0;
-        if (alpha_test && (h->meta.color_outputs & 1)) {
+        if (alpha_test && (h->meta.color_outputs & 1) && !h->tested_alpha) {
             const bool early = order.after_opacity && !h->meta.depth_output && !h->meta.kills;
             order.test = h->body.b.len;
-            // alpha test on oC0.a: Xenos CompareFunction bits (1 less, 2 equal, 4 greater), 7 = always
-            Str fn = hl_tmp(h, "uint", "xe_alpha_test.x");
-            Str ref = hl_tmp(h, "float", "asfloat(xe_alpha_test.y)");
-            Str a = hl_tmp(h, "float", early ? "r0.w" : "oC0.w");
-            Str lt = hl_tmp(h, "bool", tfmt("(%s < %s) && ((%s & 1u) != 0u)", a, ref, fn));
-            Str eq = hl_tmp(h, "bool", tfmt("(%s == %s) && ((%s & 2u) != 0u)", a, ref, fn));
-            Str gt = hl_tmp(h, "bool", tfmt("(%s > %s) && ((%s & 4u) != 0u)", a, ref, fn));
-            Str pass = hl_tmp(h, "bool", tfmt("((%s || %s) || %s) || (%s == 7u)", lt, eq, gt, fn));
-            hl_line(h, "if (!%s) discard;", pass);
+            hl_test_alpha(h, early ? S("r0.w") : S("oC0.w"));
             if (early) order.after_test = h->body.b.len;
         }
         if (h->meta.color_outputs != 0 || h->meta.depth_output) hl_line(h, "XePSOutput xe_out;");
@@ -705,6 +709,19 @@ void hl_emit_tfetch(H *h, Instr *in) {
         break;
     }
     }
+    // Both decorator variants export the same alpha from this fetch.
+    // Evaluate just that lane first. Keep the exponent, the Xenos zero
+    // rule, the separate add and the exact scale from the program. The
+    // zero-alpha variant has no subsequent use for the original alpha.
+    if (h->decorator_alpha && h->n_regs >= 3 && !h->reg_array && !fc && !f->predicated && !f->src_rel && !f->dst_rel &&
+        f->op == Fetch_Texture_Fetch && f->dst_reg == 0 && f->dst_swz == 0x688u) {
+        Str a = hl_fetch_gamma(h, 0, 0x7ffu, r);
+        a = hl_tmp(h, "float", tfmt("%s.w * asfloat(xe_fetch_derived[0].y)", a));
+        Str m = hl_tmp(h, "float", tfmt("select(min(abs(%s), abs(r1.w)) == 0.0, 0.0, %s * r1.w)", a, a));
+        hl_test_alpha(h, tfmt("(%s + r2.w) * asfloat(0x3FD55555u)", m));
+        h->tested_alpha = true;
+    }
+    const isize colour = h->body.b.len;
     // GPUSIGN_GAMMA: degammaed here, after the swizzle, as Xenia does (the host image holds the raw codes)
     r = hl_fetch_gamma(h, fc, f->dst_swz, r);
     // the fetch constant's exp_adjust as the scale 2^exp_adjust (XeFetch.derived[n].y)
@@ -717,7 +734,10 @@ void hl_emit_tfetch(H *h, Instr *in) {
         !h->p->memexport && h->p->tfetch_count == 3 && !f->predicated && !f->src_rel && !f->dst_rel &&
         f->op == Fetch_Texture_Fetch && !f->use_reg_lod && !f->use_reg_gradients) {
         auto &order = h->foliage;
-        if (fc == 1 && f->src_reg == 3 && f->dst_reg == 3 && f->dst_swz == 0xe88u) {
+        if (fc == 0 && f->dst_reg == 2 && f->dst_swz == 0xe88u) {
+            order.colour = colour;
+            order.after_colour = h->body.b.len;
+        } else if (fc == 1 && f->src_reg == 3 && f->dst_reg == 3 && f->dst_swz == 0xe88u) {
             order.normal = begin;
             order.opacity = h->body.b.len;
         } else if (fc == 2 && order.opacity == begin && f->src_reg == 0 && f->dst_reg == 0 && f->dst_swz == 0x7ffu) {
@@ -1055,10 +1075,15 @@ Str hl_assemble(H *h) {
         // DXIL discard keeps helper lanes for the implicit derivatives in
         // the normal sample. The opaque variant keeps its original order.
         const auto emit = [&](isize a, isize b) { sb.str(Str{body.p + a, b - a}); };
-        emit(0, order.normal);
+        // Only r2.xyz receives the converted albedo. Neither the opacity
+        // fetch nor the normal fetch consumes it. Keep the raw sample
+        // ahead of both, so the opacity check may still use its alpha.
+        const isize colour = order.after_colour == order.normal ? order.colour : order.normal;
+        emit(0, colour);
         emit(order.opacity, order.after_opacity);
         emit(order.test, order.after_test);
         emit(order.normal, order.opacity);
+        emit(colour, order.normal);
         emit(order.after_opacity, order.test);
         emit(order.after_test, body.n);
     } else {
