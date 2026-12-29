@@ -31,6 +31,7 @@
 #include "../../shaders/shader_pack.h"
 #include "../../shaders/xenos_spirv_abi.h"
 #include "d3d12_dispatch_timing.h"
+#include "d3d12_ao.h"
 #include "d3d12_particles.h"
 #include "d3d12_present.h"
 #include "../kernel/win32_host.h"
@@ -464,6 +465,8 @@ enum e_helper {
     k_helper_resolve_scale,
     k_helper_downscale,
     k_helper_ao_raw,
+    k_helper_ao_linear,
+    k_helper_ao_cached,
     k_helper_cas,
     k_helper_count,
 };
@@ -4494,6 +4497,8 @@ s_pso_entry *helper_pso(s_d3d12 *d, uint32_t helper, const char *name)
         { k_resolve_scale_dxil, sizeof(k_resolve_scale_dxil) },
         { k_resolve_downscale_dxil, sizeof(k_resolve_downscale_dxil) },
         { k_ao_raw_cs_dxil, sizeof(k_ao_raw_cs_dxil) },
+        { k_ao_linear_cs_dxil, sizeof(k_ao_linear_cs_dxil) },
+        { k_ao_cached_cs_dxil, sizeof(k_ao_cached_cs_dxil) },
         { k_cas_dxil, sizeof(k_cas_dxil) },
     };
     s_shader shader = {};
@@ -6812,6 +6817,35 @@ extern "C" void d3d12_gpu_dispatch_particles(s_gpu_backend *gpu)
         d->particle_source = source;
         d->particle_copy = read.copy;
     }
+}
+
+extern "C" uint32_t d3d12_gpu_cached_ao(s_gpu_backend *gpu, s_gpu_image *depth, s_gpu_image *linear,
+                                         s_gpu_image *visibility, s_gpu_buffer *parameters, uint32_t offset)
+{
+    s_d3d12 *d = self_of(gpu);
+    s_image *from = image_of(depth);
+    s_image *cache = image_of(linear);
+    s_image *to = image_of(visibility);
+    if (!from || !cache || !to || !parameters || cache->view.descriptor == k_none ||
+        cache->desc.format != k_gpu_format_r32_sfloat || cache->desc.width != from->desc.width ||
+        cache->desc.height != from->desc.height || to->desc.width != (from->desc.width + 1u) / 2u ||
+        to->desc.height != (from->desc.height + 1u) / 2u)
+        return 0;
+    const s_view *depth_view = from->sampled_view.descriptor != k_none ? &from->sampled_view : &from->view;
+    const auto cb = buffer_of(parameters)->address + offset;
+    if (depth_view->descriptor == k_none ||
+        !helper_pass(d, k_helper_ao_linear, "ao_linear", from, depth_view, nullptr, cache, cb,
+                     from->desc.width, from->desc.height))
+        return 0;
+    // The first dispatch leaves the original depth readable. Transition
+    // the cache before it becomes the second dispatch's additional SRV.
+    image_state(d, cache, k_state_shader_read);
+    if (!helper_pass(d, k_helper_ao_cached, "gpu_cmd_dispatch_ao_raw", from, depth_view, &cache->view, to, cb,
+                     to->desc.width, to->desc.height))
+        return 0;
+    image_state(d, to, k_state_shader_read);
+    flush_barriers(d, frame_list(d));
+    return 1;
 }
 
 extern "C" uint32_t d3d12_gpu_present_gamma(s_gpu_backend *gpu, s_gpu_image *source,

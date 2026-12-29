@@ -15,7 +15,11 @@
 #include "helper_binding.hlsli"
 
 XE_VK([[vk::binding(0, 0)]]) Texture2D<float> scene_depth : register(t0);
+#ifdef AO_LINEAR_PASS
+RWTexture2D<float> linear_out : register(u0);
+#else
 XE_VK([[vk::binding(1, 0)]] [[vk::image_format("rgba16f")]]) RWTexture2D<float4> ao_out : register(u0);
+#endif
 
 #ifdef __spirv__
 #define AO_VALUE(visibility, distance_z, valid) float4(visibility, 1.0f, distance_z, valid)
@@ -61,6 +65,21 @@ float linearize_view_z(float z_ndc)
     return (abs(denom) > 1e-7f) ? (1.0f / denom) : -1e5f;
 }
 
+#ifdef AO_LINEAR_PASS
+// The same depth texel can be visited by many rays. Store view z at
+// full precision. Zero for sky also matches an out-of-resource Load and
+// is always rejected by the near-plane test. Keep the original resource
+// for normal reconstruction, which handles sky neighbours differently.
+[RootSignature(XE_HELPER_ROOT_SIGNATURE)]
+[numthreads(8, 8, 1)]
+void linear_main(uint3 tid : SV_DispatchThreadID)
+{
+    if (any(tid.xy > uint2(target_bounds.xy)))
+        return;
+    const float sz = scene_depth.Load(int3(tid.xy, 0));
+    linear_out[tid.xy] = (sz > 1e-5f) ? linearize_view_z(sz) : 0.0f;
+}
+#else
 // The view-space position of the centre of host pixel `px` at depth `z_ndc` (view space looks down -z).
 float3 view_position(int2 px, float z_ndc)
 {
@@ -138,6 +157,11 @@ float march_horizon(int2 centre, float2 direction, float radius_px, float noise,
 // sample to decide whether to issue the next. A DX12 Texture2D.Load beyond
 // the resource returns zero, which fails the existing sky test.
 static const uint k_steps = 4u;
+#ifdef AO_CACHED_DEPTH
+Texture2D<float> march_depth : register(t1);
+#else
+#define march_depth scene_depth
+#endif
 struct SliceSamples
 {
     float2 pixels[2 * k_steps];
@@ -153,8 +177,8 @@ SliceSamples load_slice(int2 centre, float2 omega, float4 distances, int2 lo, in
         const float2 offset = omega * distances[st];
         samples.pixels[st] = floor(float2(centre) + 0.5f + offset);
         samples.pixels[st + k_steps] = floor(float2(centre) + 0.5f - offset);
-        samples.depths[st] = scene_depth.Load(int3(samples.pixels[st], 0));
-        samples.depths[st + k_steps] = scene_depth.Load(int3(samples.pixels[st + k_steps], 0));
+        samples.depths[st] = march_depth.Load(int3(samples.pixels[st], 0));
+        samples.depths[st + k_steps] = march_depth.Load(int3(samples.pixels[st + k_steps], 0));
     }
     // Samples advance monotonically from the centre on either side of a
     // straight line, so a ray cannot re-enter the image. Only sub-windows
@@ -190,13 +214,18 @@ float2 march_slice(SliceSamples samples, int2 centre, float3 P, float3 V, float2
             // exact float range. Keep them for the view-space displacement.
             const float2 sp = samples.pixels[side * k_steps + st];
             const float sz = samples.depths[side * k_steps + st];
+#ifdef AO_CACHED_DEPTH
+            const float z = sz;
+            const bool geometry = -z >= k_first_person_far;
+#else
             const float z = linearize_view_z(sz);
+            const bool geometry = (sz > 1e-5f) & (-z >= k_first_person_far);
+#endif
             const float dz = z - P.z;
             const float2 offset = (sp - float2(centre)) * ray_step;
             const float3 d = float3(ray * dz + offset * z, dz);
             const float len2 = dot(d, d);
-            const bool valid = (sz > 1e-5f) & (-z >= k_first_person_far) &
-                               (len2 < radius * radius) & (len2 > 0.0f);
+            const bool valid = geometry & (len2 < radius * radius) & (len2 > 0.0f);
             const float inv_len = rsqrt(select(valid, len2, 1.0f));
             const float weight = saturate((radius - len2 * inv_len) * inv_falloff);
             const float candidate = lerp(start[side], dot(d, V) * inv_len, weight);
@@ -331,3 +360,4 @@ void main(uint3 tid : SV_DispatchThreadID)
     const float ao = lerp(1.0f, max(visibility, high ? 0.35f : 0.50f), (high ? 1.0f : 0.6f) * weight);
     ao_out[tid.xy] = AO_VALUE(ao, view_dist, 1.0f);
 }
+#endif // AO_LINEAR_PASS
