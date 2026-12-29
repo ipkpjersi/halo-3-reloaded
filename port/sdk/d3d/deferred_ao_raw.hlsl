@@ -137,21 +137,24 @@ float march_horizon(int2 centre, float2 direction, float radius_px, float noise,
 // the eight independent depth reads together instead of waiting on each
 // sample to decide whether to issue the next. A DX12 Texture2D.Load beyond
 // the resource returns zero, which fails the existing sky test.
-float2 march_slice(int2 centre, float2 omega, float radius_px, float noise, float3 P, float3 V,
-                   float2 start, float radius, int2 lo, int2 hi)
+static const uint k_steps = 4u;
+struct SliceSamples
 {
-    static const uint k_steps = 4u;
-    int2 pixels[2 * k_steps];
+    float2 pixels[2 * k_steps];
     float depths[2 * k_steps];
+};
+
+SliceSamples load_slice(int2 centre, float2 omega, float4 distances, int2 lo, int2 hi)
+{
+    SliceSamples samples;
     [unroll]
     for (uint st = 0u; st < k_steps; ++st)
     {
-        const float f = ((float)st + 0.2f + 0.8f * noise) / (float)k_steps;
-        const float dist = max(f * f * radius_px, 1.5f);
-        pixels[st] = int2(floor(float2(centre) + 0.5f + omega * dist));
-        pixels[st + k_steps] = int2(floor(float2(centre) + 0.5f - omega * dist));
-        depths[st] = scene_depth.Load(int3(pixels[st], 0));
-        depths[st + k_steps] = scene_depth.Load(int3(pixels[st + k_steps], 0));
+        const float2 offset = omega * distances[st];
+        samples.pixels[st] = floor(float2(centre) + 0.5f + offset);
+        samples.pixels[st + k_steps] = floor(float2(centre) + 0.5f - offset);
+        samples.depths[st] = scene_depth.Load(int3(samples.pixels[st], 0));
+        samples.depths[st + k_steps] = scene_depth.Load(int3(samples.pixels[st + k_steps], 0));
     }
     // Samples advance monotonically from the centre on either side of a
     // straight line, so a ray cannot re-enter the image. Only sub-windows
@@ -161,8 +164,13 @@ float2 march_slice(int2 centre, float2 omega, float radius_px, float noise, floa
     {
         [unroll]
         for (uint i = 0; i < k_steps * 2u; ++i)
-            depths[i] = all(uint2(pixels[i] - lo) <= uint2(hi - lo)) ? depths[i] : 0.0f;
+            samples.depths[i] = all(uint2(int2(samples.pixels[i]) - lo) <= uint2(hi - lo)) ? samples.depths[i] : 0.0f;
     }
+    return samples;
+}
+
+float2 march_slice(SliceSamples samples, int2 centre, float3 P, float3 V, float2 start, float radius)
+{
     float2 horizon = start;
     // The view ray is affine in host pixel coordinates. Reuse the centre
     // ray and its pixel step across all slices. For a sample at distance z,
@@ -178,11 +186,13 @@ float2 march_slice(int2 centre, float2 omega, float radius_px, float noise, floa
         [unroll]
         for (uint st = 0u; st < k_steps; ++st)
         {
-            const int2 sp = pixels[side * k_steps + st];
-            const float sz = depths[side * k_steps + st];
+            // floor already gave integer-valued coordinates within the
+            // exact float range. Keep them for the view-space displacement.
+            const float2 sp = samples.pixels[side * k_steps + st];
+            const float sz = samples.depths[side * k_steps + st];
             const float z = linearize_view_z(sz);
             const float dz = z - P.z;
-            const float2 offset = float2(sp - centre) * ray_step;
+            const float2 offset = (sp - float2(centre)) * ray_step;
             const float3 d = float3(ray * dz + offset * z, dz);
             const float len2 = dot(d, d);
             const bool valid = (sz > 1e-5f) & (-z >= k_first_person_far) &
@@ -262,6 +272,10 @@ void main(uint3 tid : SV_DispatchThreadID)
     // a few degrees above the tangent plane: depth is stored per pixel, so a flat surface is a staircase of samples
     static const float k_horizon_bias = 0.07f;
     static const uint k_slices = 6u;
+#ifndef __spirv__
+    const float4 f = (float4(0, 1, 2, 3) + 0.2f + 0.8f * noise_step) / (float)k_steps;
+    const float4 distances = max(f * f * radius_px, 1.5f);
+#endif
 
     float visibility = 0.0f;
     for (uint s = 0u; s < k_slices; ++s)
@@ -269,6 +283,11 @@ void main(uint3 tid : SV_DispatchThreadID)
         float sin_phi, cos_phi;
         sincos(((float)s + noise_direction) * (k_pi / (float)k_slices), sin_phi, cos_phi);
         const float2 omega = float2(cos_phi, sin_phi);
+#ifndef __spirv__
+        // Run the tangent and angular calculations while the slice's
+        // scattered depth reads are in flight.
+        const SliceSamples samples = load_slice(px, omega, distances, lo, hi);
+#endif
         // the slice's direction in view space: one host pixel along omega at P's depth, made perpendicular to V
         const float2 ndc_step = omega * (scale_tile.x * viewport_transform.xy);
         float3 T = float3(-ndc_step.x * P.z / proj_params.x, -ndc_step.y * P.z / proj_params.y, 0.0f);
@@ -295,7 +314,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         const float cos_pos = march_horizon(px, omega, radius_px, noise_step, P, V, start_pos, radius, lo, hi);
         const float cos_neg = march_horizon(px, -omega, radius_px, noise_step, P, V, start_neg, radius, lo, hi);
 #else
-        const float2 horizons = march_slice(px, omega, radius_px, noise_step, P, V, float2(start_pos, start_neg), radius, lo, hi);
+        const float2 horizons = march_slice(samples, px, P, V, float2(start_pos, start_neg), radius);
         const float cos_pos = horizons.x, cos_neg = horizons.y;
 #endif
         // an untouched horizon is the tangent plane itself (the bias taken back out): a flat surface is exactly 1
