@@ -196,6 +196,9 @@ int main() {
         assert(str_contains(foliage.text, "SV_ClipDistance") && str_contains(foliage.text, "dot(xe_position, xe_clip_planes"));
         assert(!str_contains(foliage.layout_text, "SV_ClipDistance") && !str_contains(foliage.layout_text, "dot(xe_position, xe_clip_planes"));
         assert(str_contains(foliage.layout_text, "xe_load_element("));
+        assert(str_contains(foliage.layout_text, "words >= 2u && n == 2u"));
+        assert(!str_contains(foliage.layout_text, ", xe_denominator["));
+        assert(!str_contains(foliage.text, "words >= 2u && n == 2u"));
         assert(write_entire_file(tfmt("fixed%d.hlsl", i), foliage.layout_text));
         assert(!translate_hlsl(&c, &p, true, 0xa718e9393e8cc4fcull).layout_text.n);
         assert(!translate_hlsl(&c, &p, false, 0xa718e9393e8cc4fdull).layout_text.n);
@@ -451,7 +454,10 @@ def main():
                             "-Fo", name + ".dxil", "-Fc", name + ".asm", name + ".hlsl"], cwd=tmp, check=True)
             fixed = (tmp / (name + ".asm")).read_text().split("define void @main()")[1].split("ret void")[0]
             assert "legacyF16ToF32" not in fixed and "alloca " not in fixed
-            assert 0 < fixed.count("@dx.op.bufferLoad.i32") < 5 and len(fixed) < len(mesh)
+            # A position can end on one or two complete words. UV and
+            # normal are one-word fields even on a truncated last vertex.
+            assert fixed.count("@dx.op.bufferLoad.i32") == (2 if i == 0 else 1)
+            assert len(fixed) < len(mesh)
         subprocess.run(["dxc", "-T", "vs_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
                         "-Fo", "fork.dxil", "-Fc", "fork.asm", "fork.hlsl"], cwd=tmp, check=True)
         assert "switch i32" not in (tmp / "fork.asm").read_text()

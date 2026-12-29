@@ -217,6 +217,7 @@ void hl_emit_vfetch(H *h, Instr *in) {
     Str unpack = tfmt("xe_unpack[%d]", k);
     const auto *mesh = h->mesh;
     const bool fixed = mesh ? (u32)k < mesh->count : h->particle_layout && (u32)k < xe_particle_layout::fields;
+    Str denominator = tfmt("xe_denominator[%d]", k);
     u32 fixed_stride = 0;
     if (fixed) {
         const auto &e = mesh ? mesh->elements[k] : xe_particle_layout::elements[k];
@@ -224,6 +225,7 @@ void hl_emit_vfetch(H *h, Instr *in) {
         xe_vertex_unpack u;
         float den[4];
         xe_vertex_unpack_fill(e.format, e.flags, &u, den);
+        denominator = tfmt("float4(%s, %s, %s, %s)", hl_flit(den[0]), hl_flit(den[1]), hl_flit(den[2]), hl_flit(den[3]));
         u.mode_flags |= xe_vertex_word_count(&u) << XE_VF_DXIL_WORDS_SHIFT;
         element = tfmt("uint4(%du, %du, %du, %du)", e.stream, e.offset_bytes, e.format, e.flags);
         unpack = tfmt("uint4(%du, %du, %du, %du)", u.layout, u.widths, u.mode_flags, u.exp_scale);
@@ -250,7 +252,7 @@ void hl_emit_vfetch(H *h, Instr *in) {
         hl_open(h, "[branch] if (%s != 0u) {", endian);
         hl_line(h, "%s = xe_endian_swap(%s, %s);", words, words, endian);
         hl_close(h);
-        Str val = hl_tmp(h, "float4", tfmt("xe_vfetch_decode(%s, %s, xe_denominator[%d])", words, unpack, k));
+        Str val = hl_tmp(h, "float4", tfmt("xe_vfetch_decode(%s, %s, %s)", words, unpack, denominator));
         // Identity and the usual float2/float3 defaults need no dynamic component indexing.
         Str swizzle = hl_tmp(h, "uint", tfmt("(%s >> %du) & 4095u", flags, VF_SWIZZLE_SHIFT));
         hl_open(h, "[branch] if ((%s & %s) != 0u && %s != 0x688u) {", flags, hl_ulit(VF_HAS_SWIZZLE), swizzle);
@@ -330,11 +332,24 @@ static void hl_vfetch_decode_fn(H *h) {
     uint ba = uint(offset);
     uint n = idx < 0 ? 0u : min(words, (st.z - min(st.z, ba)) >> 2u);
     uint at = st.x + (ba & ~3u);
+)");
+        if (h->mesh || h->particle_layout) {
+            // DXC retains all four widths when the only bound is min().
+            // Check the known width explicitly and try the full read
+            // first. A truncated final element still reads only its prefix.
+            s->str(R"(    [branch] if (words >= 4u && n == 4u) return xe_vertex_streams[stream].Load4(at);
+    [branch] if (words >= 3u && n == 3u) return uint4(xe_vertex_streams[stream].Load3(at), 0u);
+    [branch] if (words >= 2u && n == 2u) return uint4(xe_vertex_streams[stream].Load2(at), 0u, 0u);
     [branch] if (n == 1u) return uint4(xe_vertex_streams[stream].Load(at), 0u, 0u, 0u);
+)");
+        } else {
+            s->str(R"(    [branch] if (n == 1u) return uint4(xe_vertex_streams[stream].Load(at), 0u, 0u, 0u);
     [branch] if (n == 2u) return uint4(xe_vertex_streams[stream].Load2(at), 0u, 0u);
     [branch] if (n == 3u) return uint4(xe_vertex_streams[stream].Load3(at), 0u);
     [branch] if (n == 4u) return xe_vertex_streams[stream].Load4(at);
-    return 0u;
+)");
+        }
+        s->str(R"(    return 0u;
 }
 
 )");
