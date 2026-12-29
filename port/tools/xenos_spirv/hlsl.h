@@ -4,6 +4,7 @@
 #define PORT_TOOLS_XENOS_SPIRV_HLSL_H
 
 #include "xenos.h"
+#include "../../shaders/xenos_mesh_layout.h"
 
 namespace xenos {
 
@@ -27,6 +28,7 @@ struct H {
     bool foliage_albedo;
     bool particle_layout;
     bool particle_address;
+    const xe_mesh_layout::declaration *mesh;
     Str foliage_sample;
     bool reg_array; // aL-relative temp addressing: `float4 r[64]`, else r0..rN
     Map<u32, u32> int_defs;

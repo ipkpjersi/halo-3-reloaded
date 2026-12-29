@@ -35,8 +35,8 @@ struct Dxil_Result {
     Array<u32> spirv;
     Str text;
     Str opaque_text;
-    Str particle_text;
-    u32 particle;
+    Str layout_text;
+    u32 layout_module;
     Str profile;
     xenos::Meta meta;
     Str error;
@@ -89,8 +89,8 @@ void dxil_translate_worker(Dxil_Pool *pool) {
         out.spirv = r.words;
         out.text = hr.text;
         out.opaque_text = hr.opaque_text;
-        out.particle_text = hr.particle_text;
-        out.particle = 0;
+        out.layout_text = hr.layout_text;
+        out.layout_module = 0;
         out.profile = str_clone(hr.profile);
         out.meta = hr.meta;
         if (r.error.n > 0) {
@@ -417,9 +417,9 @@ void dxil_build(Microcode_Set *mc, isize maps) {
         // The original module remains the default for older readers. The
         // optional variant index fits in the upper half of the entry flags.
         for (Dxil_Result &r : pool.results) {
-            if (!r.particle_text.n || modules.list.len >= 65536) continue;
-            const isize index = modules.add(r.particle_text, r.profile, S("main"), afmt("particle CS %d", r.module));
-            if (index > root_sig) r.particle = (u32)index;
+            if (!r.layout_text.n || modules.list.len >= 65536) continue;
+            const isize index = modules.add(r.layout_text, r.profile, S("main"), afmt("fixed layout %d", r.module));
+            if (index > root_sig) r.layout_module = (u32)index;
         }
     }
 
@@ -472,7 +472,7 @@ void dxil_build(Microcode_Set *mc, isize maps) {
     Xenos_Tables t = {};
     for (isize i : order) {
         Dxil_Result &r = pool.results[i];
-        xenos_table_row(&t, &st, &mc->shaders[i], &r.meta, r.module, r.particle);
+        xenos_table_row(&t, &st, &mc->shaders[i], &r.meta, r.module, r.layout_module);
     }
     st.data.align4();
     Buf module_table = {}, blob = {};

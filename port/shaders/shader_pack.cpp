@@ -4,6 +4,7 @@
 #include "shader_pack.h"
 #include "xenos_spirv_abi.h"
 #include "xenos_particle_layout.h"
+#include "xenos_mesh_layout.h"
 
 #include "../data/data_crt.h"
 
@@ -312,6 +313,15 @@ bool validate_v3(s_shader_pack *pack, uint32_t version)
             (x.model != k_shader_pack_xenos_vertex && x.model != k_shader_pack_xenos_tess_eval &&
              x.model != k_shader_pack_xenos_fragment && x.model != k_shader_pack_xenos_compute))
             return fail("shader pack: bad xenos entry");
+        if (x.flags & k_shader_pack_xenos_mesh_layout_v1) {
+            const uint32_t variant = x.flags >> 16;
+            const auto *layout = xe_mesh_layout::lookup((uint64_t)x.hash_hi << 32 | x.hash_lo);
+            if (pack->module_format != SHADER_PACK_MODULE_FORMAT_DXIL || x.stage != k_shader_pack_stage_vertex ||
+                x.model != k_shader_pack_xenos_vertex || (x.flags & k_shader_pack_xenos_memexport) ||
+                !layout || x.element_count != layout->count || variant <= pack->root_signature_module ||
+                variant >= h->module_count || variant == x.module_index)
+                return fail("shader pack: invalid mesh layout specialization");
+        }
         if (x.flags & k_shader_pack_xenos_particle_layout_v1) {
             const uint32_t variant = x.flags >> 16;
             if (pack->module_format != SHADER_PACK_MODULE_FORMAT_DXIL || x.stage != k_shader_pack_stage_vertex ||

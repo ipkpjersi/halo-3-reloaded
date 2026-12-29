@@ -112,14 +112,15 @@ static bool hl_terminal_fork(H *h, bool emit) {
 
 // ---- entry ----
 
-static HLSL_Result translate_hlsl_program(Container *c, Program *p, bool dxil, u64 microcode_hash, bool particle_layout) {
+static HLSL_Result translate_hlsl_program(Container *c, Program *p, bool dxil, u64 microcode_hash, bool fixed) {
     HLSL_Result res = {};
     H *h = (H *)mem_zalloc(sizeof(H));
     h->c = c;
     h->p = p;
     h->stage = c->stage;
     h->dxil = dxil;
-    h->particle_layout = particle_layout;
+    h->particle_layout = fixed && microcode_hash == xe_particle_layout::update_hash;
+    h->mesh = fixed ? xe_mesh_layout::lookup(microcode_hash) : nullptr;
     h->meta.param_gen = -1;
     h->model = exec_model(c, p);
     // This straight-line foliage shader transforms Texcoord0.xy by c99
@@ -265,17 +266,22 @@ static HLSL_Result translate_hlsl_program(Container *c, Program *p, bool dxil, u
 
 HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil, u64 microcode_hash) {
     HLSL_Result r = translate_hlsl_program(c, p, dxil, microcode_hash, false);
-    if (!dxil || r.error.n || r.meta.model != Model_Compute || microcode_hash != xe_particle_layout::update_hash ||
-        c->vertex_elements.len != xe_particle_layout::fields)
-        return r;
-    for (const Float_Def &d : c->float_defs)
-        if (d.reg >= 160 && d.reg <= 180 && !(d.reg & 1)) return r;
+    if (!dxil || r.error.n || c->stage != Stage_Vertex) return r;
+    if (r.meta.model == Model_Compute && microcode_hash == xe_particle_layout::update_hash) {
+        if (c->vertex_elements.len != xe_particle_layout::fields) return r;
+        for (const Float_Def &d : c->float_defs)
+            if (d.reg >= 160 && d.reg <= 180 && !(d.reg & 1)) return r;
+    } else {
+        const auto *mesh = xe_mesh_layout::lookup(microcode_hash);
+        if (r.meta.model != Model_Vertex || !mesh || c->vertex_elements.len != mesh->count || p->memexport)
+            return r;
+    }
     // Only operands differ. Keep the original module and all its metadata
     // for other layouts and hosts that do not recognise the variant.
     auto fixed = translate_hlsl_program(c, p, dxil, microcode_hash, true);
     if (fixed.error.n) r.error = fixed.error;
     else {
-        r.particle_text = fixed.text;
+        r.layout_text = fixed.text;
         fixed.meta.textures.free_all();
         fixed.meta.memexport_streams.free_all();
         fixed.meta.defs.free_all();

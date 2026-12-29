@@ -170,7 +170,7 @@ static u32 mesh_format(int k, u32 *flags) {
 // DXC can fold almost all of the decoder, including the declaration swizzle.
 // Truncated or negative fetches still use the generic partial-word rules.
 static Str hl_mesh_fetch(H *h, int k, Str el, Str st, Str stream, Str idx, Str ba, Str endian) {
-    if (h->model != Model_Vertex)
+    if (h->model != Model_Vertex || h->mesh)
         return {};
     u32 flags = 0;
     const u32 format = mesh_format(k, &flags);
@@ -206,9 +206,12 @@ void hl_emit_vfetch(H *h, Instr *in) {
     h->meta.vertex_elements = tmax(h->meta.vertex_elements, k + 1);
     Str element = tfmt("xe_element[%d]", k);
     Str unpack = tfmt("xe_unpack[%d]", k);
-    const bool fixed = h->particle_layout && (u32)k < xe_particle_layout::fields;
+    const auto *mesh = h->mesh;
+    const bool fixed = mesh ? (u32)k < mesh->count : h->particle_layout && (u32)k < xe_particle_layout::fields;
+    u32 fixed_stride = 0;
     if (fixed) {
-        const auto &e = xe_particle_layout::elements[k];
+        const auto &e = mesh ? mesh->elements[k] : xe_particle_layout::elements[k];
+        fixed_stride = mesh ? mesh->stride[e.stream] : xe_particle_layout::stride_endian[e.stream];
         xe_vertex_unpack u;
         float den[4];
         xe_vertex_unpack_fill(e.format, e.flags, &u, den);
@@ -222,8 +225,7 @@ void hl_emit_vfetch(H *h, Instr *in) {
     Str offset = hl_tmp(h, "uint", tfmt("%s.y", el));
     Str flags = hl_tmp(h, "uint", tfmt("%s.w", el));
     Str size = hl_tmp(h, "uint", tfmt("%s.z", st));
-    Str sw = hl_tmp(h, "uint", fixed ? hl_ulit(xe_particle_layout::stride_endian[xe_particle_layout::elements[k].stream])
-                                     : tfmt("%s.w", st));
+    Str sw = hl_tmp(h, "uint", fixed ? hl_ulit(fixed_stride) : tfmt("%s.w", st));
     Str stride = hl_tmp(h, "uint", tfmt("%s & 0xFFFFu", sw));
     Str endian = hl_tmp(h, "uint", tfmt("(%s >> 16u) & 3u", sw));
     // index from the source register

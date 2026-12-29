@@ -76,15 +76,15 @@ static void shared_loop_exit() {
     assert(write_entire_file(S("pack-dxil.hlsl"), loop.text));
     assert(write_entire_file(S("pack-reference.hlsl"), legacy.text));
     const u64 update_hash = 0x9b47717aa6a9df19ull;
-    assert(!translate_hlsl(&c, &p, true, update_hash).particle_text.n);
+    assert(!translate_hlsl(&c, &p, true, update_hash).layout_text.n);
     c.vertex_elements.resize(11);
-    assert(translate_hlsl(&c, &p, true, update_hash).particle_text.n);
-    assert(!translate_hlsl(&c, &p, true, update_hash + 1).particle_text.n);
-    assert(!translate_hlsl(&c, &p, false, update_hash).particle_text.n);
+    assert(translate_hlsl(&c, &p, true, update_hash).layout_text.n);
+    assert(!translate_hlsl(&c, &p, true, update_hash + 1).layout_text.n);
+    assert(!translate_hlsl(&c, &p, false, update_hash).layout_text.n);
     Float_Def def = {};
     def.reg = 180;
     c.float_defs.push(def);
-    assert(!translate_hlsl(&c, &p, true, update_hash).particle_text.n);
+    assert(!translate_hlsl(&c, &p, true, update_hash).layout_text.n);
     c.float_defs.len = c.vertex_elements.len = 0;
     p.cf[5].address = 10; // exits the loop
     assert(str_contains(translate_hlsl(&c, &p, true).text, "switch (xe_pc)"));
@@ -134,8 +134,8 @@ int main() {
         addr.vec_src[2].reg = 160;
         for (unsigned j = 0; j < 4; ++j) addr.vec_src[2].swizzle[j] = j;
         auto update = translate_hlsl(&vc, &p, true, 0x9b47717aa6a9df19ull);
-        assert(!update.error.n && str_contains(update.particle_text, "asfloat(0x4B072602u)"));
-        assert(str_contains(update.particle_text, " = or(") && !str_contains(update.text, " = or("));
+        assert(!update.error.n && str_contains(update.layout_text, "asfloat(0x4B072602u)"));
+        assert(str_contains(update.layout_text, " = or(") && !str_contains(update.text, " = or("));
         assert(str_contains(update.text, "select(min(abs("));
         p.stage = Stage_Pixel;
         p.memexport = false;
@@ -189,6 +189,13 @@ int main() {
         assert(str_contains(mesh.text, i == 0 ? ".z - 8u" : ".z - 4u"));
         assert(str_contains(mesh.text, "xe_endian_swap("));
         assert(write_entire_file(tfmt("mesh%d.hlsl", i), mesh.text));
+        auto foliage = translate_hlsl(&c, &p, true, 0xa718e9393e8cc4fdull);
+        assert(!foliage.error.n && str_eq(foliage.text, mesh.text) && foliage.layout_text.n);
+        assert(!str_contains(foliage.layout_text, " = xe_element["));
+        assert(str_contains(foliage.layout_text, "xe_load_element("));
+        assert(write_entire_file(tfmt("fixed%d.hlsl", i), foliage.layout_text));
+        assert(!translate_hlsl(&c, &p, true, 0xa718e9393e8cc4fcull).layout_text.n);
+        assert(!translate_hlsl(&c, &p, false, 0xa718e9393e8cc4fdull).layout_text.n);
     }
     c.vertex_elements.len = 1;
     p.instrs[0].address = 0;
@@ -388,6 +395,12 @@ def main():
             mesh = (tmp / (name + ".asm")).read_text().split("define void @main()")[1].split("ret void")[0]
             assert mesh.count("@dx.op.bufferLoad.i32") == 5 and "alloca " not in mesh
             assert "legacyF16ToF32" in mesh and "dx.controlflow.hints" in mesh
+            name = f"fixed{i}"
+            subprocess.run(["dxc", "-T", "vs_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
+                            "-Fo", name + ".dxil", "-Fc", name + ".asm", name + ".hlsl"], cwd=tmp, check=True)
+            fixed = (tmp / (name + ".asm")).read_text().split("define void @main()")[1].split("ret void")[0]
+            assert "legacyF16ToF32" not in fixed and "alloca " not in fixed
+            assert 0 < fixed.count("@dx.op.bufferLoad.i32") < 5 and len(fixed) < len(mesh)
         subprocess.run(["dxc", "-T", "vs_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
                         "-Fo", "fork.dxil", "-Fc", "fork.asm", "fork.hlsl"], cwd=tmp, check=True)
         assert "switch i32" not in (tmp / "fork.asm").read_text()

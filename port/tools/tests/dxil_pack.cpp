@@ -164,6 +164,40 @@ int main()
     f.literal.reg = 161;
     check(true);
 
+    f.ps.model = k_shader_pack_xenos_vertex;
+    f.ps.flags = k_shader_pack_xenos_mesh_layout_v1 | (3u << 16);
+    check(false);
+    f.ps.hash_hi = 0xa718e939;
+    f.ps.hash_lo = 0x3e8cc4fd;
+    check(false); // wrong element count
+    f.ps.element_count = 3;
+    check(true);
+    f.ps.flags |= k_shader_pack_xenos_memexport;
+    check(false);
+    f.ps.flags = k_shader_pack_xenos_mesh_layout_v1 | (4u << 16);
+    check(false);
+
+    for (const auto *layout : {&xe_mesh_layout::foliage, &xe_mesh_layout::foliage_lit,
+            &xe_mesh_layout::decorator, &xe_mesh_layout::decorator_lit, &xe_mesh_layout::rigid,
+            &xe_mesh_layout::rigid_lit, &xe_mesh_layout::skinned, &xe_mesh_layout::skinned_lit,
+            &xe_mesh_layout::rigid_depth, &xe_mesh_layout::skinned_depth}) {
+        xe_vertex_fetch mesh = {};
+        memcpy(mesh.element, layout->elements, layout->count * sizeof(mesh.element[0]));
+        for (uint32_t s = 0; s < 2; ++s) mesh.stream[s].stride_endian = layout->stride[s];
+        assert(layout->matches(mesh));
+        for (uint32_t i = 0; i < layout->count; ++i) {
+            auto &el = mesh.element[i];
+            assert(el.stream < 2 && el.offset_bytes < layout->stride[el.stream]);
+            for (auto field : {&el.stream, &el.offset_bytes, &el.format, &el.flags, &mesh.stream[el.stream].stride_endian}) {
+                ++*field;
+                assert(!layout->matches(mesh));
+                --*field;
+            }
+            mesh.stream[el.stream].size_bytes = 3;
+            assert(layout->matches(mesh)); // the shader retains the actual fetch bounds
+        }
+    }
+
     xe_vertex_fetch fetch = {};
     float constants[256 * 4] = {};
     using namespace xe_particle_layout;

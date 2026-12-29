@@ -539,6 +539,7 @@ enum e_shader_pack_xenos_flags {
     k_shader_pack_xenos_display_grid_masks = 128, /* masks support custom-resolution scene targets */
     k_shader_pack_xenos_bounded_fetch = 256, /* DXIL compute loads at most the unpack word count when supplied */
     k_shader_pack_xenos_particle_layout_v1 = 512, /* optional checked DXIL update module in flags[31:16] */
+    k_shader_pack_xenos_mesh_layout_v1 = 1024, /* checked DXIL vertex module in flags[31:16] */
 };
 
 struct s_shader_pack_file_xenos {

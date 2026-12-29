@@ -29,6 +29,7 @@
 #include "../../shaders/managed_shader_abi.h"
 #include "../../shaders/xenos_spirv_abi.h"
 #include "../../shaders/xenos_particle_layout.h"
+#include "../../shaders/xenos_mesh_layout.h"
 #include "../../data/geometry_swap.h"
 #include "../../data/texture_convert.h"
 #include "material_detail.h"
@@ -17182,6 +17183,14 @@ bool xe_key_resolve_formats(s_gpu_graphics_state &state)
 // was observed with pipeline libraries, whose cull / depth / stencil state is missing, is as good as a whole one.
 bool xe_keys_without_state() { return g_gpu->caps.kind == k_gpu_backend_gl; }
 
+// The usual layout uses the existing portable keys. Record mismatches in
+// the second unused tile offset so both pipelines can coexist for one VS.
+uint32_t xe_vertex_module(const s_shader_pack_xenos &vs, const s_gpu_graphics_state &state)
+{
+    return (vs.flags & k_shader_pack_xenos_mesh_layout_v1) && !state.fragcoord_offset[1]
+               ? vs.flags >> 16 : vs.module_index;
+}
+
 // Both exact-pack files and the portable seed go through the same device, state
 // and shader checks. Only a successful lookup of the entire key can serve a draw.
 void xe_queue_replay(s_xe_pipeline_key key, bool monolithic)
@@ -17206,7 +17215,7 @@ void xe_queue_replay(s_xe_pipeline_key key, bool monolithic)
     job->key = key;
     job->next = *head;
     *head = g_xe_replay.count;
-    job->vertex_module = vs.module_index;
+    job->vertex_module = xe_vertex_module(vs, key.state);
     job->pixel_module = key.pixel != SHADER_PACK_NOT_FOUND ? ps.module_index : SHADER_PACK_NOT_FOUND;
     if (g_xe_libraries_on)
         xe_pipeline_parts(key.kind, job->vertex_module, job->pixel_module, key.extra, key.state, job->parts);
@@ -17772,7 +17781,7 @@ s_gpu_pipeline *xe_pipeline_found(uint32_t index, uint32_t kind, const s_shader_
     } else {
         bool pending = false;
         e.pipeline = g_xe_libraries_on ? xe_pipeline_link(kind, vs, ps, extra, state, &pending)
-                                       : xe_pipeline_monolithic(kind, vs->module_index,
+                                       : xe_pipeline_monolithic(kind, xe_vertex_module(*vs, state),
                                              ps != 0 ? ps->module_index : SHADER_PACK_NOT_FOUND, extra, state);
         if (pending)
             e.trims = trims; // HALO3_PIPELINE_ASYNC: its parts are not compiled yet; asked again by the next draw
@@ -17834,14 +17843,14 @@ s_gpu_pipeline *xe_pipeline(uint32_t kind, const s_shader_pack_xenos *vs, const 
         if (pending)
             return 0;
     } else if (defer && !g_xe_libraries_on) {
-        pipeline = xe_pipeline_async(key, hash, vs->module_index, ps != 0 ? ps->module_index : SHADER_PACK_NOT_FOUND,
+        pipeline = xe_pipeline_async(key, hash, xe_vertex_module(*vs, state), ps != 0 ? ps->module_index : SHADER_PACK_NOT_FOUND,
                                      &pending);
         if (pending)
             return 0;
     }
     if (pipeline == 0) {
         pipeline = g_xe_libraries_on ? xe_pipeline_link(kind, vs, ps, extra, state, &pending)
-                                    : xe_pipeline_monolithic(kind, vs->module_index,
+                                    : xe_pipeline_monolithic(kind, xe_vertex_module(*vs, state),
                                           ps != 0 ? ps->module_index : SHADER_PACK_NOT_FOUND, extra, state);
         if (pending)
             return 0; // HALO3_PIPELINE_ASYNC: skipped until its shader parts are compiled
@@ -18445,13 +18454,14 @@ s_xe_static_state xe_static_state(const s_port_vk_render_state &rs, const s_shad
 
 bool xe_graphics_pipeline(s_xe_pipeline_fast_cache &cache, const s_xe_rows_memo &live, const s_port_vk_draw *draw,
                            const s_shader_pack_xenos *vs, const s_shader_pack_xenos *ps,
-                           uint32_t topology, bool restart, uint32_t slots)
+                           uint32_t topology, bool restart, uint32_t slots, bool generic_mesh = false)
 {
     const uint32_t scale = g_pass_depth && draw->state.slope_scale_depth_bias ? bound_res_scale() : 1u;
     const bool same_draw = draw->state_gen != 0 && cache.dynamic_gen == draw->state_gen;
     const bool same_pass = cache.pass_epoch == g_pass_format_epoch;
     const bool same_identity = cache.pipeline && cache.live == &live && cache.topology == topology &&
-                               cache.restart == (uint32_t)restart && cache.slots == slots;
+                               cache.restart == (uint32_t)restart && cache.slots == slots &&
+                               cache.state.fragcoord_offset[1] == (int32_t)generic_mesh;
     if (same_identity && same_draw && same_pass && cache.scale == scale) {
         if (cache.entry - 1u < g_xe_pipelines.count)
             g_xe_pipelines.items[cache.entry - 1u].used_frame = g_presented;
@@ -18479,6 +18489,7 @@ bool xe_graphics_pipeline(s_xe_pipeline_fast_cache &cache, const s_xe_rows_memo 
         }
     } else {
         xe_state(draw, topology, restart, ps, slots, &cache.state);
+        cache.state.fragcoord_offset[1] = generic_mesh ? 1 : 0;
         cache.pipeline = xe_pipeline(live.kind, vs, ps, live.extra, cache.state);
         cache.entry = cache.pipeline != 0 ? g_xe_last_entry : 0u;
         if (cache.pipeline && g_vk && gpu_fp_pipeline_is_dynamic(cache.pipeline))
@@ -19077,8 +19088,17 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
     if (!ensure_pass(touches_depth(draw->state), slots, written, &slots, bloom.target))
         return;
     auto &graphics = xe_pipe_fast_slot(live, topology, slots, restart);
-    if (!xe_graphics_pipeline(graphics, live, draw.packet, vs, ps, topology, restart, slots))
-        return;
+    bool generic_mesh = false;
+    const bool has_mesh = (vs->flags & k_shader_pack_xenos_mesh_layout_v1) != 0;
+    if (has_mesh) {
+        const auto *mesh = xe_mesh_layout::lookup((uint64_t)vs_entry->hash_hi << 32 | vs_entry->hash_lo);
+        generic_mesh = !mesh || !vf_ptr || !mesh->matches(*vf_ptr);
+    }
+    if (!xe_graphics_pipeline(graphics, live, draw.packet, vs, ps, topology, restart, slots, generic_mesh)) {
+        if (!has_mesh || generic_mesh || g_xe_async ||
+            !xe_graphics_pipeline(graphics, live, draw.packet, vs, ps, topology, restart, slots, true))
+            return;
+    }
     // after the pass has begun (logical_written): a depth restore names the targets' content as this draw leaves it
     if (!depth_only)
         note_depth_restore(draw.packet);
