@@ -1730,6 +1730,7 @@ s_image *image_make(s_d3d12 *d, const s_gpu_image_desc *in)
         image->decode_bc = 1;
     }
     const s_format &internal = format_of(image->internal_format);
+    const bool upload_only = desc.usage == (k_gpu_image_sampled | k_gpu_image_transfer_dst | k_gpu_image_upload_only);
     uint32_t flags = D3D12_RESOURCE_FLAG_NONE;
     if ((format.aspect & k_aspect_depth) != 0) {
         flags |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL; // every depth image: copies into it draw (SV_Depth)
@@ -1741,7 +1742,7 @@ s_image *image_make(s_d3d12 *d, const s_gpu_image_desc *in)
                 return 0;
             }
             flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-        } else if ((desc.usage & k_gpu_image_transfer_dst) != 0 && format_renderable(d, image->internal_format)) {
+        } else if (!upload_only && (desc.usage & k_gpu_image_transfer_dst) != 0 && format_renderable(d, image->internal_format)) {
             flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET; // a scaling or converting copy into it draws
         }
         if ((desc.usage & k_gpu_image_storage) != 0) {
@@ -1776,7 +1777,7 @@ s_image *image_make(s_d3d12 *d, const s_gpu_image_desc *in)
     if (flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
         clear.DepthStencil.Depth = 1.0f;
     const bool attachment = (desc.usage & (k_gpu_image_color_attachment | k_gpu_image_depth_stencil_attachment)) != 0;
-    if (!flags && desc.usage == (k_gpu_image_sampled | k_gpu_image_transfer_dst))
+    if (!flags && (upload_only || desc.usage == (k_gpu_image_sampled | k_gpu_image_transfer_dst)))
         result = place_resource(d, resource, image->placement, &image->resource);
     if (result == S_FALSE)
         result = d->device->lpVtbl->CreateCommittedResource(d->device, &heap, D3D12_HEAP_FLAG_NONE, &resource,

@@ -4628,6 +4628,10 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
     image_desc.mip_levels = first_level + levels;
     image_desc.array_layers = as_array ? info.level[0].depth : info.layers;
     image_desc.usage = k_gpu_image_sampled | k_gpu_image_transfer_dst;
+    // This is a converted guest texture. A resolve to the same header
+    // retires this image and creates its own transfer-capable destination.
+    if (g_gpu->caps.kind == k_gpu_backend_d3d12)
+        image_desc.usage |= k_gpu_image_upload_only;
     image_desc.swizzle = GPU_SWIZZLE(swizzle_of(info.swizzle[0]), swizzle_of(info.swizzle[1]),
                                      swizzle_of(info.swizzle[2]), swizzle_of(info.swizzle[3]));
     s_reflection *reflection = reflection_for(texture, pixels, info);

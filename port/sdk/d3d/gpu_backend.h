@@ -415,6 +415,9 @@ enum e_gpu_image_usage {
     k_gpu_image_storage = 8u,
     k_gpu_image_color_attachment = 16u,
     k_gpu_image_depth_stencil_attachment = 32u,
+    /* Transfer destination only for buffer uploads. Never the destination
+     * of a scaled or format-converting blit that might require drawing. */
+    k_gpu_image_upload_only = 64u,
 };
 
 /* A view's component source (GPU_SWIZZLE builds the four). */
