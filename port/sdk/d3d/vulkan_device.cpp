@@ -18605,6 +18605,34 @@ static void trace_xe_layout(s_draw_geometry draw, const s_shader_entry &vs, cons
     port_write_error(line);
 }
 
+// Raw guest filters can map to the same native sampler after an anisotropy
+// override. Inspect the bindings already in the cache without requesting new
+// descriptors or changing the resolve path for the frame being measured.
+static void trace_shared_samples(s_draw_geometry draw, const s_shader_entry *ps)
+{
+    const auto &a = draw->samplers[0], &b = draw->samplers[2];
+    if (!ps || !a.bound || !b.bound)
+        return;
+    const auto &x = g_xe_slot_cache[0], &y = g_xe_slot_cache[2];
+    const bool same_view = x.view_valid && y.view_valid && x.view == y.view;
+    if (!same_view && a.texture.key != b.texture.key)
+        return;
+    const auto current = [&](uint32_t i, const s_xe_slot_cache &sc) {
+        return draw->sampler_gen[i] && sc.gen == draw->sampler_gen[i] && sc.sampler_gen == sc.gen &&
+               sc.view_valid && (sc.sampler_valid_mask & 1u);
+    };
+    const float *c = g_shadows.pixel_float;
+    const bool same_uv = c && !memcmp(c + 4 * 99, c + 4 * 235, 4 * sizeof(float));
+    char text[260];
+    snprintf(text, sizeof(text),
+             "sample02: ps %08x%08x current %u view %u sampler %u uv %u filters %u/%u/%u %u/%u/%u bias %.4f %.4f\n",
+             ps->hash_hi, ps->hash_lo, unsigned(current(0, x) && current(2, y)), unsigned(same_view),
+             unsigned(x.sampler[0] == y.sampler[0]), unsigned(same_uv),
+             a.state.min_filter, a.state.mag_filter, a.state.mip_filter,
+             b.state.min_filter, b.state.mag_filter, b.state.mip_filter, double(a.state.lod_bias), double(b.state.lod_bias));
+    port_write_error(text);
+}
+
 // Reuse geometry only from an immutable stream known to match the uploaded
 // bytes. No instance record or camera data enters the shared index pattern.
 bool decorator_indices(s_draw_geometry draw, const s_shader_entry &vs, const xe_vertex_fetch *fetch,
@@ -18981,8 +19009,10 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
     } bloom;
     if (primitive_type == PORT_VK_PT_RECTLIST && !indexed && !start && count == 3)
         bloom.target = bloom_overwrite(draw, vs_entry, ps_entry, slots);
-    if (g_presented == g_bloom_trace_frame)
+    if (g_presented == g_bloom_trace_frame) {
+        trace_shared_samples(draw, ps_entry);
         trace_bloom_draw(draw, vs_entry, ps_entry, slots, primitive_type, indexed, start, count, bloom.target != nullptr);
+    }
     if (bloom.target)
         end_pass();
     if (!ensure_pass(touches_depth(draw->state), slots, written, &slots, bloom.target))
