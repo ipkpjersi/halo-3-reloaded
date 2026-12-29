@@ -1,0 +1,163 @@
+"""Generate just the standalone download rows from published Halo 3 assets."""
+import argparse
+import base64
+import json
+import os
+import re
+import time
+from urllib.request import Request, urlopen
+
+REPO = "madebyjordan/halo-3-reloaded"
+BASE = f"https://github.com/{REPO}/releases"
+START = "<!-- standalone-downloads:start -->"
+END = "<!-- standalone-downloads:end -->"
+VERSION = r"v?([0-9]+)\.([0-9]+)\.([0-9]+)"
+# Order matches the buttons in the README. Only uploaded packages get a link.
+PACKAGES = (
+    ("Halo3-Setup.exe", "windows-setup", "Windows · Installer"),
+    ("Halo3-Windows-Portable.zip", "windows-zip", "Windows · Portable ZIP"),
+    ("Halo3-x86_64.AppImage", "linux-appimage", "Linux · AppImage"),
+    ("Halo3-{tag}-Linux-x86_64.tar.gz", "linux-tar", "Linux · tar.gz"),
+    ("Halo3-x86_64.flatpak", "linux-flatpak", "Linux · Flatpak"),
+    ("Halo3-macos-arm64.dmg", "macos-arm64", "macOS · Apple silicon"),
+    ("Halo3-macos-x86_64.dmg", "macos-intel", "macOS · Intel"),
+)
+
+
+def packages(release):
+    uploaded = {a["name"] for a in release["assets"]
+                if a["state"] == "uploaded" and a["size"] > 0}
+    for filename, image, label in PACKAGES:
+        name = filename.format(tag=release["tag_name"])
+        if name in uploaded:
+            yield name, image, label
+
+
+def download_rows(releases):
+    # The API can list backfilled tags out of order. Match the launcher's numeric ordering.
+    selected = {}
+    for release in releases:
+        if release["draft"] or not release.get("published_at"):
+            continue
+        beta = release["prerelease"]
+        match = re.fullmatch(VERSION + (r"-beta\.([0-9]+)" if beta else ""), release["tag_name"])
+        if not match or not any(packages(release)):
+            continue
+        channel = "Beta" if beta else "Stable"
+        version = tuple(map(int, match.groups()))
+        if channel not in selected or version > selected[channel][0]:
+            selected[channel] = (version, release)
+    if set(selected) != {"Stable", "Beta"}:
+        raise ValueError("Incomplete release list. Keeping the existing downloads.")
+    return [row(channel, selected[channel][1]) for channel in ("Stable", "Beta")]
+
+
+def row(channel, release):
+    tag = release["tag_name"]
+    buttons = "\n".join(
+        f'  <a href="{BASE}/download/{tag}/{name}"><img src="docs/readme/{image}.svg" '
+        f'alt="Download {tag} for {label}"></a>'
+        for name, image, label in packages(release)
+    )
+    return (f'<p align="center">\n  <strong>Standalone · {channel}</strong> &nbsp; '
+            f'<a href="{BASE}/tag/{tag}">{tag}</a>\n</p>\n\n'
+            f'<p align="center">\n{buttons}\n</p>')
+
+
+def update(text, rows):
+    if text.count(START) != 1 or text.count(END) != 1 or text.index(START) >= text.index(END):
+        raise ValueError("Expected exactly one standalone downloads section")
+    before, _, rest = text.partition(START)
+    _, _, after = rest.partition(END)
+    return before + "\n\n".join([START, *rows, END]) + after
+
+
+def api(path, method="GET", payload=None):
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "halo-3-reloaded-readme",
+               "X-GitHub-Api-Version": "2026-03-10"}
+    if token := os.getenv("GITHUB_TOKEN"):
+        headers["Authorization"] = f"Bearer {token}"
+    data = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(payload).encode()
+    request = Request(f"https://api.github.com/repos/{REPO}/{path}", data=data,
+                      headers=headers, method=method)
+    with urlopen(request, timeout=30) as response:
+        return None if response.status == 204 else json.load(response)
+
+
+def releases():
+    page = 1
+    while True:
+        batch = api(f"releases?per_page=100&page={page}")
+        yield from batch
+        if len(batch) < 100:
+            return
+        page += 1
+
+
+def update_master(change):
+    # Master requires passing CI. Dispatch it explicitly because a push made by
+    # the workflow token doesn't trigger another push workflow.
+    branch = f"check/readme-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+    base = api("git/ref/heads/master")["object"]["sha"]
+    api("git/refs", "POST", {"ref": f"refs/heads/{branch}", "sha": base})
+    try:
+        commit = api("contents/README.md", "PUT", {**change, "branch": branch})["commit"]
+        if [parent["sha"] for parent in commit["parents"]] != [base]:
+            raise RuntimeError("Unexpected parent for the README commit")
+        run = api("actions/workflows/ci.yml/dispatches", "POST", {"ref": branch})
+        print(f"Waiting for {run['html_url']}", flush=True)
+        deadline = time.monotonic() + 30 * 60
+        while time.monotonic() < deadline:
+            status = api(f"actions/runs/{run['workflow_run_id']}")
+            if status["head_sha"] != commit["sha"]:
+                raise RuntimeError("CI ran on a different commit")
+            if status["status"] == "completed":
+                if status["conclusion"] != "success":
+                    raise RuntimeError(f"README checks ended with {status['conclusion']}")
+                # If master advanced, let the next refresh start from its new tip.
+                api("git/refs/heads/master", "PATCH", {"sha": commit["sha"], "force": False})
+                return
+            time.sleep(20)
+        raise TimeoutError("Timed out waiting for README checks")
+    finally:
+        api(f"git/refs/heads/{branch}", "DELETE")
+
+
+def refresh(rows):
+    # Validate both files before writing. Each branch retains its own text and history.
+    changes = []
+    for branch in ("master", "beta"):
+        current = api(f"contents/README.md?ref={branch}")
+        text = base64.b64decode(current["content"]).decode()
+        updated = update(text, rows)
+        if updated != text:
+            changes.append({
+                "branch": branch,
+                "message": "Refresh stable and beta download buttons",
+                "content": base64.b64encode(updated.encode()).decode(),
+                "sha": current["sha"],  # Reject a concurrent edit instead of overwriting it.
+            })
+        else:
+            print(f"{branch} downloads are current.")
+    for change in changes:
+        if change["branch"] == "master":
+            update_master(change)
+        else:
+            api("contents/README.md", "PUT", change)
+        print(f"Updated {change['branch']} downloads.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apply", action="store_true", help="Commit changed download rows to GitHub")
+    args = parser.parse_args()
+    if args.apply and (not os.getenv("GITHUB_TOKEN") or os.getenv("GITHUB_REPOSITORY") != REPO):
+        parser.error("--apply is reserved for the repository workflow")
+    rows = download_rows(releases())
+    if args.apply:
+        refresh(rows)
+    else:
+        print("\n\n".join(rows))
