@@ -673,6 +673,7 @@ uint32_t g_dump_every = 1; // HALO3_DUMP_EVERY: with HALO3_DUMP_FRAMES, every Nt
 uint32_t g_trace_frame = 0xffffffffu;
 // The normal draw trace disables snapshot exchange, so inspect bloom independently.
 uint32_t g_bloom_trace_frame = 0xffffffffu;
+bool g_trace_pipeline_keys;
 // HALO3_TEXTURE_RECHECK=1: hash each texture's source texels on every bind and report (and convert again) when the
 // memory changed under an unchanged header, base and generation. Diagnostic only: it reads every bound texture.
 bool g_texture_recheck = false;
@@ -7133,6 +7134,8 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
             n = n * 10u + (uint32_t)(*c - '0');
         g_bloom_trace_frame = n;
     }
+    const char *trace_keys = getenv("HALO3_DX12_TRACE_KEYS");
+    g_trace_pipeline_keys = trace_keys && !strcmp(trace_keys, "1") && getenv("HALO3_PROBE_MAP");
     if (const char *stats = getenv("HALO3_FRAME_STATS")) {
         uint32_t n = 0;
         for (const char *c = stats; *c >= '0' && *c <= '9' && n < 100000u; c++)
@@ -17368,6 +17371,20 @@ uint32_t xe_replay_promote_job(s_xe_replay &job)
     s_xe_replay **slot = g_prewarm.promoted.push();
     if (slot == 0)
         return 0;
+    // Registration walks the shader table, not the order in which a map
+    // first draws its pipelines. Merge each newly eligible DX12 key back
+    // into first-use order. All pointers are into the same immutable-size
+    // g_xe_replay array. Leave the consumed prefix and urgent queue alone.
+    if (g_gpu->caps.kind == k_gpu_backend_d3d12) {
+        s_xe_replay **first = g_prewarm.promoted.items + g_prewarm.promoted_head;
+        s_xe_replay **last = slot;
+        while (first < last) {
+            s_xe_replay **middle = first + (last - first) / 2;
+            if (*middle < &job) first = middle + 1;
+            else last = middle;
+        }
+        for (; slot != first; --slot) *slot = slot[-1];
+    }
     *slot = &job;
     job.promoted = 1;
     g_prewarm.promoted_pending++;
@@ -17841,6 +17858,7 @@ s_gpu_pipeline *xe_pipeline(uint32_t kind, const s_shader_pack_xenos *vs, const 
         }
     }
     s_xe_replay *replay = g_prewarm.monitor != 0 ? xe_replay_find(key, hash) : 0;
+    const long long trace_start = g_frame_trace.on && g_gpu->caps.kind == k_gpu_backend_d3d12 ? frame_stats_now() : 0;
     const long long started = pipeline_stats_begin();
     bool pending = false;
     s_gpu_pipeline *pipeline = 0;
@@ -17868,6 +17886,18 @@ s_gpu_pipeline *xe_pipeline(uint32_t kind, const s_shader_pack_xenos *vs, const 
         if (pending)
             return 0; // HALO3_PIPELINE_ASYNC: skipped until its shader parts are compiled
         pipeline_stats_end(started);
+    }
+    if (trace_start) {
+        const double elapsed = frame_stats_ms(trace_start, frame_stats_now());
+        if (elapsed >= 2.0 || g_trace_pipeline_keys) {
+            const uint32_t pixel = !ps ? SHADER_PACK_NOT_FOUND : state.fragcoord_offset[0] ? ps->module_index :
+                                   shader_pack_opaque_pixel_module(g_pack, ps->module_index);
+            char text[176];
+            snprintf(text, sizeof(text), "ftrace graphics: frame %u key %08x seed %u vs %u ps %u first use %.3f ms\n",
+                     g_presented, hash, replay ? uint32_t(replay - g_xe_replay.items) + 1u : 0u,
+                     xe_vertex_module(*vs, state), pixel, elapsed);
+            port_write_error(text);
+        }
     }
     uint32_t made = ~0u; // its entry (none: out of memory)
     if (s_xe_pipeline_entry *entry = g_xe_pipelines.push()) {
