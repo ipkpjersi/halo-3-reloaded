@@ -19302,14 +19302,13 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
             const auto &t = *g_bound_color[0];
             auto *src = slot_resolved(draw.packet, 1);
             char msg[245];
-            snprintf(msg, sizeof(msg), "colour: displacement %u variant %x scissor %d %d %d %d strip %u grid %u source %u alpha %u taps %u\n",
+            snprintf(msg, sizeof(msg), "colour: displacement %u variant %x scissor %d %d %d %d strip %u grid %u source %u alpha %u\n",
                      unsigned(snapshot_alpha), ps->flags, draw->scissor[0], draw->scissor[1], draw->scissor[2], draw->scissor[3],
                      t.strip_height, unsigned(xe_displacement_fullscreen(*draw.packet, draw.stream(0),
                         static_cast<const s_xenos_d3d_vertex_element *>(draw.declaration()), t.width, t.height)),
                      src ? unsigned(src - g_textures.items + 1) : 0u,
                      src && src->image && g_gpu->caps.kind == k_gpu_backend_d3d12 ?
-                        d3d12_gpu_reads_snapshot_alpha(textures.set, src->image) : 0u,
-                     g_shadows.pixel_int ? g_shadows.pixel_int[2] & 255u : 0u);
+                        d3d12_gpu_reads_snapshot_alpha(textures.set, src->image) : 0u);
             port_write_error(msg);
         }
     }
