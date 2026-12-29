@@ -3650,10 +3650,18 @@ void logical_sync_owner(s_target_entry *entry)
                texel_layout(entry->d3d_format) == k_xenos_format_8_8_8_8 &&
                format_is_gamma(owner->d3d_format) != format_is_gamma(entry->d3d_format)) {
         // One logical target viewed through the other color space (8_8_8_8_GAMMA <-> 8_8_8_8): linearize/encode PWL.
-        restore_color_snapshot(entry);
-        if (!xe_layout_call(gpu_cmd_convert_pwl, g_gpu, from, entry->image, format_is_gamma(owner->d3d_format) ? 1u : 0u))
+        // DX12 converts the intersection of the two extents. A successful
+        // full overwrite makes restoring the destination's old pixels redundant.
+        const bool replaces_snapshot = entry->snapshot_texture && g_gpu->caps.kind == k_gpu_backend_d3d12 &&
+                                       owner->host_width >= entry->host_width && owner->host_height >= entry->host_height;
+        if (!replaces_snapshot) restore_color_snapshot(entry);
+        if (xe_layout_call(gpu_cmd_convert_pwl, g_gpu, from, entry->image, format_is_gamma(owner->d3d_format) ? 1u : 0u)) {
+            if (replaces_snapshot) unlink_color_snapshot(entry);
+        } else {
+            if (replaces_snapshot) restore_color_snapshot(entry);
             report(owner->host_format * 0x10001u ^ entry->host_format ^ 0x70776cu,
                    "a logical target view between gamma and linear 8_8_8_8 the device cannot convert (not carried)");
+        }
     } else if (!owner->depth && !entry->depth && owner_bytes == entry_bytes && owner_bytes != 0) {
         report(owner->host_format * 0x10001u ^ entry->host_format, "a logical target view between two formats copied by value");
         gpu_cmd_copy_image(g_gpu, from, 0, 0, owner->width * os, owner->height * os,

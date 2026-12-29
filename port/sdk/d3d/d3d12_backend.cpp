@@ -4262,6 +4262,35 @@ void copy_image(s_d3d12 *d, s_image *source, int32_t source_x, int32_t source_y,
         return;
     }
     const bool exact = same_size && source->internal_format == destination->internal_format && source != destination;
+    const auto &a = source->desc;
+    const auto &b = destination->desc;
+    const bool full = exact && !level && !layer && !source_x && !source_y && !destination_x && !destination_y &&
+        a.view_type == k_gpu_view_2d && b.view_type == k_gpu_view_2d &&
+        a.mip_levels == 1 && b.mip_levels == 1 && a.array_layers == 1 && b.array_layers == 1 &&
+        a.depth == 1 && b.depth == 1 && width == a.width && width == b.width &&
+        height == a.height && height == b.height;
+    // A colour snapshot is typically already sampled, and its destination
+    // will immediately be drawn into. Keep them in those states instead of
+    // taking both through COPY and decompressing the destination for a read.
+    // The unswizzled Load and unblended RTV round-trip every UNORM16 code
+    // via float32. Other formats (in particular half-float NaNs) stay bit copies.
+    if (full && source->internal_format == k_gpu_format_r16g16b16a16_unorm &&
+        source->rtv != k_none && destination->rtv != k_none && source->raw_view.descriptor != k_none) {
+        s_pso_entry *pass = copy_pass(d, k_copy_color, DXGI_FORMAT_R16G16B16A16_UNORM, 0);
+        if (pass) {
+            s_timed_pass timer{begin_timing(d, "draw_restore", width, height, b.format)};
+            image_state(d, source, k_state_shader_read);
+            image_state(d, destination, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            flush_barriers(d, list);
+            const D3D12_CPU_DESCRIPTOR_HANDLE rtv = pool_cpu(&d->rtvs, destination->rtv);
+            list->lpVtbl->OMSetRenderTargets(list, 1, &rtv, 0, nullptr);
+            const int32_t constants[12] = { 0, 0, (int32_t)width, (int32_t)height,
+                                            0, 0, (int32_t)width, (int32_t)height };
+            const D3D12_RECT rect = { 0, 0, (int32_t)width, (int32_t)height };
+            if (copy_draw(d, list, pass, &source->raw_view, nullptr, constants, rect))
+                return;
+        }
+    }
     s_timed_pass timer{begin_timing(d, exact ? "copy_image" : "blit_image", out_width, out_height, destination->desc.format)};
     if (exact) {
         // an exact copy (a blit of equal sizes and formats)
@@ -4270,13 +4299,7 @@ void copy_image(s_d3d12 *d, s_image *source, int32_t source_x, int32_t source_y,
         flush_barriers(d, list);
         // A single, complete 2D subresource needs no box. Keep the per-region
         // path for mip chains, arrays, volumes, border fills and partial resolves.
-        const auto &a = source->desc;
-        const auto &b = destination->desc;
-        if (!level && !layer && !source_x && !source_y && !destination_x && !destination_y &&
-            a.view_type == k_gpu_view_2d && b.view_type == k_gpu_view_2d &&
-            a.mip_levels == 1 && b.mip_levels == 1 && a.array_layers == 1 && b.array_layers == 1 &&
-            a.depth == 1 && b.depth == 1 && width == a.width && width == b.width &&
-            height == a.height && height == b.height) {
+        if (full) {
             list->lpVtbl->CopyResource(list, destination->resource, source->resource);
         } else {
             const D3D12_TEXTURE_COPY_LOCATION to = texture_location(destination, subresource(destination, level, layer, 0));
