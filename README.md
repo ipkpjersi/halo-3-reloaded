@@ -1,173 +1,202 @@
-# Halo 3 Reloaded
+<p align="center">
+  <a href="https://haloreloaded.net"><img src="docs/readme/halo-reloaded.svg" width="116" alt="Halo Reloaded"></a>
+</p>
 
-Play the original **Halo 3 (2007)** natively on your PC, with online matchmaking on **Halo 3 Online**.
-
-News, the leaderboard and service records are on **[haloreloaded.net](https://haloreloaded.net)**.
-Chat with other players, find games and get help on our **[Discord](https://discord.gg/DdydM9xSZB)**.
+<h1 align="center">Halo 3 Reloaded</h1>
 
 <p align="center">
-  <a href="https://discord.gg/DdydM9xSZB"><img src="https://img.shields.io/discord/1576359673190154441?label=Discord&amp;logo=discord&amp;logoColor=white&amp;color=5865F2" alt="Discord: people online"></a>
-  <a href="https://haloreloaded.net"><img src="https://img.shields.io/badge/website-haloreloaded.net-608cac" alt="Website: haloreloaded.net"></a>
+  Play the original <strong>Halo 3 (2007)</strong> natively on Windows, Linux and macOS.<br>
+  Campaign co-op &nbsp;·&nbsp; Four-player split-screen &nbsp;·&nbsp; Halo 3 Online matchmaking
 </p>
 
 <p align="center">
-  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/latest/download/Halo3-Windows-Portable.zip"><b>⬇ Download for Windows</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/latest/download/Halo3-x86_64.AppImage"><b>⬇ Download for Linux</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/latest">Release notes</a>
+  <a href="https://haloreloaded.net">Website</a> &nbsp;·&nbsp;
+  <a href="https://haloreloaded.net/records">Service records</a> &nbsp;·&nbsp;
+  <a href="https://discord.gg/DdydM9xSZB">Discord</a> &nbsp;·&nbsp;
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases">All releases</a>
 </p>
 
-> You need your own copy of Halo 3 for Xbox 360 (as a disc image). No game files are included here.
+<h2 align="center">Downloads</h2>
 
----
+<p align="center">Use your own <strong>Halo 3 Xbox 360 ISO</strong> or extracted disc folder. Game files aren’t included.</p>
+
+<p align="center">
+  <strong>Halo Reloaded launcher</strong><br>
+  Install Halo 3, switch between stable and beta, and keep the game up to date.
+</p>
+
+<p align="center">
+  <a href="https://github.com/madebyjordan/halo-reloaded-launcher/releases/latest/download/HaloReloaded-Setup.exe"><img src="docs/readme/launcher-windows.svg" alt="Download Halo Reloaded for Windows"></a>
+  <a href="https://github.com/madebyjordan/halo-reloaded-launcher/releases/latest/download/HaloReloaded-Linux-x86_64.run"><img src="docs/readme/launcher-linux.svg" alt="Download Halo Reloaded for Linux"></a>
+  <a href="https://github.com/madebyjordan/halo-reloaded-launcher/releases/latest/download/HaloReloaded.dmg"><img src="docs/readme/launcher-macos.svg" alt="Download Halo Reloaded for macOS"></a>
+</p>
+
+<p align="center">
+  <strong>Standalone · Stable</strong> &nbsp; <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/tag/v0.20.4">v0.20.4</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v0.20.4/Halo3-Setup.exe"><img src="docs/readme/windows-setup.svg" alt="Download v0.20.4 for Windows · Installer"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v0.20.4/Halo3-Windows-Portable.zip"><img src="docs/readme/windows-zip.svg" alt="Download v0.20.4 for Windows · Portable ZIP"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v0.20.4/Halo3-x86_64.AppImage"><img src="docs/readme/linux-appimage.svg" alt="Download v0.20.4 for Linux · AppImage"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v0.20.4/Halo3-v0.20.4-Linux-x86_64.tar.gz"><img src="docs/readme/linux-tar.svg" alt="Download v0.20.4 for Linux · tar.gz"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v0.20.4/Halo3-x86_64.flatpak"><img src="docs/readme/linux-flatpak.svg" alt="Download v0.20.4 for Linux · Flatpak"></a>
+</p>
+
+<p align="center">
+  <strong>Standalone · Beta</strong> &nbsp; <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/tag/v1.0.0-beta.17">v1.0.0-beta.17</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.17/Halo3-Setup.exe"><img src="docs/readme/windows-setup.svg" alt="Download v1.0.0-beta.17 for Windows · Installer"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.17/Halo3-Windows-Portable.zip"><img src="docs/readme/windows-zip.svg" alt="Download v1.0.0-beta.17 for Windows · Portable ZIP"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.17/Halo3-x86_64.AppImage"><img src="docs/readme/linux-appimage.svg" alt="Download v1.0.0-beta.17 for Linux · AppImage"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.17/Halo3-v1.0.0-beta.17-Linux-x86_64.tar.gz"><img src="docs/readme/linux-tar.svg" alt="Download v1.0.0-beta.17 for Linux · tar.gz"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.17/Halo3-macos-arm64.dmg"><img src="docs/readme/macos-arm64.svg" alt="Download v1.0.0-beta.17 for macOS · Apple silicon"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.17/Halo3-macos-x86_64.dmg"><img src="docs/readme/macos-intel.svg" alt="Download v1.0.0-beta.17 for macOS · Intel"></a>
+</p>
+
+> **Back up your saves before switching versions.** Loading a beta checkpoint in v0.20.4 can overwrite your progress.
 
 ## Get playing
 
-### What you need
+Allow about **12 GB** of free space. The optional **Halo 3: ODST Disc 2** adds 13 multiplayer maps used by many playlists.
 
-- **Windows 10 or 11** (64-bit), or **64-bit Linux**
-- **A graphics card that supports Vulkan 1.3**. Most cards from the last several years do. Update your graphics drivers first.
-- **Your Halo 3 disc image**: a `.iso` file, or a folder with the disc's files in it
-- **About 12 GB** of free space
-- *Optional:* the **Halo 3: ODST Disc 2** `.iso`. It adds the 13 extra multiplayer maps, which many online playlists need.
+1. **Open the launcher.** On Windows, run the installer. On Linux, make the `.run` file executable and open it. On macOS, drag **Halo Reloaded** into Applications.
+2. **Choose Install Halo 3.** Select your ISO, or use **Install Options → Choose extracted folder**. Add Disc 2 if you have it.
+3. **Choose Install**, wait for setup to finish, then select **Play**. On Mac, choose **Beta** when prompted.
 
-### Install on Windows
+Already installed? Open **Menu → Games → Manage games** to link your copy. Select **Stable** or **Beta** in **Menu → General**.
 
-1. **[Download the game](https://github.com/madebyjordan/halo-3-reloaded/releases/latest/download/Halo3-Windows-Portable.zip)** (`Halo3-Windows-Portable.zip`).
-2. **Unzip it** somewhere you'll find it again, for example `Documents\Halo 3`.
-3. **Open `Halo3.exe`.**
-   If Windows shows a blue "Windows protected your PC" box, click **More info → Run anyway**. This appears because the game isn't signed by a paid certificate.
-4. **Click "Add Halo 3 iso"** and choose your Halo 3 `.iso`.
-   For the extra maps, click **"Add DLC"** and choose the ODST Disc 2 `.iso`. You can do that now or any time later.
-5. **Wait for the one-time setup** (a few minutes), then click **Play**.
-   Your gamertag is at the top left: click **Change** to pick another name. Turn on **Skip this screen** if you want the game to start straight away next time.
+<details>
+<summary><strong>System requirements</strong></summary>
 
-When a new version is out, an **Update available** button appears under the version number. Click it and the game downloads the update and restarts itself; **What's new** shows what changed. With "Skip this screen" on, updates install themselves when you start the game.
+| Platform | Stable | Beta |
+| --- | --- | --- |
+| Windows x64 | Windows 10 or 11, Vulkan 1.3 | Windows Vista SP2 or later for standalone. Vulkan 1.3 recommended. |
+| Linux x86-64 | glibc 2.31+, Vulkan 1.3 | glibc 2.31+, Vulkan 1.2 or later |
+| macOS | Beta only | macOS 14.4 or later, Apple silicon or Intel |
 
-Prefer a normal installer with a Start menu shortcut? Download **[Halo3-Setup.exe](https://github.com/madebyjordan/halo-3-reloaded/releases/latest/download/Halo3-Setup.exe)** instead and run it.
+The shared launcher needs Windows 10 or 11, a Linux desktop with X11 or XWayland, or macOS 14.4 or later. On Linux, run these commands in your download folder.
 
-### Install on Linux
+```sh
+chmod +x HaloReloaded-Linux-x86_64.run
+./HaloReloaded-Linux-x86_64.run
+```
 
-1. **[Download the AppImage](https://github.com/madebyjordan/halo-3-reloaded/releases/latest/download/Halo3-x86_64.AppImage)** (`Halo3-x86_64.AppImage`).
-2. Make it runnable: right-click it → **Properties → Allow executing as program**, or run `chmod +x Halo3-x86_64.AppImage`.
-3. Open it and choose your Halo 3 `.iso`, the same as on Windows.
+</details>
 
-The AppImage updates itself too. A Flatpak and a plain `.tar.gz` are also on the [release page](https://github.com/madebyjordan/halo-3-reloaded/releases/latest). Linux needs glibc 2.31 or newer (Ubuntu 20.04, Debian 11, Fedora 32 or later).
+<details>
+<summary><strong>Install a standalone download</strong></summary>
 
-### Play online
+- **Windows** — Run `Halo3-Setup.exe` for an installed copy, or extract the portable ZIP into its own folder and open `Halo3.exe`. Choose **Add Halo 3 ISO**, then **Play** once setup finishes.
+- **Linux** — Run `chmod +x Halo3-x86_64.AppImage` and open the AppImage. For the tar.gz archive, extract it into its own folder and run `./AppRun`. The stable release also offers a Flatpak.
+- **macOS** — Choose the DMG for your chip, drag **Halo 3** into Applications and choose **Set Up and Play**. Check **About This Mac** if you’re unsure which chip you have.
 
-1. Open the **Guide**: the Guide button on your controller, or the **Home** key on the keyboard.
-2. Choose **Sign in to Halo 3 Online** and pick a gamertag.
-3. Go to **Matchmaking** and pick a playlist, just like on Xbox Live.
+On Windows and the Linux AppImage, choose **Release** or **Beta** in the standalone launcher to follow that channel. For more options, see the [launcher guide](https://github.com/madebyjordan/halo-reloaded-launcher).
 
-You can invite friends into your party too. You don't need to set up your router.
+```sh
+# Stable Flatpak
+flatpak install --user Halo3-x86_64.flatpak
+flatpak run io.github.summers_aaron.Halo3
+```
 
-### Controls and settings
+</details>
 
-- **Controllers** work out of the box. Up to 4 players can play split-screen on one PC.
-- **Keyboard and mouse** are fully supported, and every key can be changed.
-- **Settings:** press **F1** (or Start) and open **Settings** for graphics, controls and audio.
+## Play online
 
-### Help
+1. Press **Home** on the keyboard or the **Guide** button on your controller.
+2. Choose **Sign in to Halo 3 Online** and select your gamertag.
+3. Invite friends to your party or open **Matchmaking** and choose a playlist.
 
-| Problem | What to try |
+Use the same release channel as your friends. Halo 3 Online is for PC players. Players using [other compatible PC ports](https://haloreloaded.net/connect) can join too.
+
+Press **F1** or **Start** to open **Settings**. You can rebind the keyboard and mouse, configure controllers, and adjust graphics and audio.
+
+## Help
+
+- **Game won’t start?** Update your graphics driver and check the system requirements above. If setup can’t find the disc, select a complete ISO or the folder containing `default.xex`.
+- **Can’t find a match?** Try a different playlist, check whether you need the Disc 2 maps, or [find players on Discord](https://discord.gg/DdydM9xSZB).
+- **Missing a profile?** Try **Menu → Profiles → Repair profile** in Halo Reloaded. [Profile recovery guide](https://github.com/madebyjordan/halo-reloaded-launcher#recover-a-profile)
+- **Found a bug?** [Open an issue](https://github.com/madebyjordan/halo-3-reloaded/issues/new/choose) with your game version, platform and steps to reproduce it. Keep profile codes and sign-in files private.
+
+<details>
+<summary><strong>Find your saves and settings</strong></summary>
+
+| Standalone copy | Data folder |
 | --- | --- |
-| The game won't start or shows a graphics error | Update your graphics drivers. Your card must support Vulkan 1.3. |
-| It says the disc is bad or not found | Make sure it's a full Halo 3 `.iso` copied from your own disc, not a partial download. |
-| Matchmaking doesn't find a game | Try a busier playlist, or invite a friend. Some playlists need the ODST extra maps. |
-| Where are my saves? | Zip download: in the `data` folder next to `Halo3.exe`. Installer: `%LOCALAPPDATA%\halo3`. Linux: `~/.local/share/halo3`. |
-| How do I uninstall? | Zip download: delete the folder (this deletes your saves too). Installer: Windows Settings → Apps → "Halo 3 Reloaded". |
+| Windows portable | `data` beside `Halo3.exe` |
+| Windows installer | `%LOCALAPPDATA%\halo3` |
+| Linux | `~/.local/share/halo3` |
+| macOS | `~/Library/Application Support/Halo 3 macOS` |
 
-**Can I play with people on Xbox 360?** No. Halo 3 Online is only for PC players.
+Back up the data folder before removing a portable copy. Deleting its folder also deletes your saves. To uninstall an installed Windows copy, open **Settings → Apps** and choose **Halo 3 Reloaded**.
 
-**Can I play with people on other PC ports of Halo 3?** Yes. They can join Halo 3 Online by changing one setting in their game: see [haloreloaded.net/connect](https://haloreloaded.net/connect).
-
----
+</details>
 
 ## About this project
 
-This is a native 64-bit PC port of retail Halo 3, built from a 100% byte-matching decompilation of the original game (`default.xex`, Title ID `4D5307E6`). It doesn't use any SDKs, MCC files or bundled game assets. Everything comes from this repository plus your own disc.
+Halo 3 Reloaded is a native 64-bit port of the 2007 Xbox 360 game. It uses the byte-matching reconstruction of `default.xex` and reads game assets from your disc.
 
 It began as a fork of [summers-aaron/halo-3](https://github.com/summers-aaron/halo-3) and is now developed on its own, with its own online service.
 
 ### Features
 
-- **Native 64-bit PC runtime:** pure `x86_64` Windows and Linux (Wayland/X11, `GLIBC 2.31+`) executables with zero function stubs and no third-party DLLs.
-- **Vulkan 1.3 renderer:** ahead-of-time shader compilation (`xenos_spirv` / `shaderpack`), `VK_EXT_graphics_pipeline_library`, persistent pipeline caches, 4K and ultrawide resolutions, 240+ Hz or uncapped frame interpolation, cleanroom HD fonts, shadows up to 2048, draw distance up to 4×, and 16× anisotropic filtering.
-- **PC settings and input:** settings built into the in-game Start Menu (`F1` / Start → Settings), fully rebindable keyboard and mouse with matching on-screen prompts and raw mouse-look, plus 1–4 gamepads with rumble.
-- **Audio and voice:** WASAPI (Windows) and PulseAudio/ALSA (Linux) stereo or 5.1 output, XMA2 decoding, reverb/EQ/limiter DSP, and microphone voice chat.
-- **Co-op and multiplayer:** 1–4 player split-screen, 4-player Campaign co-op, System Link LAN over UDP, and online matchmaking on **Halo 3 Online** with NAT hole-punching, relay fallback and host migration.
-- **Retail assets and DLC:** unmodified retail `.map` files and STFS DLC packages are converted at load time.
+You can play four-player Campaign co-op, connect over System Link, or use Halo 3 Online for parties, voice chat and matchmaking. PC settings include ultrawide resolutions, uncapped frame rates, adjustable draw distance and remappable controls.
+
+[Contribute](CONTRIBUTING.md) · [Host a server](server/README.md) · [Licence](LICENSE)
+
+<details>
+<summary><strong>Windows and Linux builds</strong></summary>
 
 ### Building from source
 
 You need an extracted retail Halo 3 disc (`default.xex`, `maps/`, `bink/`). No copyrighted assets, maps, shaders or binaries are stored in this repository.
 
-Build inside the pinned container image (Debian 11 + LLVM 22 + MinGW-w64 + Odin) using `podman` or `docker`:
+Use Docker or Podman to run the [container build](port/build/container/build.sh) from the repository root.
 
-```bash
+```sh
 HALO3_DISC=/path/to/halo3-disc ./port/build/container/build.sh linux
 HALO3_DISC=/path/to/halo3-disc ./port/build/container/build.sh windows
 HALO3_DISC=/path/to/halo3-disc ./port/build/container/build.sh release
 ```
 
-Individual package targets: `appimage`, `flatpak`, `windows-exe`, `windows-zip`. Pass `CLEAN=1` for a full rebuild.
+To build one package, use `appimage`, `flatpak`, `windows-exe` or `windows-zip`. Set `CLEAN=1` for a full rebuild.
 
-**Running the Linux packages from the command line:**
+</details>
 
-```bash
-# AppImage
-chmod +x Halo3-x86_64.AppImage
-./Halo3-x86_64.AppImage [/path/to/Halo3.iso]
+<details>
+<summary><strong>Launch options</strong></summary>
 
-# Flatpak
-flatpak install --user Halo3-x86_64.flatpak
-flatpak run io.github.summers_aaron.Halo3
-```
+The game saves settings to `halo3.ini`. Run with `--help` for all options.
 
-### Launch options
-
-Most settings are in-game under **Start Menu → Settings** and saved to `halo3.ini`. Run with `--help` for the full list of flags.
-
-| Flag | What it does |
+| Option | Purpose |
 | --- | --- |
-| `--iso PATH` / `--disc PATH` | Retail `.iso` (XGD2/Redump, XGD3, raw XISO) or extracted disc folder (`HALO3_DISC`) |
-| `--data PATH` | Saves, profiles, `dlc/` and caches (`%LOCALAPPDATA%\halo3` on Windows, `~/.local/share/halo3` on Linux) |
-| `--res WxH`, `--window-mode windowed\|borderless\|fullscreen`, `--fps N` | Display |
-| `--players 1..4`, `--coop-4p` | Local split-screen and 4-player Campaign co-op |
-| `--live URL`, `--lan` | Online server address, or System Link LAN |
+| `--iso PATH` or `--disc PATH` | ISO or extracted disc directory. You can also set `HALO3_DISC`. |
+| `--data PATH` | Location for saves, profiles, DLC and caches |
+| `--res WxH`, `--window-mode MODE`, `--fps N` | Resolution, windowed or fullscreen mode and frame cap |
+| `--players 1..4`, `--coop-4p` | Split-screen and four-player Campaign co-op |
+| `--live URL`, `--lan` | Custom online server or System Link |
 
-### Running your own server
+</details>
 
-The Halo 3 Online server is in [`server/`](server/). It's a single Node.js file with no dependencies and runs on a free cloud VM. See [`server/README.md`](server/README.md) for setup.
+<details>
+<summary><strong>Repository layout</strong></summary>
 
-### Repository layout
+- [`tu/`](tu/) and [`include/`](include/) contain the reconstructed game code and headers. [`metadata/`](metadata/) holds symbol and data tables.
+- [`port/sdk/`](port/sdk/) provides graphics, audio, networking and input. [`port/probe/`](port/probe/) integrates the PC runtime with the game.
+- [`port/data/`](port/data/) handles asset conversion and fonts. [`port/shaders/`](port/shaders/) contains shader sources and the pack loader.
+- [`port/build/`](port/build/), [`port/packaging/`](port/packaging/) and [`port/tools/`](port/tools/) contain build scripts, launchers and asset tools.
+- [`server/`](server/) runs Halo 3 Online, including accounts, matchmaking and relay services.
 
-```text
-halo-3/
-├── tu/               # Decompiled Halo 3 C++ translation units
-├── include/          # Game C++ headers
-├── metadata/         # Link-time symbol and data-owner tables
-├── server/           # Halo 3 Online server (accounts, matchmaking, relay, playlists)
-└── port/
-    ├── build/        # CMake build, toolchains, link scripts, container build
-    ├── probe/        # PC port runtime hooks and UI/input extensions
-    ├── sdk/          # Native PC platform layer (Vulkan 1.3, audio, input, networking, Guide)
-    ├── data/         # Load-time .map byte-swapper, texture converter, cleanroom HD fonts
-    ├── shaders/      # Shader pack loader and HLSL sources
-    ├── packaging/    # Linux/Windows GUI launchers, AppImage, Flatpak, NSIS installer
-    └── tools/        # Build and asset tools (xiso, xex2pe, shaderpack, xenos_spirv, stubgen, datagen)
-```
+</details>
 
-### License
+### Credits and licence
 
-Halo 3 Reloaded builds on [Aaron Summers's Halo 3 port](https://github.com/summers-aaron/halo-3). The upstream code keeps its original amended MIT licence.
-
-You're welcome to reuse our fixes. If you redistribute all or a substantial part of any Reloaded contribution covered by [LICENSE](LICENSE), keep the applicable notices and include this credit with your distribution.
+The upstream code retains its amended MIT licence. If you redistribute a substantial part of the Reloaded contributions, include the applicable notices from [LICENSE](LICENSE) and the following credit.
 
 > [Halo 3 Reloaded by Jordan (@madebyjordan)](https://github.com/madebyjordan/halo-3-reloaded)
 
-For a source repository, put the credit in the root README, CREDITS or NOTICE file. For a standalone patch, include it in the patch or commit message. For a binary, use the accompanying documentation, licence file or in-app credits.
+Use a root README, CREDITS or NOTICE file for source distributions, the patch or its commit message for patches, and the documentation, licence file or in-app credits for binaries.
 
-This is a fan project and isn't affiliated with or endorsed by Microsoft, Xbox Game Studios, Bungie or 343 Industries. Halo is a trademark of Microsoft.
+This is an independent fan project. Microsoft, Xbox Game Studios, Bungie and 343 Industries do not endorse it. Halo is a trademark of Microsoft.
