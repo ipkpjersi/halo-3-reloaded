@@ -18,6 +18,8 @@ By submitting an original contribution for inclusion in Halo 3 Reloaded, you agr
 
 If you adapt someone else's work, identify the author, link the original commit or source in your pull request, and preserve the applicable licence and notices. Flag any separate terms so reviewers can check compatibility before merging.
 
+We credit shipped work in the [contributors list](CONTRIBUTORS.md) and release notes. Use a commit email [linked to your GitHub account](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address). Your GitHub no-reply address works. For joint work, include [co-author trailers](https://docs.github.com/en/pull-requests/committing-changes-to-your-project/creating-and-editing-commits/creating-a-commit-with-multiple-authors) or tell us who else contributed. Please keep private email addresses out of pull request descriptions.
+
 ## Before Starting Work
 
 1. **Check open issues and PRs first.** Areas like `port/sdk/online/mp_bots*` and `server/` move quickly and often have active local work.
