@@ -445,7 +445,7 @@ def main():
         tmp = Path(folder)
         src = TOOLS / "xenos_spirv"
         exe = tmp / "test.exe"
-        for test in ("d3d12_memory.cpp", "d3d12_particles.cpp", "xenos_bloom.cpp", "dxil_pack.cpp"):
+        for test in ("d3d12_memory.cpp", "d3d12_particles.cpp", "d3d12_colour.cpp", "xenos_bloom.cpp", "dxil_pack.cpp"):
             subprocess.run(["clang++", "-std=c++17", "-D_CRT_SECURE_NO_WARNINGS", "-I", TOOLS.parents[1] / "include",
                             TOOLS / "tests" / test, "-o", exe], cwd=tmp, check=True)
             subprocess.run([exe], cwd=tmp, check=True)

@@ -4075,6 +4075,9 @@ enum e_copy_pass {
     k_copy_pwl_encode,
     k_copy_7e3,
     k_copy_present_gamma,
+    k_copy_restore,
+    k_copy_decode8,
+    k_copy_encode16,
     k_copy_depth,
     k_copy_stencil,
     k_copy_depth_stencil, // (options: stencil_reference)
@@ -4099,6 +4102,9 @@ s_pso_entry *copy_pass(s_d3d12 *d, uint32_t pass, DXGI_FORMAT format, uint32_t b
         { k_d3d12_copy_pwl_encode_dxil, sizeof(k_d3d12_copy_pwl_encode_dxil) },
         { k_d3d12_copy_7e3_dxil, sizeof(k_d3d12_copy_7e3_dxil) },
         { k_d3d12_copy_present_gamma_dxil, sizeof(k_d3d12_copy_present_gamma_dxil) },
+        { k_d3d12_copy_restore_dxil, sizeof(k_d3d12_copy_restore_dxil) },
+        { k_d3d12_copy_decode8_dxil, sizeof(k_d3d12_copy_decode8_dxil) },
+        { k_d3d12_copy_encode16_dxil, sizeof(k_d3d12_copy_encode16_dxil) },
         { k_d3d12_copy_depth_dxil, sizeof(k_d3d12_copy_depth_dxil) },
         { k_d3d12_copy_stencil_dxil, sizeof(k_d3d12_copy_stencil_dxil) },
         { k_d3d12_copy_depth_stencil_dxil, sizeof(k_d3d12_copy_depth_stencil_dxil) },
@@ -4366,7 +4372,7 @@ void copy_image(s_d3d12 *d, s_image *source, int32_t source_x, int32_t source_y,
     if (single && unorm && source->rtv != k_none && destination->rtv != k_none &&
         source->raw_view.descriptor != k_none && inside(source_x, width, a.width) && inside(source_y, height, a.height) &&
         inside(destination_x, width, b.width) && inside(destination_y, height, b.height)) {
-        s_pso_entry *pass = copy_pass(d, k_copy_color, format_of(destination->internal_format).format, 0);
+        s_pso_entry *pass = copy_pass(d, k_copy_restore, format_of(destination->internal_format).format, 0);
         if (pass) {
             s_timed_pass timer{begin_timing(d, "draw_restore", width, height, b.format)};
             image_state(d, source, k_state_shader_read);
@@ -4851,7 +4857,7 @@ bool blit_to_swapchain(s_d3d12 *d, s_image *source, uint32_t tw, uint32_t th,
     s_timed_pass timer{begin_timing(d, ramp ? "present_gamma" : "present_blit", d->swapchain_width,
                                     d->swapchain_height, source->desc.format)};
     ID3D12Resource *back_buffer = d->back_buffers[image];
-    image_state(d, source, k_state_shader_read);
+    image_state(d, source, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     if (d->back_buffer_states[image] != D3D12_RESOURCE_STATE_RENDER_TARGET) {
         barrier_transition(d, back_buffer, d->back_buffer_states[image], D3D12_RESOURCE_STATE_RENDER_TARGET);
         d->back_buffer_states[image] = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -5753,7 +5759,9 @@ bool draw_color_conversion(s_d3d12 *d, s_image *from, s_image *to, e_copy_pass k
     const uint32_t width = kind != k_copy_7e3 && from->desc.width < to->desc.width ? from->desc.width : to->desc.width;
     const uint32_t height = kind != k_copy_7e3 && from->desc.height < to->desc.height ? from->desc.height : to->desc.height;
     s_timed_pass timer{begin_timing(d, name, width, height, to->desc.format)};
-    image_state(d, from, k_state_shader_read);
+    // Only the copy PS reads the previous colour view. image_state
+    // extends the read state if a later command also needs it elsewhere.
+    image_state(d, from, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     image_state(d, to, D3D12_RESOURCE_STATE_RENDER_TARGET);
     flush_barriers(d, list);
     const D3D12_CPU_DESCRIPTOR_HANDLE rtv = pool_cpu(&d->rtvs, to->rtv);
@@ -5782,8 +5790,19 @@ uint32_t op_cmd_convert_pwl(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image
     s_image *to = image_of(destination);
     if (to == 0 || source == 0)
         return 0;
-    if (to->uav == k_none)
-        return draw_color_conversion(self_of(gpu), image_of(source), to, encode ? k_copy_pwl_encode : k_copy_pwl_decode);
+    if (to->uav == k_none) {
+        s_image *from = image_of(source);
+        const auto eight = [](const s_image *image) {
+            return image->internal_format == k_gpu_format_b8g8r8a8_unorm ||
+                   image->internal_format == k_gpu_format_r8g8b8a8_unorm;
+        };
+        e_copy_pass pass = encode ? k_copy_pwl_encode : k_copy_pwl_decode;
+        if (encode && eight(to) && from->internal_format == k_gpu_format_r16g16b16a16_unorm)
+            pass = k_copy_encode16;
+        if (!encode && eight(from) && to->internal_format == k_gpu_format_r16g16b16a16_unorm)
+            pass = k_copy_decode8;
+        return draw_color_conversion(self_of(gpu), from, to, pass);
+    }
     return helper_pass(self_of(gpu), encode ? k_helper_pwl_encode : k_helper_pwl_decode, "gpu_cmd_convert_pwl",
                        image_of(source), &image_of(source)->view, 0, to, 0, to->desc.width, to->desc.height)
                ? 1u : 0u;
