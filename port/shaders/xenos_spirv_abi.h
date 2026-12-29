@@ -119,6 +119,22 @@ static_assert(XE_V6_CHUNK_COUNT * XE_V6_CHUNK_BYTES == XE_V6_ZERO_TABLE, "ABI 6 
 /* xe_system.alpha_test[2] (xenos.h SYS_FLAG_*): XE_SYS_FLAG_POINT_PRIMITIVE = the draw is a point list (the pixel
  * shader's param gen register gets the point sprite coordinates in zw and a negative y, as the Xenos PsParamGen) */
 #define XE_SYS_FLAG_POINT_PRIMITIVE 1u
+/* DX12 only. Pixel shaders still have to prove identical sampling coordinates.
+ * A host predating this optimisation leaves the flag clear. */
+#define XE_SYS_FLAG_SHARED_SAMPLE_02 2u
+
+/* Compare the final descriptors written to the group, after anisotropy, mip
+ * limits and view remapping. Only the three plain 2D texture pairs qualify. */
+static inline uint32_t xe_shared_sample_flags(uint32_t count, const uint32_t *binding, const uint64_t *handle)
+{
+    if (count != 6 || binding[0] != XE_BINDING_TEX_2D || binding[1] != XE_BINDING_SAMPLER ||
+        binding[2] != XE_BINDING_TEX_2D + 1 || binding[3] != XE_BINDING_SAMPLER + 1 ||
+        binding[4] != XE_BINDING_TEX_2D + 2 || binding[5] != XE_BINDING_SAMPLER + 2 ||
+        !handle[0] || !handle[1] || handle[0] != handle[4] || handle[1] != handle[5])
+        return 0;
+    return XE_SYS_FLAG_SHARED_SAMPLE_02;
+}
+
 typedef struct xe_system {
     float ndc_scale[4];       /*   0 oPos.xyz *= ndc_scale.xyz; w: original mask pixels per guest pixel */
     float ndc_offset[4];      /*  16 oPos.xyz += ndc_offset.xyz * oPos.w: half-pixel offset in NDC   (0,0,0,_) */

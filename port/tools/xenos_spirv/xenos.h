@@ -676,7 +676,7 @@ struct HLSL_Result {
     Meta meta;
     Str error;
 };
-HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil = false);
+HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil = false, u64 microcode_hash = 0);
 HLSL_Result translate_shader_hlsl(Slice<u8> object, Slice<u8> physical, Stage stage, Guest_Grid guest_grid = {},
                                   bool dxil = false);
 Str hlsl_root_signature();

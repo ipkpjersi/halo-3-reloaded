@@ -446,6 +446,25 @@ static Str hl_sample(H *h, Texture_Fetch *f, u32 kind, Str coord) {
                                             phase, samples[2], samples[3], phase, phase));
         }
         if (f->use_reg_lod || bias != 0) return hl_tmp(h, "float4", tfmt("%s.SampleBias(%s, %s, %s)", iv, sv, coord, lod));
+        if (h->foliage_albedo && kind == TEX_2D && !variant && !f->unnormalized && !f->offset_x && !f->offset_y) {
+            if (fc == 0) {
+                h->foliage_sample = hl_tmp(h, "float4", tfmt("%s.Sample(%s, %s)", iv, sv, coord));
+                return h->foliage_sample;
+            }
+            if (fc == 2 && h->foliage_sample.n) {
+                // Draw-uniform test, so the fallback retains implicit derivatives.
+                // Compare both paths of hl_fetch_coords, including the guest size
+                // for old hosts. Keep each fetch's own gamma and exponent after it.
+                Str sample = hl_tmp(h, "float4", h->foliage_sample);
+                hl_open(h, "[branch] if ((xe_alpha_test.z & %s) == 0u || "
+                           "any(asuint(xe_c[99]) != asuint(xe_c[235])) || "
+                           "any(xe_fetch_derived[0].zw != xe_fetch_derived[2].zw) || xe_f[0].z != xe_f[3].z) {",
+                        hl_ulit(XE_SYS_FLAG_SHARED_SAMPLE_02));
+                hl_line(h, "%s = %s.Sample(%s, %s);", sample, iv, sv, coord);
+                hl_close(h);
+                return sample;
+            }
+        }
         return hl_tmp(h, "float4", tfmt("%s.Sample(%s, %s)", iv, sv, coord));
     }
     if (frag && kind == TEX_CUBE) {

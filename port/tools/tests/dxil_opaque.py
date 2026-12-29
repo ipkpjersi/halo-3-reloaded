@@ -7,6 +7,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 DRIVER = r"""
 #define TOOL_LIBRARY
 #include "xenos.h"
+#include "../../shaders/xenos_spirv_abi.h"
 #include <assert.h>
 using namespace xenos;
 
@@ -218,6 +219,45 @@ int main() {
     p.instrs[0].tf.unnormalized = true;
     auto offset = translate_hlsl(&c, &p, true);
     assert(!offset.error.n && write_entire_file(S("offset.hlsl"), offset.opaque_text));
+
+    uint32_t slots[] = {0, 128, 1, 129, 2, 130};
+    uint64_t handles[] = {21, 31, 22, 32, 21, 31};
+    assert(xe_shared_sample_flags(6, slots, handles) == XE_SYS_FLAG_SHARED_SAMPLE_02);
+    assert(!xe_shared_sample_flags(5, slots, handles));
+    for (unsigned i = 0; i < 6; ++i) {
+        ++slots[i];
+        assert(!xe_shared_sample_flags(6, slots, handles));
+        --slots[i];
+        if (i == 2 || i == 3) continue;
+        ++handles[i];
+        assert(!xe_shared_sample_flags(6, slots, handles));
+        --handles[i];
+    }
+    // Model the two plain reads in the known straight-line program. A
+    // different shader, bias, or texture coordinate mode cannot opt in.
+    const u64 foliage = 0xd61978a5de8e3932ull;
+    read.tf.min_filter = read.tf.mag_filter = 3;
+    read.tf.aniso_filter = 7;
+    p.instrs[0] = read;
+    read.tf.const_index = 2;
+    p.instrs[1] = read;
+    p.tfetch_count = 2;
+    p.cf[0].count = 3;
+    out.alu.vec_dest = 0;
+    out.alu.vec_src[0].is_temp = true;
+    out.alu.vec_src[0].reg = 1;
+    p.instrs.push(out);
+    auto paired = translate_hlsl(&c, &p, true, foliage);
+    assert(!paired.error.n && str_contains(paired.text, "asuint(xe_c[235])"));
+    assert(str_contains(paired.text, "xe_f[0].z != xe_f[3].z"));
+    assert(write_entire_file(S("paired.hlsl"), paired.opaque_text));
+    assert(!str_contains(translate_hlsl(&c, &p, true).text, "asuint(xe_c[235])"));
+    assert(!str_contains(translate_hlsl(&c, &p, false, foliage).text, "asuint(xe_c[235])"));
+    p.instrs[1].tf.lod_bias = 1;
+    assert(!str_contains(translate_hlsl(&c, &p, true, foliage).text, "asuint(xe_c[235])"));
+    p.instrs[1].tf.lod_bias = 0;
+    p.instrs[0].tf.unnormalized = true;
+    assert(!str_contains(translate_hlsl(&c, &p, true, foliage).text, "asuint(xe_c[235])"));
 }
 """
 
@@ -236,12 +276,16 @@ def main():
                         "-fno-rtti", "-I", src, "test.cpp", *sorted(src.glob("*.cpp")), "-o", exe],
                        cwd=tmp, check=True)
         subprocess.run([exe], cwd=tmp, check=True)
-        for name in ("tested", "opaque", "sample", "offset", "product"):
+        for name in ("tested", "opaque", "sample", "offset", "product", "paired"):
             subprocess.run(["dxc", "-T", "ps_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
                             "-Fo", name + ".dxil", "-Fc", name + ".asm", name + ".hlsl"], cwd=tmp, check=True)
             asm = (tmp / (name + ".asm")).read_text()
             assert ("call void @dx.op.discard" in asm) == (name == "tested")
             assert "call void @dx.op.storeOutput" in asm
+            if name == "paired":
+                body = asm.split("define void @main()")[1].split("ret void")[0]
+                samples = body.split("call %dx.types.ResRet.f32 @dx.op.sample.f32")
+                assert len(samples) == 3 and "br i1" in samples[1] and "phi float" in samples[2]
             if name == "product":
                 assert "FMin" in asm and "fmul" in asm
             if name in ("sample", "offset"):

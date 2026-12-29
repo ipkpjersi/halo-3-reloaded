@@ -111,7 +111,7 @@ static bool hl_terminal_fork(H *h, bool emit) {
 
 // ---- entry ----
 
-HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil) {
+HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil, u64 microcode_hash) {
     HLSL_Result res = {};
     H *h = (H *)mem_zalloc(sizeof(H));
     h->c = c;
@@ -120,6 +120,13 @@ HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil) {
     h->dxil = dxil;
     h->meta.param_gen = -1;
     h->model = exec_model(c, p);
+    // This straight-line foliage shader transforms Texcoord0.xy by c99
+    // for base colour and by c235 for opacity, with no intervening kills.
+    h->foliage_albedo = dxil && h->model == Model_Fragment && microcode_hash == 0xd61978a5de8e3932ull;
+    if (h->foliage_albedo) {
+        for (const Float_Def &d : c->float_defs)
+            if (d.reg == 99 || d.reg == 235) h->foliage_albedo = false;
+    }
     h->meta.model = h->model;
     h->meta.labels = p->has_labels;
     h->meta.memexport = p->memexport;
@@ -270,7 +277,7 @@ HLSL_Result translate_shader_hlsl(Slice<u8> object, Slice<u8> physical, Stage st
         r.error = p.error;
     } else {
         p.guest_grid = guest_grid;
-        r = translate_hlsl(&c, &p, dxil);
+        r = translate_hlsl(&c, &p, dxil, dxil && stage == Stage_Pixel ? fnv64a(physical.data, (size_t)physical.len) : 0);
     }
     program_destroy(&p);
     container_destroy(&c);

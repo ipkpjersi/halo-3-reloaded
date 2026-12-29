@@ -12298,6 +12298,7 @@ struct alignas(64) s_xe_v6_texture_tables {
 struct s_xe_draw_textures {
     gpu_bind_group set;
     s_xe_v6_texture_tables *tables;
+    uint32_t sample_flags;
 };
 
 bool xe_v6_allocate_arena(s_gpu_fastpath *vk, s_xe_v6_arena &arena)
@@ -12735,6 +12736,7 @@ struct alignas(64) s_xe_last_texture_set {
     uint32_t export_serial;
     uint32_t draw_scale;
     uint32_t linear_gamma_mask;
+    uint32_t sample_flags;
     uint64_t bindless_recording, bindless_revision;
     gpu_bind_group set;
     uint32_t slot_gen[PORT_VK_SAMPLER_COUNT];
@@ -15351,6 +15353,7 @@ bool xe_texture_set_once(const s_port_vk_draw *draw, const s_shader_pack_xenos *
                 out->tables = &tables;
             } else {
                 out->set = tc.set;
+                out->sample_flags = tc.sample_flags;
             }
             if (out_linear_gamma_mask)
                 *out_linear_gamma_mask = tc.linear_gamma_mask;
@@ -15527,6 +15530,7 @@ bool xe_texture_set_once(const s_port_vk_draw *draw, const s_shader_pack_xenos *
             tc.export_serial = g_xe_tex_export_serial;
             tc.draw_scale = draw_scale;
             tc.linear_gamma_mask = linear_gamma_mask;
+            tc.sample_flags = out->sample_flags;
             tc.set = set;
             if (g_xe_abi6) {
                 tc.bindless_recording = bindless_serial;
@@ -15648,6 +15652,7 @@ bool xe_texture_set_once(const s_port_vk_draw *draw, const s_shader_pack_xenos *
     if (out_linear_gamma_mask != 0)
         *out_linear_gamma_mask = linear_gamma_mask;
     out->set = GPU_NULL_HANDLE;
+    out->sample_flags = g_gpu->caps.kind == k_gpu_backend_d3d12 ? xe_shared_sample_flags(count, binding, handle) : 0;
     if (count == 0) {
         remember_last_set(GPU_NULL_HANDLE, view_epoch());
         return true;
@@ -15819,7 +15824,8 @@ void xe_system_fill(const s_port_vk_draw *draw, xe_system *sys)
 
 // Cache draws without clip planes or point-sprite overrides. Include the vertex origin
 // in the key so xe_block(k_xe_block_system) can reuse the last upload by generation.
-const xe_system *xe_system_fill_cached(const s_port_vk_draw *draw, uint32_t *out_gen, uint32_t vertex_bias = 0)
+const xe_system *xe_system_fill_cached(const s_port_vk_draw *draw, uint32_t *out_gen, uint32_t vertex_bias = 0,
+                                      uint32_t sample_flags = 0)
 {
     const uint32_t res_scale = bound_res_scale();
     const s_port_vk_render_state &rs = draw->state;
@@ -15837,9 +15843,11 @@ const xe_system *xe_system_fill_cached(const s_port_vk_draw *draw, uint32_t *out
     s_xe_sys_cache &c = g_xe_sys_cache;
     if (!c.valid || c.rt_epoch != g_rt_bias_epoch || c.res_scale != res_scale || c.alpha_packed != alpha_packed ||
         c.point_min != draw->point_size_min || c.point_max != draw->point_size_max ||
-        c.viewport_w != viewport_width || c.viewport_h != viewport_height || c.sys.vertex[0] != vertex_bias) {
+        c.viewport_w != viewport_width || c.viewport_h != viewport_height || c.sys.vertex[0] != vertex_bias ||
+        c.sys.alpha_test[2] != sample_flags) {
         xe_system_fill(draw, &c.sys);
         c.sys.vertex[0] = vertex_bias;
+        c.sys.alpha_test[2] = sample_flags;
         c.valid = 1;
         c.rt_epoch = g_rt_bias_epoch;
         c.res_scale = res_scale;
@@ -18608,7 +18616,7 @@ static void trace_xe_layout(s_draw_geometry draw, const s_shader_entry &vs, cons
 // Raw guest filters can map to the same native sampler after an anisotropy
 // override. Inspect the bindings already in the cache without requesting new
 // descriptors or changing the resolve path for the frame being measured.
-static void trace_shared_samples(s_draw_geometry draw, const s_shader_entry *ps)
+static void trace_shared_samples(s_draw_geometry draw, const s_shader_entry *ps, uint32_t flags)
 {
     const auto &a = draw->samplers[0], &b = draw->samplers[2];
     if (!ps || !a.bound || !b.bound)
@@ -18625,9 +18633,9 @@ static void trace_shared_samples(s_draw_geometry draw, const s_shader_entry *ps)
     const bool same_uv = c && !memcmp(c + 4 * 99, c + 4 * 235, 4 * sizeof(float));
     char text[260];
     snprintf(text, sizeof(text),
-             "sample02: ps %08x%08x current %u view %u sampler %u uv %u filters %u/%u/%u %u/%u/%u bias %.4f %.4f\n",
+             "sample02: ps %08x%08x current %u view %u sampler %u uv %u flags %u filters %u/%u/%u %u/%u/%u bias %.4f %.4f\n",
              ps->hash_hi, ps->hash_lo, unsigned(current(0, x) && current(2, y)), unsigned(same_view),
-             unsigned(x.sampler[0] == y.sampler[0]), unsigned(same_uv),
+             unsigned(x.sampler[0] == y.sampler[0]), unsigned(same_uv), flags,
              a.state.min_filter, a.state.mag_filter, a.state.mip_filter,
              b.state.min_filter, b.state.mag_filter, b.state.mip_filter, double(a.state.lod_bias), double(b.state.lod_bias));
     port_write_error(text);
@@ -19010,7 +19018,7 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
     if (primitive_type == PORT_VK_PT_RECTLIST && !indexed && !start && count == 3)
         bloom.target = bloom_overwrite(draw, vs_entry, ps_entry, slots);
     if (g_presented == g_bloom_trace_frame) {
-        trace_shared_samples(draw, ps_entry);
+        trace_shared_samples(draw, ps_entry, textures.sample_flags);
         trace_bloom_draw(draw, vs_entry, ps_entry, slots, primitive_type, indexed, start, count, bloom.target != nullptr);
     }
     if (bloom.target)
@@ -19032,9 +19040,10 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
     const uint32_t vertex_bias = !g_gpu->caps.vertex_id_excludes_base_vertex ? 0u :
                                  indexed ? (uint32_t)base_vertex : quads || fan ? 0u : start;
     if (draw->clip_plane_enable == 0 && primitive_type != PORT_VK_PT_POINTLIST) {
-        sys_ptr = xe_system_fill_cached(draw.packet, &sys_gen, vertex_bias);
+        sys_ptr = xe_system_fill_cached(draw.packet, &sys_gen, vertex_bias, textures.sample_flags);
     } else {
         xe_system_fill(draw.packet, &sys_local);
+        sys_local.alpha_test[2] = textures.sample_flags;
         // the Xenos rasterizes a point list as sprites: the pixel shader's param gen register carries their coordinates
         // (PsParamGen zw, read as SPRITETEXCOORD: the loading screen's sparkles) and a negative y (io.cpp)
         if (primitive_type == PORT_VK_PT_POINTLIST)
