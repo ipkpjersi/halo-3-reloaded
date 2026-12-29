@@ -744,7 +744,6 @@ struct s_frame_stats {
     double gpu_ms;               // the window's GPU frame times (timestamps; frames that had one)
     uint32_t gpu_frames;
     uint32_t float_exchanges, float_restores, bloom_overwrites, shadow_exchanges;
-    uint32_t pwl_overwrites;
     float *intervals;            // [g_frame_stats_window] milliseconds
 };
 s_frame_stats g_frame_stats;
@@ -2291,11 +2290,6 @@ void frame_stats_present_begin(long long now)
         port_write_error(text);
         s.float_exchanges = s.float_restores = s.bloom_overwrites = 0;
     }
-    if (s.pwl_overwrites) {
-        snprintf(text, sizeof(text), "frame stats: %u full PWL overwrites of snapshots\n", s.pwl_overwrites);
-        port_write_error(text);
-        s.pwl_overwrites = 0;
-    }
     if (s.shadow_exchanges) {
         snprintf(text, sizeof(text), "frame stats: %u whole shadow maps handed to textures\n", s.shadow_exchanges);
         port_write_error(text);
@@ -3651,22 +3645,10 @@ void logical_sync_owner(s_target_entry *entry)
                texel_layout(entry->d3d_format) == k_xenos_format_8_8_8_8 &&
                format_is_gamma(owner->d3d_format) != format_is_gamma(entry->d3d_format)) {
         // One logical target viewed through the other color space (8_8_8_8_GAMMA <-> 8_8_8_8): linearize/encode PWL.
-        // Both DX12 conversion paths cover the smaller of the two extents.
-        // For a whole replacement, leave the snapshot intact until the
-        // conversion is recorded. A failed conversion still needs its pixels.
-        const bool replace = entry->snapshot_texture && g_gpu->caps.kind == k_gpu_backend_d3d12 &&
-                             from && from != entry->image && entry->host_width == owner->host_width &&
-                             entry->host_height == owner->host_height && !owner->msaa && !entry->msaa;
-        if (!replace) restore_color_snapshot(entry);
-        if (!xe_layout_call(gpu_cmd_convert_pwl, g_gpu, from, entry->image, format_is_gamma(owner->d3d_format) ? 1u : 0u)) {
-            if (replace) restore_color_snapshot(entry);
+        restore_color_snapshot(entry);
+        if (!xe_layout_call(gpu_cmd_convert_pwl, g_gpu, from, entry->image, format_is_gamma(owner->d3d_format) ? 1u : 0u))
             report(owner->host_format * 0x10001u ^ entry->host_format ^ 0x70776cu,
                    "a logical target view between gamma and linear 8_8_8_8 the device cannot convert (not carried)");
-        } else if (replace) {
-            if (g_frame_stats_window) ++g_frame_stats.pwl_overwrites;
-            if (g_presented == g_bloom_trace_frame) trace_bloom_snapshot(entry, "PWL overwrite");
-            unlink_color_snapshot(entry);
-        }
     } else if (!owner->depth && !entry->depth && owner_bytes == entry_bytes && owner_bytes != 0) {
         report(owner->host_format * 0x10001u ^ entry->host_format, "a logical target view between two formats copied by value");
         gpu_cmd_copy_image(g_gpu, from, 0, 0, owner->width * os, owner->height * os,
