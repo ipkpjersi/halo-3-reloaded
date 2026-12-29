@@ -13,6 +13,7 @@ struct T {
     Program *p;
     Stage stage;
     Exec_Model model;
+    Spirv_Purpose purpose;
     bool abi6;
     bool views; // ABI 7: vertex streams and memexport destinations as set 2's storage buffers
     Meta meta;
@@ -62,6 +63,7 @@ struct T {
     u32 fn_vdecode, fn_mstore;
     // structured control flow (structure_walk): the dispatcher is not used
     bool structured;
+    bool reads_ps;
     u32 loop_skip, loop_old_lc, loop_old_al;
 
     // structure_walk's hooks (translate.cpp)

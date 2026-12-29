@@ -4,6 +4,7 @@
 #define PORT_TOOLS_XENOS_SPIRV_HLSL_H
 
 #include "xenos.h"
+#include "../../shaders/xenos_mesh_layout.h"
 
 namespace xenos {
 
@@ -23,6 +24,22 @@ struct H {
     int tmp;
     u32 n_regs;
     Str mask_pixel_position, mask_pixel_scale;
+    bool dxil; // DXBC and GLSL consume the original HLSL patterns.
+    bool foliage_albedo;
+    bool decorator_alpha;
+    bool tested_alpha;
+    bool zero_alpha;
+    bool snapshot_alpha;
+    bool displacement_loop;
+    bool particle_layout;
+    bool particle_address;
+    const xe_mesh_layout::declaration *mesh;
+    Str foliage_sample;
+    // Byte ranges in the generated body. Only the alpha-tested DXIL variant
+    // of the known foliage program reorders these independent reads.
+    struct {
+        isize colour, after_colour, normal, opacity, after_opacity, test, after_test;
+    } foliage;
     bool reg_array; // aL-relative temp addressing: `float4 r[64]`, else r0..rN
     Map<u32, u32> int_defs;
     Map<u32, bool> tex;
@@ -31,6 +48,7 @@ struct H {
     bool dispatch;
     bool open; // dispatcher: the current position is reachable (a jump did not just leave it)
     bool fn_vdecode, fn_mstore, fn_gamma;
+    bool reads_ps;
 
     // structure_walk's hooks (hlsl.cpp)
     Sw_Token sw_if_not_begin(Cf *cf);
@@ -75,7 +93,7 @@ Str hl_profile(Exec_Model m);
 
 // hlsl_io.cpp
 void hl_stage_inputs(H *h);
-void hl_stage_outputs(H *h);
+void hl_stage_outputs(H *h, bool alpha_test);
 void hl_emit_vfetch(H *h, Instr *in);
 void hl_emit_tfetch(H *h, Instr *in);
 void hl_memexport_flush(H *h);

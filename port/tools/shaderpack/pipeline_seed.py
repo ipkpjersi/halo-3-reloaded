@@ -1,9 +1,10 @@
-"""Build the Vulkan prewarm seed from matching pairs of local packs and observed keys.
+"""Build the portable prewarm seed from Vulkan and Direct3D 12 observations.
 
     python pipeline_seed.py --extend port/data/pipeline_seed.bin --capture PACK KEYS --out updated.bin
 
-Capture with a clean data directory and prewarming enabled. Include a run with
-HALO3_PIPELINE_LIBRARY=0 for drivers without graphics pipeline libraries. Existing
+Capture with a clean data directory and prewarming enabled. Pair each key file
+with the exact pack used for that capture. Include a DX12 run or a Vulkan run
+with HALO3_PIPELINE_LIBRARY=0 for drivers without graphics pipeline libraries. Existing
 seeds cover some draws before the game records new observations. Pass --extend
 to preserve those entries. Only shader identities and graphics state are exported.
 """
@@ -22,24 +23,40 @@ def fnv(data):
 
 
 def shader_table(path):
-    # Read only v3 ABI 5 metadata. Reproduce xe_key_pack_signature before using
-    # any observed indices, even when two packs have the same number of shaders.
+    # The v4 DXIL header extends the v3 header. Both use the ABI 5 Xenos table,
+    # but xe_key_pack_signature includes the version even for identical tables.
     with path.open("rb") as src:
-        header = struct.unpack("<26I", src.read(104))
-        if header[:2] != (0x50533348, 3) or header[4] != 5:
-            raise ValueError(f"{path}: expected a v3 ABI 5 pack")
+        raw = src.read(104)
+        if len(raw) != 104:
+            raise ValueError(f"{path}: truncated pack header")
+        header = struct.unpack("<26I", raw)
+        magic, version, header_size, length, abi = header[:5]
+        if magic != 0x50533348 or (version, header_size) not in ((3, 104), (4, 116)) or abi != 5:
+            raise ValueError(f"{path}: expected a v3 or DXIL v4 ABI 5 pack")
+        if version == 4:
+            tail = src.read(12)
+            if len(tail) != 12 or tail[:4] != b"DXIL":
+                raise ValueError(f"{path}: expected a v4 DXIL pack")
+        strings, names, end = header[17], header[18], header[20]
+        if (length != path.stat().st_size or not header_size <= end <= length or
+                not header_size <= header[8] <= end - 60 * header[7] or
+                not header_size <= names <= end - strings):
+            raise ValueError(f"{path}: corrupt shader table")
         src.seek(0)
-        data = src.read(header[20])
-    if len(data) != header[20] or zlib.crc32(data[header[2]:]) != header[21]:
+        data = src.read(end)
+    if len(data) != end or zlib.crc32(memoryview(data)[header_size:]) != header[21]:
         raise ValueError(f"{path}: corrupt shader table")
-    mapping = bytearray(struct.pack("<6I", 3, 5, header[5], header[7], header[22], header[23]))
+    mapping = bytearray(struct.pack("<6I", version, abi, header[5], header[7], header[22], header[23]))
     table = []
     for i in range(header[7]):
         row = struct.unpack_from("<IIIBBBBIIIII", data, header[8] + i * 60)
         lo, hi, module, stage, model, _, _, flags, outputs, inputs, size, name = row
-        start = header[18] + name
+        start = names + name
+        stop = data.find(0, start, names + strings)
+        if stop < 0 or module >= header[5]:
+            raise ValueError(f"{path}: invalid shader entry {i}")
         mapping.extend(struct.pack("<7I", module, stage, model, flags, outputs, inputs, size))
-        mapping.extend(data[start:data.index(0, start, header[18] + header[17]) + 1])
+        mapping.extend(data[start:stop + 1])
         table.append((lo, hi, stage, model))
     return fnv(mapping), table
 
@@ -64,6 +81,8 @@ def build(captures, extend=None):
     for pack, keys in captures:
         signature, table = shader_table(pack)
         data = keys.read_bytes()
+        if len(data) < 24:
+            raise ValueError(f"{keys}: invalid observed keys")
         magic, version, stride, expected, count, checksum = struct.unpack_from("<6I", data)
         if (magic, version, stride) != (0x4b503348, 2, 324) or count > 8192 or \
                 len(data) != 24 + count * stride or fnv(data[24:]) != checksum:
@@ -73,6 +92,8 @@ def build(captures, extend=None):
         for offset in range(24, len(data), stride):
             vertex, pixel, kind, _ = struct.unpack_from("<4I", data, offset)
             mode = kind & 0x7fffffff
+            if vertex >= len(table) or (pixel != 0xffffffff and pixel >= len(table)):
+                raise ValueError(f"{keys}: invalid shader indices at {offset}")
             vs = table[vertex]
             ps = table[pixel] if pixel != 0xffffffff else (0, 0, 1, 4)
             if mode > 3 or vs[2:] != (0, 2 if mode == 2 else 0) or ps[2:] != (1, 4):

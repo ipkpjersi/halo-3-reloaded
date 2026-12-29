@@ -42,6 +42,7 @@
 #include <string.h>
 #include <math.h>
 #include "vulkan_device.h"
+#include "particle_strips.h"
 #include "frame_pacing.h"
 #include "d3d_port_buffer.h"
 #include "cseries/pointer_utilities.h"
@@ -4035,7 +4036,7 @@ void WINAPI D3DDevice_Resolve(D3DDevice *pDevice, DWORD Flags, CONST D3DRECT *pS
 
 // ---- draws ----
 
-void WINAPI D3DDevice_DrawVertices(D3DDevice *pDevice, D3DPRIMITIVETYPE PrimitiveType, UINT StartVertex, UINT VertexCount)
+static void draw_vertices(D3DDevice *pDevice, DWORD PrimitiveType, UINT StartVertex, UINT VertexCount, DWORD strip_width)
 {
     if (!gpu())
         return;
@@ -4045,12 +4046,27 @@ void WINAPI D3DDevice_DrawVertices(D3DDevice *pDevice, D3DPRIMITIVETYPE Primitiv
             a[0] = (DWORD)PrimitiveType;
             a[1] = StartVertex;
             a[2] = VertexCount;
-            a[3] = 0;
+            a[3] = strip_width;
             a[4] = 0;
         }
         return;
     }
-    apply_draw(pd, (DWORD)PrimitiveType, StartVertex, VertexCount, 0, 0);
+    apply_draw(pd, PrimitiveType, StartVertex, VertexCount, (INT)strip_width, 0);
+}
+
+void WINAPI D3DDevice_DrawVertices(D3DDevice *pDevice, D3DPRIMITIVETYPE PrimitiveType, UINT StartVertex, UINT VertexCount)
+{
+    draw_vertices(pDevice, (DWORD)PrimitiveType, StartVertex, VertexCount, 0);
+}
+
+extern "C" int PORT_MS_ABI port_draw_particle_strips(D3DDevice *device, unsigned first, unsigned width, unsigned strips)
+{
+    if (first > 0xfffffu || strips > particle_strips::max_strips ||
+        !particle_strips::valid(first * width, strips * width, width))
+        return 0;
+    device->SetIndices(0);
+    draw_vertices(device, particle_strips::packet, first * width, strips * width, width);
+    return 1;
 }
 
 void WINAPI D3DDevice_DrawIndexedVertices(D3DDevice *pDevice, D3DPRIMITIVETYPE PrimitiveType, INT BaseVertexIndex,

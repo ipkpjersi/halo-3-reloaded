@@ -43,6 +43,7 @@
 #include "../runtime/port_runtime.h"
 
 #include "d3d11_shaders_dxbc.h"
+#include "particle_snapshot.h"
 #include "d3d10_shaders_dxbc.h"
 
 PORT_HOST_IMPORT(void *, LoadLibraryA, 4, (const char *name));
@@ -2724,6 +2725,11 @@ void bind_streams(s_d3d11 *d, uint32_t stage, const s_shader *shader, const s_bi
                     if (end > buffer->allocated)
                         end = buffer->allocated;
                 }
+                // The frontend supplies exact particle fetches, including
+                // reads that spill into the next record. Other kernels,
+                // graphics draws and unknown ranges retain the full copy.
+                if (stage == k_stage_cs && d->write_count <= k_max_writes && b.exports[0] == buffer)
+                    particle_snapshot_range(d->writes, d->write_count, 0, begin, end);
                 const D3D11_BOX box = { begin, 0, 0, end, 1, 1 };
                 d->context->lpVtbl->CopySubresourceRegion(d->context, alias->buffer, 0, begin, 0, 0, buffer->buffer, 0,
                                                           &box);
@@ -3758,6 +3764,7 @@ void dispatch(s_d3d11 *d, uint32_t x, uint32_t y, uint32_t z)
     }
     if (prepare(d, k_gpu_bind_compute, "gpu_cmd_dispatch"))
         d->context->lpVtbl->Dispatch(d->context, x, y, z);
+    d->write_count = k_writes_unknown;
 }
 
 void xenos_bind_memory(s_d3d11 *d, const s_pipeline *pipeline, s_buffer *const *streams, s_buffer *const *exports)
