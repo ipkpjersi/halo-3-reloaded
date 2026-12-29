@@ -3651,6 +3651,8 @@ void logical_sync_owner(s_target_entry *entry)
     gpu_format_block_info(owner->host_format, &owner_bw, &owner_bh, &owner_bytes);
     gpu_format_block_info(entry->host_format, &entry_bw, &entry_bh, &entry_bytes);
     if (owner->host_format == entry->host_format) {
+        if (g_presented == g_bloom_trace_frame && entry->host_width >= 1024u)
+            trace_bloom_snapshot(owner, "copy logical view");
         gpu_cmd_copy_image(g_gpu, from, 0, 0, owner->width * os, owner->height * os,
                            entry->image, 0, 0, 0, 0, entry->width * es, entry->height * es);
         unlink_color_snapshot(entry);
@@ -19226,6 +19228,36 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
     if (primitive_type == PORT_VK_PT_RECTLIST && !indexed && !start && count == 3)
         bloom.target = bloom_overwrite(draw, vs_entry, ps_entry, slots);
     if (g_presented == g_bloom_trace_frame) {
+        // A logical colour conversion can happen on the very first draw
+        // in a pass. Include the bindings that trigger it, even if there
+        // is no pending texture snapshot for trace_bloom_draw to report.
+        const auto *a = g_bound_color[0], *b = g_bound_color[1];
+        if (a && a->host_width >= 1024 && (!gpu_rendering(g_gpu, 0, 0) || g_pass_color[0] != a->image ||
+            (b && g_pass_color[1] != b->image) || a->snapshot_texture || logical_needs_sync(a) ||
+            (b && (b->snapshot_texture || logical_needs_sync(b))))) {
+            const auto &rs = draw->state;
+            char line[640];
+            int n = snprintf(line, sizeof(line), "target: draw %u rt %u/%u and %u/%u slots %x mask %x/%x "
+                             "blend %x/%x depth %u/%u stencil %u alpha %u vs %u ps %u vertices %u primitive %u",
+                             g_frame_trace.draws, a->logical_target, a->host_format,
+                             b ? b->logical_target : 0u, b ? b->host_format : 0u, slots,
+                             rs.color_write_enable[0], rs.color_write_enable[1], rs.blend_control[0],
+                             rs.blend_control[1], rs.z_enable, rs.z_write_enable, rs.stencil_enable,
+                             rs.alpha_test_enable, vs->module_index, ps ? ps->module_index : 0u, count, primitive_type);
+            if (ps) for (unsigned i = 0; i < ps->texture_count && n > 0 && n < 600; ++i) {
+                const unsigned f = ps->textures[i].fetch;
+                if (f >= PORT_VK_SAMPLER_COUNT || !draw->samplers[f].bound) continue;
+                const auto &tex = draw->samplers[f].texture;
+                auto *r = resolved_entry(tex.key, tex.source);
+                if (!r) continue;
+                n += snprintf(line + n, sizeof(line) - n, " t%u=%u", f, uint32_t(r - g_textures.items) + 1u);
+            }
+            if (n > 0 && n < int(sizeof(line)) - 1) {
+                line[n] = '\n';
+                line[n + 1] = 0;
+                port_write_error(line);
+            }
+        }
         trace_shared_samples(draw, ps_entry, textures.sample_flags, linear_gamma_mask);
         trace_bloom_draw(draw, vs_entry, ps_entry, slots, primitive_type, indexed, start, count, bloom.target != nullptr);
     }
