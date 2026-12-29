@@ -21,7 +21,12 @@ class c_gui_content_item_datasource : public c_gui_ordered_data
 {
 public:
     __forceinline c_gui_content_item_datasource(e_controller_index controller_index, e_saved_game_file_type item_type)
-        : m_controller_index(controller_index), m_item_type(item_type), m_content_item_count(0), m_enumeration_complete(false) {}
+        : m_controller_index(controller_index), m_item_type(item_type), m_content_item_count(0), m_enumeration_complete(false)
+    {
+#ifdef HALO3_64BIT
+        m_content_items.initialize(0);
+#endif
+    }
     virtual bool get_integer_value(long element_handle, long value_name, long *value);
     virtual long get_current_item_count_internal();
     virtual void get_column_names(long *const column_names, long *column_count);

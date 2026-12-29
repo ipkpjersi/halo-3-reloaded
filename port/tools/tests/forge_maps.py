@@ -142,8 +142,8 @@ def check_imports(tmp, exe):
     print("Passed Xbox 360 import, hash rejection, save preservation and deletion across restarts")
 
 
-def check_many(tmp, exe, count=1500):
-    """The catalogue is not cut at the console's 151 saves."""
+def check_many(tmp, exe, count=2049):
+    """Fill the expanded catalogue, plus one entry beyond the limit."""
     root = tmp / "many"
     saved = root / "content" / "1000000000000001" / "4D5307E6" / "00000001"
     for i in range(count):
@@ -151,7 +151,7 @@ def check_many(tmp, exe, count=1500):
         (saved / f"slayer{i * 7919 % count:08}").mkdir(parents=True)
     subprocess.run([str(exe), str(root), f"many-{count}"], cwd=tmp, check=True,
                    env={**os.environ, "HALO3_DATA": str(root), "HALO3_IMPORT": ""})
-    print("Passed", count, "saves in one profile")
+    print("Passed catalogue ordering and truncation with", count, "packages")
 
 
 def main():

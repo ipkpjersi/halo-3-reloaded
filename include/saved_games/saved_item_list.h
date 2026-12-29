@@ -13,10 +13,21 @@
 template<class t_item>
 class c_saved_item_list {
 public:
-    c_saved_item_list() : m_items(static_cast<t_item *>(RtlAllocateHeap(GetProcessHeap(), 0, k_maximum_saved_items * sizeof(t_item))))
+    c_saved_item_list() : m_items(0), m_capacity(0) {}
+    // In expanded mode the base map, tag-defined game types and presets are extra menu rows.
+    bool initialize(long built_in_count)
     {
+        const long limit = saved_item_limit();
+        const long count = limit == k_retail_saved_items ? limit : limit + built_in_count;
+        if (m_items)
+            return count <= m_capacity;
+        m_items = static_cast<t_item *>(RtlAllocateHeap(GetProcessHeap(), 0, count * sizeof(t_item)));
+        if (!m_items)
+            return false;
+        m_capacity = count;
         for (long index = 0; index < capacity(); ++index)
             new (&m_items[index]) t_item;
+        return true;
     }
     ~c_saved_item_list()
     {
@@ -26,7 +37,7 @@ public:
             RtlFreeHeap(GetProcessHeap(), 0, m_items);
     }
     // 0 when there was no memory for the list
-    long capacity() const { return m_items != 0 ? k_maximum_saved_items : 0; }
+    long capacity() const { return m_capacity; }
     operator t_item *() { return m_items; }
     operator const t_item *() const { return m_items; }
 
@@ -35,6 +46,7 @@ private:
     c_saved_item_list &operator=(const c_saved_item_list &);
 
     t_item *m_items;
+    long m_capacity;
 };
 
 #define SAVED_ITEM_LIST(type, name) c_saved_item_list<type> name
@@ -42,8 +54,8 @@ private:
 
 #else
 
-#define SAVED_ITEM_LIST(type, name) type name[k_maximum_saved_items]
-#define SAVED_ITEM_LIST_CAPACITY(name) k_maximum_saved_items
+#define SAVED_ITEM_LIST(type, name) type name[k_retail_saved_items]
+#define SAVED_ITEM_LIST_CAPACITY(name) k_retail_saved_items
 
 #endif
 

@@ -720,11 +720,20 @@ bool c_gui_game_variant_subitem_selectable_item_datasource::initialize(long name
     m_name = name;
     m_game_engine_type = game_engine_type;
     m_controller_index = controller_index;
+#if defined(HALO3_64BIT) && (!defined(_XBOX) || defined(__clang__))
+    const long item_count = game_engine_type == _game_engine_type_none ? 0 :
+        game_engine_tag_defined_variant_get_default_variant_count(game_engine_type);
+    if (item_count < 0 || item_count > custom_presets::first_id ||
+        !m_game_variants.initialize(game_engine_type == _game_engine_type_none ? 0 : item_count + custom_presets::count))
+        return false;
+#endif
     if (game_engine_type != _game_engine_type_none)
     {
         if (game_engine_settings_try_and_get())
         {
+#if !defined(HALO3_64BIT) || (defined(_XBOX) && !defined(__clang__))
             long item_count = game_engine_tag_defined_variant_get_default_variant_count(game_engine_type);
+#endif
             for (long item_index = 0; item_index < item_count; item_index++)
             {
                 c_static_wchar_string<48> variant_name;

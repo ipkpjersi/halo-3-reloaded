@@ -298,6 +298,8 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
       "hold Back and press Start on a controller to open the Guide" },
     { k_section_engine, "native_streaming", "HALO3_NATIVE_STREAMING", k_kind_flag, 0, 0, 0, 0, "1",
       "Use native map and sound reads (1) or the compatibility reader (0). Restart to apply." },
+    { k_section_engine, "expanded_saves", "HALO3_EXPANDED_SAVES", k_kind_flag, 0, 0, 0, 0, "0",
+      "List up to 2048 saved items per profile instead of 151. Restart to apply." },
 #define CONFIG_BINDING_ROW(id, key, label, modern, classic) \
     { k_section_bindings, key, "", k_kind_binding, 1, 0, 0, 0, modern, "" },
     PORT_KBM_ACTIONS(CONFIG_BINDING_ROW)
@@ -347,7 +349,7 @@ static int exported(int setting)
 #if defined(_WIN32)
            setting != PORT_SETTING_HTTPS_PROVIDER &&
 #endif
-           setting != PORT_SETTING_MODDED_MAPS;
+           setting != PORT_SETTING_MODDED_MAPS && setting != PORT_SETTING_EXPANDED_SAVES;
 }
 
 static const char k_file_comment[] =
@@ -2035,6 +2037,12 @@ PORT_MS_ABI int port_config_use_openssl(void)
 PORT_MS_ABI int port_config_native_streaming(void)
 {
     return same(g_config.launch[PORT_SETTING_NATIVE_STREAMING], "1");
+}
+
+// The catalogue and its menus must use the same limit for the lifetime of the profile.
+PORT_MS_ABI int port_config_expanded_saves(void)
+{
+    return same(g_config.launch[PORT_SETTING_EXPANDED_SAVES], "1");
 }
 
 PORT_MS_ABI int port_config_bot_backfill(void)

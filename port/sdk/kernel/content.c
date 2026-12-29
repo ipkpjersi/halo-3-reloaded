@@ -27,6 +27,7 @@
 // write through the drive are ERROR_ACCESS_DENIED. A name found in several places is the first: the type directory's
 // package directories, its STFS files, then the drop-in directory's.
 #include "content.h"
+#include "../../../include/saved_games/saved_item_limits.h"
 #include "forge_blf.h"
 #include "stfs.h"
 #include "storage.h"
@@ -55,7 +56,6 @@ void PORT_MS_ABI Sleep(port_dword milliseconds); // kernel_linux.c, win32_window
 
 #define PORT_CONTENT_HOST_NAME (PORT_CONTENT_FILE_NAME * 3 + 1) // every byte escaped, and the terminator
 #define PORT_CONTENT_OPEN_CAPACITY 16                            // packages open at once (as many as drives mount)
-#define PORT_CONTENT_LIST_CAPACITY 2048                          // packages of one owner, title and type listed
 #define PORT_CONTENT_HOST_ENTRY 256                              // a host directory entry's name and its terminator
 #define PORT_CONTENT_DLC_NAME 40                                 // a drop-in directory's longest name
 #define PORT_XCONTENTTYPE_MARKETPLACE 2ul
@@ -1241,8 +1241,9 @@ typedef struct port_list_item {
 } port_list_item;
 
 typedef struct port_listing {
-    port_list_item items[PORT_CONTENT_LIST_CAPACITY];
-    port_dword count; // items kept, the first PORT_CONTENT_LIST_CAPACITY in file-name order
+    port_list_item items[k_maximum_saved_items];
+    unsigned short order[k_maximum_saved_items]; // move indices instead of entire names and paths
+    port_dword count; // items kept, the first k_maximum_saved_items in file-name order
     port_dword seen;  // packages found
     char type_directory[PORT_STORAGE_PATH];
     char drop_directory[PORT_STORAGE_PATH]; // "" when the listing has none
@@ -1271,7 +1272,7 @@ static port_list_item *port_list_add(port_listing *listing, const char *name, in
     port_dword at = 0, end = listing->count;
     while (at < end) {
         const port_dword middle = at + (end - at) / 2;
-        const int order = port_compare_names_ignoring_case(listing->items[middle].name, name);
+        const int order = port_compare_names_ignoring_case(listing->items[listing->order[middle]].name, name);
         if (order == 0)
             return 0; // found before, in a place that comes first
         if (order < 0)
@@ -1280,14 +1281,16 @@ static port_list_item *port_list_add(port_listing *listing, const char *name, in
             end = middle;
     }
     listing->seen++;
-    if (listing->count == PORT_CONTENT_LIST_CAPACITY) {
-        if (at == PORT_CONTENT_LIST_CAPACITY)
+    port_dword slot = listing->count;
+    if (listing->count == k_maximum_saved_items) {
+        if (at == k_maximum_saved_items)
             return 0; // after every name kept
-        listing->count--; // the last name kept makes room
+        slot = listing->order[--listing->count]; // reuse the last name's storage
     }
     for (port_dword i = listing->count; i > at; i--)
-        listing->items[i] = listing->items[i - 1];
-    port_list_item *item = &listing->items[at];
+        listing->order[i] = listing->order[i - 1];
+    listing->order[at] = (unsigned short)slot;
+    port_list_item *item = &listing->items[slot];
     __builtin_memset(item->name, 0, sizeof(item->name));
     __builtin_memcpy(item->name, name, port_length(name) + 1);
     item->kind = (unsigned char)kind;
@@ -1479,7 +1482,7 @@ port_dword PORT_MS_ABI port_content_list(unsigned long long owner, port_dword ti
     if (result == PORT_ERROR_SUCCESS) {
         *total = listing->seen;
         for (port_dword i = first; i < listing->count && *count < capacity; i++) {
-            const port_list_item *item = &listing->items[i];
+            const port_list_item *item = &listing->items[listing->order[i]];
             port_content_package *package = &packages[(*count)++];
             __builtin_memset(package, 0, sizeof(*package));
             package->owner = owner;

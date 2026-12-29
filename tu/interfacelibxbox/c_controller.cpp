@@ -412,7 +412,7 @@ __forceinline void c_content_catalogue::initialize(long controller_index)
         bool bit2 = m_flags.test(_render_debug_info_open_content_items_bit);
         bool bit3 = m_flags.test(_render_debug_info_all_content_items_bit);
         content_catalogue_initialize(this, controller_index);
-        m_content_item_data_array = (s_data_array *)data_new_disconnected("content items", k_maximum_saved_items, sizeof(s_content_item), 0, &g_overlapped_allocation);
+        m_content_item_data_array = (s_data_array *)data_new_disconnected("content items", saved_item_limit(), sizeof(s_content_item), 0, &g_overlapped_allocation);
         m_flags.set(_render_debug_info_open_content_items_bit, bit2);
         m_flags.set(_render_debug_info_all_content_items_bit, bit3);
     }

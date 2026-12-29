@@ -9,6 +9,7 @@
 #include "../../sdk/kernel/forge_blf.h"
 #include "../../../include/saved_games/forge_files.h"
 #include "../../../include/saved_games/console_saved_content.h"
+#include "../../../include/saved_games/saved_item_limits.h"
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "Line %d: %s\n", __LINE__, #expr); exit(1); } } while (0)
 
@@ -158,9 +159,19 @@ static void check_console_files(void)
     CHECK(port_console_blf_inspect(file, sizeof(file), &layout));
     // Console saves keep stray bytes in the structure's tail padding, never after it.
     unsigned char padded[960] = {0};
-    memcpy(padded, file, sizeof(file));
+    for (unsigned int n = 0; n <= 3; ++n) {
+        memcpy(padded, file, 953);
+        memset(padded + 953, 0xff, 4);
+        CHECK(port_console_blf_inspect(padded, 953 + n, &layout));
+        CHECK(layout.end == 953 && layout.padding == n);
+        port_console_blf_convert(padded, &layout);
+        for (unsigned int i = 0; i < n; ++i)
+            CHECK(padded[953 + i] == 0);
+        CHECK(padded[953 + n] == 0xff); // leave the first byte outside the file alone
+    }
+    memcpy(padded, file, 953);
     memset(padded + 953, 0xff, 3);
-    CHECK(port_console_blf_inspect(padded, 954, &layout));
+    padded[956] = 0;
     CHECK(port_console_blf_inspect(padded, sizeof(padded), &layout) && layout.end == 953);
     padded[956] = 1;
     CHECK(!port_console_blf_inspect(padded, sizeof(padded), &layout));
@@ -236,23 +247,21 @@ static void list_imports(int delete_first)
     CHECK(deleted == delete_first);
 }
 
-// More saves than the console's 151: every one is listed once, in file-name order, from any position.
+// The first 2048 names must be stable across pages, even if another package is present.
 static void list_many(unsigned int expected)
 {
     static port_content_package items[256];
-    char last[PORT_CONTENT_FILE_NAME + 1] = "";
     unsigned int n, total, seen = 0;
     do {
         CHECK(!port_content_list(owner, title, 1, seen, items, 256, &n, &total) && total == expected);
         for (unsigned int i = 0; i < n; ++i) {
-            char name[PORT_CONTENT_FILE_NAME + 1] = "";
-            memcpy(name, items[i].file_name, PORT_CONTENT_FILE_NAME);
-            CHECK(strcmp(last, name) < 0);
-            strcpy(last, name);
+            char name[PORT_CONTENT_FILE_NAME + 1];
+            snprintf(name, sizeof(name), "slayer%08u", seen + i);
+            CHECK(!memcmp(name, items[i].file_name, strlen(name) + 1));
         }
         seen += n;
     } while (n);
-    CHECK(seen == expected);
+    CHECK(seen == (expected < k_maximum_saved_items ? expected : k_maximum_saved_items));
 }
 
 int main(int argc, char **argv)

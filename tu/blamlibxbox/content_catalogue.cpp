@@ -348,7 +348,7 @@ void c_content_catalogue::content_enumeration_success(_XCONTENT_DATA *xcontent_d
             data_disconnect(m_content_item_data_array);
     } else {
         m_content_item_data_array = (s_data_array *)data_new_disconnected(
-            "content items", k_maximum_saved_items, sizeof(s_content_item), 0, &g_overlapped_allocation);
+            "content items", saved_item_limit(), sizeof(s_content_item), 0, &g_overlapped_allocation);
     }
     if (content_catalogue_has_storage_device(this) && m_content_item_data_array != 0) {
         long total_count = user_content_item_count + dlc_content_item_count;
@@ -374,12 +374,12 @@ void c_content_catalogue::content_enumeration_success(_XCONTENT_DATA *xcontent_d
                 // TU2: only items that were created are marked in use; unrecognised containers stay free
                 item->identifier = created ? -1 : 0;
             }
-            long remaining_count = k_maximum_saved_items - total_count;
+            long remaining_count = saved_item_limit() - total_count;
             if (remaining_count > 0)
                 memset(&m_content_item_array[total_count], 0, remaining_count * sizeof(s_content_item));
         }
         if (m_content_item_data_array != 0)
-            ::data_connect(m_content_item_data_array, k_maximum_saved_items, (void *)(m_content_item_array));
+            ::data_connect(m_content_item_data_array, saved_item_limit(), (void *)(m_content_item_array));
     }
     ++g_saved_game_personal_storage_generation;
 }

@@ -319,7 +319,12 @@ bool c_gui_saved_film_category_datasource::get_string_id_value(long element_hand
 }
 
 c_gui_saved_film_subitem_datasource::c_gui_saved_film_subitem_datasource(int controller_index,
-    int category) : c_gui_ordered_data(), m_saved_film_count(0),m_category(category),m_controller_index(controller_index),m_enumeration_complete(false) {}
+    int category) : c_gui_ordered_data(), m_saved_film_count(0),m_category(category),m_controller_index(controller_index),m_enumeration_complete(false)
+{
+#if defined(HALO3_64BIT) && (!defined(_XBOX) || defined(__clang__))
+    m_saved_films.initialize(0);
+#endif
+}
 
 // 0x4eed78
 bool c_gui_saved_film_subitem_datasource::get_integer_value(long element_handle, long value_name, long *value)

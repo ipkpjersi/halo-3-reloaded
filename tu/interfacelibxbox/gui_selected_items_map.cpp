@@ -493,8 +493,8 @@ bool c_gui_map_subitem_selectable_item_datasource::initialize(long name, e_map_i
     m_enumeration_map_id = map_id;
     m_map_count = 0;
     m_controller_index = controller_index;
-#if !defined(_XBOX) || defined(__clang__)
-    if (SAVED_ITEM_LIST_CAPACITY(m_maps) == 0)
+#if defined(HALO3_64BIT) && (!defined(_XBOX) || defined(__clang__))
+    if (!m_maps.initialize(map_id == -1 ? 0 : 1))
         return false;
 #endif
     bool success = true;

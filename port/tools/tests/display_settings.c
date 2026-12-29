@@ -483,6 +483,31 @@ static int check_unavailable(void)
     return 0;
 }
 
+static int check_expanded_saves(void)
+{
+    int count;
+    const port_settings_category *categories = port_settings_categories(&count);
+    CHECK(!port_config_expanded_saves() && !port_config_live(PORT_SETTING_EXPANDED_SAVES));
+    for (int c = 0; c < count; ++c) {
+        for (int r = 0; r < categories[c].row_count; ++r) {
+            if (categories[c].rows[r].setting != PORT_SETTING_EXPANDED_SAVES)
+                continue;
+            CHECK(!strcmp(categories[c].title, "Gameplay / HUD"));
+            CHECK(port_settings_change(c, r, 1) && !port_config_expanded_saves());
+            CHECK(port_config_restart_pending(PORT_SETTING_EXPANDED_SAVES));
+            memset(&g_config, 0, sizeof(g_config));
+            port_config_init();
+            CHECK(port_config_expanded_saves());
+            CHECK(port_settings_change(c, r, -1) && port_config_expanded_saves());
+            memset(&g_config, 0, sizeof(g_config));
+            port_config_init();
+            CHECK(!port_config_expanded_saves());
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int check_main_menu_scene(void)
 {
     const int display = PORT_DISPLAY_CATEGORY, scene = find_row(PORT_SETTING_MAIN_MENU_SCENE);
@@ -515,6 +540,7 @@ int main(void)
     CHECK(!check_every_setting());
     CHECK(!check_unavailable());
     CHECK(!check_main_menu_scene());
+    CHECK(!check_expanded_saves());
     const int light = find_row(PORT_DISPLAY_BRIGHTNESS), subs = find_row(PORT_DISPLAY_SUBTITLES);
     const int resolution = find_row(PORT_SETTING_RESOLUTION), scale = find_row(PORT_SETTING_RES_SCALE);
     CHECK(light >= 0 && subs >= 0 && resolution >= 0 && scale == resolution + 1);

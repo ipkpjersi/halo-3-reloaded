@@ -201,10 +201,11 @@ static int console_blf_scan(const unsigned char *file, unsigned int size, port_c
             found.footer = at;
             found.end = at + length;
             // The console saved a variant as a C++ structure and never cleared its tail padding.
-            unsigned int data_end = found.end;
-            if (!found.screenshot)
-                data_end = (data_end + 3) & ~3u;
-            for (unsigned int i = data_end; i < size; ++i)
+            if (!found.screenshot) {
+                const unsigned int alignment = (0u - found.end) & 3u;
+                found.padding = size - found.end < alignment ? size - found.end : alignment;
+            }
+            for (unsigned int i = found.end + found.padding; i < size; ++i)
                 if (file[i])
                     return 0;
             *layout = found;
@@ -247,7 +248,7 @@ void PORT_MS_ABI port_console_blf_convert(unsigned char *file, const port_consol
     const unsigned int length = 17;
     __builtin_memcpy(footer + 4, &length, 4);
     __builtin_memcpy(footer + 12, &layout->footer, 4);
-    __builtin_memset(footer + 16, 0, layout->end - layout->footer - 16);
+    __builtin_memset(footer + 16, 0, layout->end + layout->padding - layout->footer - 16);
 }
 
 static int finite_values(const unsigned char *p, int count)

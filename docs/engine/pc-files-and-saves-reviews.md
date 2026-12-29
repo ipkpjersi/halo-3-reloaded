@@ -38,7 +38,7 @@ The Linux and macOS versions do two extra things. They also push the folder itse
 
 On the console, each saved film, game type, map or download is a package on the hard drive. The port keeps each package as a folder, sorted by owner, game and kind. A small header file beside it holds the full name shown in the menus. Opening a package makes its folder appear to the game as a drive. Creating, opening, listing and deleting answer the way the console does.
 
-The port shows one storage device, called the hard drive. At most 256 packages of one kind are kept in a list, in name order. Odd characters in names are written in a coded form, so that every system can store them.
+The port shows one storage device, called the hard drive. It lists up to 2,048 packages per owner and content type in name order. The game requests up to 151 items per profile by default, or 2,048 with Expanded Save Catalogue enabled. Odd characters in names are written in a coded form so that every system can store them.
 
 ### Finding and installing map packs
 
