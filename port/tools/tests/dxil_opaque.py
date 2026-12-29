@@ -69,7 +69,12 @@ static void shared_loop_exit() {
     }
     auto loop = translate_hlsl(&c, &p, true);
     assert(!loop.error.n && !str_contains(loop.text, "xe_pc") && str_contains(loop.text, "[loop]"));
-    assert(str_contains(translate_hlsl(&c, &p).text, "switch (xe_pc)"));
+    auto legacy = translate_hlsl(&c, &p);
+    assert(str_contains(legacy.text, "switch (xe_pc)"));
+    assert(str_contains(loop.text, "uint4 words = bits;") && !str_contains(loop.text, "p2101010"));
+    assert(str_contains(legacy.text, "p2101010"));
+    assert(write_entire_file(S("pack-dxil.hlsl"), loop.text));
+    assert(write_entire_file(S("pack-reference.hlsl"), legacy.text));
     p.cf[5].address = 10; // exits the loop
     assert(str_contains(translate_hlsl(&c, &p, true).text, "switch (xe_pc)"));
     p.cf[5].address = 9;
@@ -262,6 +267,34 @@ int main() {
 """
 
 
+def check_packing(tmp):
+    # Specialise each packer for every legal format and an arbitrary input.
+    # Require DXC to simplify the XOR of all four packed words to zero,
+    # including lanes a later endian permutation can move to the first word.
+    code = ["RWByteAddressBuffer result : register(u0);",
+            "cbuffer Inputs : register(b0) { float4 value; };"]
+    for variant in ("reference", "dxil"):
+        body = (tmp / f"pack-{variant}.hlsl").read_text()
+        begin = body.index("uint4 bits = asuint(vv);")
+        end = body.index("uint e32 = (endian", begin)
+        code += [f"uint4 pack_{variant}(uint format, uint numfmt, float4 vv) {{",
+                 body[begin:end], "return words;", "}"]
+    code += ["[numthreads(1,1,1)] void main() {"]
+    n = 0
+    for fmt in (6, 7, 25, 26, 31, 32, 36, 37, 38):
+        for mode in range(4 if fmt < 31 else 1):
+            args = f"({fmt}u, {mode}u, value)"
+            code.append(f"result.Store4({n * 16}, pack_reference{args} ^ pack_dxil{args});")
+            n += 1
+    (tmp / "packer.hlsl").write_text("\n".join(code + ["}"]))
+    subprocess.run(["dxc", "-T", "cs_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
+                    "-Fo", "packer.dxil", "-Fc", "packer.asm", "packer.hlsl"], cwd=tmp, check=True)
+    body = (tmp / "packer.asm").read_text().split("define void @main()")[1].split("ret void")[0]
+    stores = [line for line in body.splitlines() if "call void @dx.op.bufferStore" in line]
+    assert len(stores) == n
+    assert all("i32 0, i32 0, i32 0, i32 0, i8 15" in s for s in stores)
+
+
 def main():
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
@@ -276,6 +309,7 @@ def main():
                         "-fno-rtti", "-I", src, "test.cpp", *sorted(src.glob("*.cpp")), "-o", exe],
                        cwd=tmp, check=True)
         subprocess.run([exe], cwd=tmp, check=True)
+        check_packing(tmp)
         for name in ("tested", "opaque", "sample", "offset", "product", "paired"):
             subprocess.run(["dxc", "-T", "ps_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
                             "-Fo", name + ".dxil", "-Fc", name + ".asm", name + ".hlsl"], cwd=tmp, check=True)

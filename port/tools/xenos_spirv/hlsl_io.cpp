@@ -807,6 +807,46 @@ static void hl_pack_fixed(Buf *s, const char *name, const char *v, const u32 wid
     }
 }
 
+// Each update writes several fields, with one packing format per field.
+// Choose the scale and rounding once for all four channels. Float fields
+// bypass fixed-point conversion entirely. Leave unselected words intact:
+// the 64/128-bit byte orders can move them into the first word.
+static void hl_dxil_export_words(Buf *s) {
+    s->str(R"hlsl(        uint4 words = bits;
+        [branch] if (format <= 26u) {
+            float4 c = select(isnan(vv), (float4)0.0, vv);
+            float4 umax = format == 6u ? (float4)255.0 :
+                          format == 7u ? float4(1023.0, 1023.0, 1023.0, 3.0) : (float4)65535.0;
+            float4 smax = (umax - 1.0) * 0.5;
+            uint4 q;
+            [branch] if (numfmt == 0u) {
+                q = uint4(clamp(c, 0.0, 1.0) * umax + 0.5);
+            } else if (numfmt == 1u) {
+                float4 sc = clamp(c, -1.0, 1.0) * smax;
+                q = asuint(int4(sc + select(sc >= 0.0, (float4)0.5, (float4)-0.5)));
+            } else if (numfmt == 2u) {
+                q = uint4(clamp(c + 0.5, (float4)0.0, umax));
+            } else {
+                float4 sr = c + select(c >= 0.0, (float4)0.5, (float4)-0.5);
+                q = asuint(int4(clamp(sr, -smax - 1.0, smax)));
+            }
+            q &= uint4(umax);
+            if (format == 6u) {
+                words.x = q.x | (q.y << 8u) | (q.z << 16u) | (q.w << 24u);
+            } else if (format == 7u) {
+                words.x = q.x | (q.y << 10u) | (q.z << 20u) | (q.w << 30u);
+            } else {
+                words.x = q.x | (q.y << 16u);
+                if (format == 26u) words.y = q.z | (q.w << 16u);
+            }
+        } else if (format == 31u || format == 32u) {
+            uint4 halves = f32tof16(vv);
+            words.x = halves.x | (halves.y << 16u);
+            if (format == 32u) words.y = halves.z | (halves.w << 16u);
+        }
+)hlsl");
+}
+
 // void xe_memexport_store(uint4 eA, float4 value, uint element): as memexport_store_fn, writing through the raw UAV
 // of the matched XeSystem.memexport entry (entry e -> u{e} space2 at byte offset entry.z + dwords * 4)
 static void hl_memexport_store_fn(H *h) {
@@ -841,18 +881,22 @@ static void hl_memexport_store_fn(H *h) {
     for (u32 kf : known_formats) sb_fmt(s, "\tknown = known || (format == %du);\n", kf);
     s->str("\tgo = go && known;\n\t[branch] if (go) {\n");
     s->str("\t\tfloat4 vv = swap_rb ? v.zyxw : v;\n\t\tuint4 bits = asuint(vv);\n");
-    s->str("\t\tuint h01 = f32tof16(vv.x) | (f32tof16(vv.y) << 16u);\n\t\tuint h23 = f32tof16(vv.z) | (f32tof16(vv.w) << 16u);\n");
-    static const u32 w8888[4] = {8, 8, 8, 8}, w2101010[4] = {10, 10, 10, 2}, w1616[4] = {16, 16, 0, 0};
-    hl_pack_fixed(s, "p8888", "vv", w8888);
-    hl_pack_fixed(s, "p2101010", "vv", w2101010);
-    hl_pack_fixed(s, "p1616", "vv", w1616);
-    hl_pack_fixed(s, "p1616b", "vv.zwxy", w1616);
-    s->str("\t\tuint w0 = bits.x;\n");
-    s->str("\t\tw0 = (format == 6u) ? p8888 : w0;\n\t\tw0 = (format == 7u) ? p2101010 : w0;\n");
-    s->str("\t\tw0 = (format == 25u) ? p1616 : w0;\n\t\tw0 = (format == 26u) ? p1616 : w0;\n");
-    s->str("\t\tw0 = (format == 31u) ? h01 : w0;\n\t\tw0 = (format == 32u) ? h01 : w0;\n");
-    s->str("\t\tuint w1 = (format == 26u) ? p1616b : bits.y;\n\t\tw1 = (format == 32u) ? h23 : w1;\n");
-    s->str("\t\tuint4 words = uint4(w0, w1, bits.z, bits.w);\n");
+    if (h->dxil && h->model == Model_Compute) {
+        hl_dxil_export_words(s);
+    } else {
+        s->str("\t\tuint h01 = f32tof16(vv.x) | (f32tof16(vv.y) << 16u);\n\t\tuint h23 = f32tof16(vv.z) | (f32tof16(vv.w) << 16u);\n");
+        static const u32 w8888[4] = {8, 8, 8, 8}, w2101010[4] = {10, 10, 10, 2}, w1616[4] = {16, 16, 0, 0};
+        hl_pack_fixed(s, "p8888", "vv", w8888);
+        hl_pack_fixed(s, "p2101010", "vv", w2101010);
+        hl_pack_fixed(s, "p1616", "vv", w1616);
+        hl_pack_fixed(s, "p1616b", "vv.zwxy", w1616);
+        s->str("\t\tuint w0 = bits.x;\n");
+        s->str("\t\tw0 = (format == 6u) ? p8888 : w0;\n\t\tw0 = (format == 7u) ? p2101010 : w0;\n");
+        s->str("\t\tw0 = (format == 25u) ? p1616 : w0;\n\t\tw0 = (format == 26u) ? p1616 : w0;\n");
+        s->str("\t\tw0 = (format == 31u) ? h01 : w0;\n\t\tw0 = (format == 32u) ? h01 : w0;\n");
+        s->str("\t\tuint w1 = (format == 26u) ? p1616b : bits.y;\n\t\tw1 = (format == 32u) ? h23 : w1;\n");
+        s->str("\t\tuint4 words = uint4(w0, w1, bits.z, bits.w);\n");
+    }
     // Endian128: 0-3 per dword, 4 8in64 (dword pairs swapped), 5 8in128 (dwords reversed)
     s->str("\t\tuint e32 = (endian >= 4u) ? 2u : endian;\n\t\twords = xe_endian_swap(words, e32);\n");
     s->str("\t\tuint4 pair = words.yxwz;\n\t\tuint4 rev = words.wzyx;\n");
