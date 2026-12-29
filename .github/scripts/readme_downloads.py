@@ -25,6 +25,7 @@ PACKAGES = (
     ("Halo3-x86_64.flatpak", "linux-flatpak", "Linux · Flatpak"),
     ("Halo3-macos-arm64.dmg", "macos-arm64", "macOS · Apple silicon"),
     ("Halo3-macos-x86_64.dmg", "macos-intel", "macOS · Intel"),
+    ("Halo3-Reloaded-Android-arm64.apk", "android-arm64", "Android · ARM64 APK"),
 )
 
 
