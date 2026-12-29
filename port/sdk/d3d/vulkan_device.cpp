@@ -2018,15 +2018,9 @@ int record_poll_query(const void *key, uint32_t *samples)
 
 void record_start()
 {
-    if (g_vk) {
-        const char *setting = getenv("HALO3_VK_THREAD");
-        if (setting && strcmp(setting, "0") == 0) return;
-    } else {
-        // Exercise the same single-writer command stream on the offline DX12 probe.
-        const char *setting = getenv("HALO3_DX12_RECORD");
-        if (g_gpu->caps.kind != k_gpu_backend_d3d12 || !setting || strcmp(setting, "1") != 0 ||
-            !getenv("HALO3_PROBE_MAP")) return;
-    }
+    if (!g_vk && g_gpu->caps.kind != k_gpu_backend_d3d12) return;
+    const char *setting = getenv(g_vk ? "HALO3_VK_THREAD" : "HALO3_DX12_RECORD");
+    if (setting && strcmp(setting, "0") == 0) return;
     g_record.monitor = port_gpu_monitor_create();
     g_record.slabs[0] = (uint8_t *)malloc(k_record_slab_size);
     g_record.slabs[1] = (uint8_t *)malloc(k_record_slab_size);
@@ -18689,9 +18683,31 @@ static void trace_xe_layout(s_draw_geometry draw, const s_shader_entry &vs, cons
 // Raw guest filters can map to the same native sampler after an anisotropy
 // override. Inspect the bindings already in the cache without requesting new
 // descriptors or changing the resolve path for the frame being measured.
-static void trace_shared_samples(s_draw_geometry draw, const s_shader_entry *ps, uint32_t flags)
+static void trace_shared_samples(s_draw_geometry draw, const s_shader_entry *ps, uint32_t flags,
+                                 uint32_t linear_gamma_mask)
 {
     const auto &a = draw->samplers[0], &b = draw->samplers[2];
+    if (ps && draw->state.alpha_test_enable && g_gpu->caps.kind == k_gpu_backend_d3d12) {
+        const auto &rs = draw->state;
+        char line[512];
+        size_t used = snprintf(line, sizeof(line),
+            "cutout: ps %08x%08x test %u/%u depth %u/%u/%u stencil %u/%u/%u/%u/%u/%u/%u/%u "
+            "write %x/%x blend %x/%x flags %x",
+            ps->hash_hi, ps->hash_lo, rs.alpha_func, rs.alpha_ref, rs.z_enable, rs.z_write_enable, rs.z_func,
+            rs.stencil_enable, rs.stencil_func, rs.stencil_ref, rs.stencil_mask, rs.stencil_write_mask,
+            rs.stencil_fail, rs.stencil_z_fail, rs.stencil_pass, rs.color_write_enable[0], rs.color_write_enable[1],
+            rs.blend_control[0], rs.blend_control[1], flags);
+        for (uint32_t i = 0; i <= 10; ++i) {
+            const auto &s = draw->samplers[i];
+            if (!s.bound || (i > 2 && i != 10)) continue;
+            uint32_t d[4];
+            xe_fetch_derive(s.texture.source.fetch_constant, d);
+            used += snprintf(line + used, sizeof(line) - used, " t%u=%x/%08x/%x", i,
+                             (linear_gamma_mask & (1u << i)) ? 0 : d[0], d[1], s.texture.source.fetch_constant[2]);
+        }
+        snprintf(line + used, sizeof(line) - used, "\n");
+        port_write_error(line);
+    }
     if (!ps || !a.bound || !b.bound)
         return;
     const auto &x = g_xe_slot_cache[0], &y = g_xe_slot_cache[2];
@@ -19091,7 +19107,7 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
     if (primitive_type == PORT_VK_PT_RECTLIST && !indexed && !start && count == 3)
         bloom.target = bloom_overwrite(draw, vs_entry, ps_entry, slots);
     if (g_presented == g_bloom_trace_frame) {
-        trace_shared_samples(draw, ps_entry, textures.sample_flags);
+        trace_shared_samples(draw, ps_entry, textures.sample_flags, linear_gamma_mask);
         trace_bloom_draw(draw, vs_entry, ps_entry, slots, primitive_type, indexed, start, count, bloom.target != nullptr);
     }
     if (bloom.target)
