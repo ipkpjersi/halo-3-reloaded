@@ -618,16 +618,41 @@ Sw_Token H::sw_loop_begin(Cf *cf) {
     indent -= 1;
     hl_line(this, "} else {");
     indent += 1;
+    // The campaign displacement program commonly takes six samples.
+    // A fixed trip count lets DXC issue the independent texture reads
+    // together, retaining the guest predicate and accumulation order.
+    if (snapshot_alpha && !displacement_loop) {
+        displacement_loop = true;
+        hl_open(this, "[branch] if (xe_lc.x == 6u && xe_fetch_derived[1].x == 0u && asfloat(xe_fetch_derived[1].z) != 0.0) {");
+        hl_line(this, "const bool xe_linear_blur = true;");
+        hl_line(this, "xe_lc.x = 6u;");
+        hl_open(this, "[unroll] for (uint tap = 0; tap < 6u; ++tap) {");
+        return Sw_Token{{(u32)body.len()}};
+    }
     hl_open(this, "[loop] while (true) {");
     return {};
 }
 
 // loop_end: the dispatcher's decision continues the loop with the counter and aL stepped, or leaves it popping both
-void H::sw_loop_end(Cf *cf, Sw_Token) {
+void H::sw_loop_end(Cf *cf, Sw_Token token) {
     Str old_lc, count, cont, old_al;
     hl_loop_end_test(this, cf, &old_lc, &count, &cont, &old_al);
     hl_line(this, "if (!%s) break;", cont);
     hl_loop_step(this, cf, old_lc, count, old_al);
+    if (token.v[0]) {
+        // The same guest program handles other counts, gamma textures
+        // and older hosts that did not supply the texel correction.
+        displacement_loop = false;
+        const Str iteration = str_clone(str_from(body.view(), token.v[0]));
+        hl_close(this);
+        hl_close(this);
+        hl_open(this, "else {");
+        hl_line(this, "const bool xe_linear_blur = false;");
+        hl_open(this, "[loop] while (true) {");
+        body.str(iteration);
+        free((void *)iteration.p);
+        hl_close(this);
+    }
     hl_close(this);
     Str lc2 = hl_tmp(this, "uint4", "xe_lc");
     Str al2 = hl_tmp(this, "int4", "xe_aL");

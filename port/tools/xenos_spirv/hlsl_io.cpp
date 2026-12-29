@@ -815,6 +815,8 @@ static Str hl_fetch_gamma(H *h, u32 fc, u32 swizzle, Str r) {
     hl_pwl_gamma_fn(h);
     Str m = hl_tmp(h, "uint", h->dxil && used != 15 ? tfmt("xe_fetch_derived[%d].x & %s", fc, hl_ulit(used))
                                                    : tfmt("xe_fetch_derived[%d].x", fc));
+    if (h->displacement_loop && fc == 1)
+        m = hl_tmp(h, "uint", tfmt("xe_linear_blur ? 0u : %s", m));
     Str mask = hl_tmp(h, "bool4", tfmt("(uint4(%s, %s, %s, %s) & uint4(1u, 2u, 4u, 8u)) != 0u", m, m, m, m));
     return hl_tmp(h, "float4", tfmt("select(%s, xe_pwl_gamma_to_linear(%s), %s)", mask, r, r));
 }
@@ -854,7 +856,10 @@ static HV3 hl_fetch_coords(H *h, Texture_Fetch *f, HV3 c, HV3 sizes, int n) {
         const bool plain = !f->unnormalized && !offs[0] && !offs[1];
         Str scale = hl_tmp(h, "float2", tfmt("asfloat(xe_fetch_derived[%d].zw)", f->const_index));
         cached = hl_tmp(h, "float2", tfmt("float2(%s, %s)", c.v[0], c.v[1]));
-        hl_open(h, "[branch] if (%s.x %s 0.0) {", scale, plain ? "!=" : ">");
+        if (h->displacement_loop && plain && f->const_index == 1)
+            hl_open(h, "[branch] if (xe_linear_blur || %s.x != 0.0) {", scale);
+        else
+            hl_open(h, "[branch] if (%s.x %s 0.0) {", scale, plain ? "!=" : ">");
         if (plain) {
             hl_line(h, "%s += (%s.x > 0.0) ? %s * %s : -%s;", cached, scale, scale, hl_flit(TEXEL_EPSILON), scale);
         } else {
