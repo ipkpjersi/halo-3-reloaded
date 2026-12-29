@@ -244,7 +244,13 @@ void render_view_compute_window_bounds(long player_window_index, long player_win
         return;
     }
     rectangle2d safe_bounds;
+#if !defined(_XBOX) || defined(__clang__)
+    // The views of a split screen reach the display's edges, so their margins are the display's, not those of its centred
+    // 16:9 frame, which would move the aim point of a view on one side far off its middle.
+    rasterizer_get_view_title_safe_pixel_bounds(&safe_bounds, widescreen && player_window_count > 1);
+#else
     rasterizer_get_view_title_safe_pixel_bounds(&safe_bounds, widescreen && view->render_target_resolution == c_rasterizer::_res_half_width);
+#endif
     render_cameras_calculate_safe_bounds(out_window_pixel_bounds, &safe_bounds, out_window_title_safe_pixel_bounds);
 }
 
