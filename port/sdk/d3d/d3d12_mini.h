@@ -825,6 +825,7 @@ struct D3D12_VIEWPORT {
 };
 
 typedef RECT D3D12_RECT;
+struct D3D12_DISCARD_REGION;
 
 struct ID3D12Resource;
 struct ID3D12RootSignature;
@@ -1465,7 +1466,7 @@ struct ID3D12GraphicsCommandListVtbl {
                                                     UINT rect_count, const D3D12_RECT *rects);
     d3d12_unused_method ClearUnorderedAccessViewUint;
     d3d12_unused_method ClearUnorderedAccessViewFloat;
-    d3d12_unused_method DiscardResource;
+    void(D3D12_MINI_STDCALL *DiscardResource)(GCL *This, ID3D12Resource *resource, const D3D12_DISCARD_REGION *region);
     void(D3D12_MINI_STDCALL *BeginQuery)(GCL *This, ID3D12QueryHeap *heap, D3D12_QUERY_TYPE type, UINT index);
     void(D3D12_MINI_STDCALL *EndQuery)(GCL *This, ID3D12QueryHeap *heap, D3D12_QUERY_TYPE type, UINT index);
     void(D3D12_MINI_STDCALL *ResolveQueryData)(GCL *This, ID3D12QueryHeap *heap, D3D12_QUERY_TYPE type, UINT first,
