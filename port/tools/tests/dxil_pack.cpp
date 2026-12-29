@@ -109,6 +109,13 @@ int main()
         }
     };
     check(true); // no extension
+    f.ps.flags = k_shader_pack_xenos_zero_alpha | (3u << 16);
+    check(true);
+    f.ps.flags = k_shader_pack_xenos_zero_alpha | (4u << 16);
+    check(false);
+    f.ps.flags = k_shader_pack_xenos_zero_alpha;
+    check(false);
+    f.ps.flags = 0;
     memcpy(f.extension, "OPA1", 4);
     f.extension[1] = 1;
     f.extension[2] = 3;

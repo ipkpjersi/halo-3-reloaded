@@ -26,6 +26,7 @@ struct H {
     Str mask_pixel_position, mask_pixel_scale;
     bool dxil; // DXBC and GLSL consume the original HLSL patterns.
     bool foliage_albedo;
+    bool zero_alpha;
     bool particle_layout;
     bool particle_address;
     const xe_mesh_layout::declaration *mesh;

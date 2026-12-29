@@ -17235,6 +17235,16 @@ void xe_direct_cutout(const s_shader_pack_xenos *ps, s_gpu_graphics_state &state
         b.enable = 0;
 }
 
+uint32_t xe_pixel_module(const s_shader_pack_xenos *ps, const s_gpu_graphics_state &state)
+{
+    if (!ps) return SHADER_PACK_NOT_FOUND;
+    const auto &blend = state.blend[0];
+    if ((ps->flags & k_shader_pack_xenos_zero_alpha) && state.fragcoord_offset[0] &&
+        !blend.enable && blend.src_alpha == k_gpu_blend_constant_alpha && state.blend_constants[3] == 0.0f)
+        return ps->flags >> 16;
+    return ps->module_index;
+}
+
 // The usual layout uses the existing portable keys. Record mismatches in
 // the second unused tile offset so both pipelines can coexist for one VS.
 uint32_t xe_vertex_module(const s_shader_pack_xenos &vs, const s_gpu_graphics_state &state)
@@ -17272,7 +17282,7 @@ void xe_queue_replay(s_xe_pipeline_key key, bool monolithic)
     job->next = *head;
     *head = g_xe_replay.count;
     job->vertex_module = xe_vertex_module(vs, key.state);
-    job->pixel_module = key.pixel != SHADER_PACK_NOT_FOUND ? ps.module_index : SHADER_PACK_NOT_FOUND;
+    job->pixel_module = xe_pixel_module(key.pixel != SHADER_PACK_NOT_FOUND ? &ps : nullptr, key.state);
     if (g_xe_libraries_on)
         xe_pipeline_parts(key.kind, job->vertex_module, job->pixel_module, key.extra, key.state, job->parts);
 }
@@ -17852,7 +17862,7 @@ s_gpu_pipeline *xe_pipeline_found(uint32_t index, uint32_t kind, const s_shader_
         bool pending = false;
         e.pipeline = g_xe_libraries_on ? xe_pipeline_link(kind, vs, ps, extra, state, &pending)
                                        : xe_pipeline_monolithic(kind, xe_vertex_module(*vs, state),
-                                             ps != 0 ? ps->module_index : SHADER_PACK_NOT_FOUND, extra, state);
+                                             xe_pixel_module(ps, state), extra, state);
         if (pending)
             e.trims = trims; // HALO3_PIPELINE_ASYNC: its parts are not compiled yet; asked again by the next draw
         if (e.pipeline == 0) {
@@ -17914,7 +17924,7 @@ s_gpu_pipeline *xe_pipeline(uint32_t kind, const s_shader_pack_xenos *vs, const 
         if (pending)
             return 0;
     } else if (defer && !g_xe_libraries_on) {
-        pipeline = xe_pipeline_async(key, hash, xe_vertex_module(*vs, state), ps != 0 ? ps->module_index : SHADER_PACK_NOT_FOUND,
+        pipeline = xe_pipeline_async(key, hash, xe_vertex_module(*vs, state), xe_pixel_module(ps, state),
                                      &pending);
         if (pending)
             return 0;
@@ -17922,7 +17932,7 @@ s_gpu_pipeline *xe_pipeline(uint32_t kind, const s_shader_pack_xenos *vs, const 
     if (pipeline == 0) {
         pipeline = g_xe_libraries_on ? xe_pipeline_link(kind, vs, ps, extra, state, &pending)
                                     : xe_pipeline_monolithic(kind, xe_vertex_module(*vs, state),
-                                          ps != 0 ? ps->module_index : SHADER_PACK_NOT_FOUND, extra, state);
+                                          xe_pixel_module(ps, state), extra, state);
         if (pending)
             return 0; // HALO3_PIPELINE_ASYNC: skipped until its shader parts are compiled
         pipeline_stats_end(started);
@@ -17930,7 +17940,7 @@ s_gpu_pipeline *xe_pipeline(uint32_t kind, const s_shader_pack_xenos *vs, const 
     if (trace_start) {
         const double elapsed = frame_stats_ms(trace_start, frame_stats_now());
         if (elapsed >= 2.0 || g_trace_pipeline_keys) {
-            const uint32_t pixel = !ps ? SHADER_PACK_NOT_FOUND : state.fragcoord_offset[0] ? ps->module_index :
+            const uint32_t pixel = !ps ? SHADER_PACK_NOT_FOUND : state.fragcoord_offset[0] ? xe_pixel_module(ps, state) :
                                    shader_pack_opaque_pixel_module(g_pack, ps->module_index);
             char text[176];
             snprintf(text, sizeof(text), "ftrace graphics: frame %u key %08x seed %u vs %u ps %u first use %.3f ms\n",
@@ -19218,9 +19228,6 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
     // already include it. A change in origin invalidates the cached block.
     const uint32_t vertex_bias = !g_gpu->caps.vertex_id_excludes_base_vertex ? 0u :
                                  indexed ? (uint32_t)base_vertex : quads || fan ? 0u : start;
-    const auto &blend = graphics.state.blend[0];
-    if (!blend.enable && blend.src_alpha == k_gpu_blend_constant_alpha && graphics.state.blend_constants[3] == 0.0f)
-        textures.sample_flags |= XE_SYS_FLAG_ZERO_ALPHA;
     if (draw->clip_plane_enable == 0 && primitive_type != PORT_VK_PT_POINTLIST) {
         sys_ptr = xe_system_fill_cached(draw.packet, &sys_gen, vertex_bias, textures.sample_flags);
     } else {

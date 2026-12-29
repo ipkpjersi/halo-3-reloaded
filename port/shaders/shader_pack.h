@@ -541,7 +541,7 @@ enum e_shader_pack_xenos_flags {
     k_shader_pack_xenos_particle_layout_v1 = 512, /* optional checked DXIL update module in flags[31:16] */
     k_shader_pack_xenos_mesh_layout_v1 = 1024, /* checked DXIL vertex module in flags[31:16] */
     k_shader_pack_xenos_mesh_layout_no_clip = 2048, /* direct draws without enabled clip planes only */
-    k_shader_pack_xenos_zero_alpha = 4096, /* DXIL supports XE_SYS_FLAG_ZERO_ALPHA after the alpha test */
+    k_shader_pack_xenos_zero_alpha = 4096, /* DXIL variant in flags[31:16] writes zero after the alpha test */
 };
 
 struct s_shader_pack_file_xenos {

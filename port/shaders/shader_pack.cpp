@@ -315,7 +315,9 @@ bool validate_v3(s_shader_pack *pack, uint32_t version)
             return fail("shader pack: bad xenos entry");
         if ((x.flags & k_shader_pack_xenos_zero_alpha) &&
             (pack->module_format != SHADER_PACK_MODULE_FORMAT_DXIL || x.stage != k_shader_pack_stage_pixel ||
-             x.model != k_shader_pack_xenos_fragment || !(x.color_outputs & 1u)))
+             x.model != k_shader_pack_xenos_fragment || !(x.color_outputs & 1u) ||
+             (x.flags >> 16) <= pack->root_signature_module || (x.flags >> 16) >= h->module_count ||
+             (x.flags >> 16) == x.module_index))
             return fail("shader pack: invalid zero-alpha specialization");
         if (x.flags & (k_shader_pack_xenos_mesh_layout_v1 | k_shader_pack_xenos_mesh_layout_no_clip)) {
             if ((x.flags & k_shader_pack_xenos_mesh_layout_v1) && (x.flags & k_shader_pack_xenos_mesh_layout_no_clip))

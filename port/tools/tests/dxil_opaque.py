@@ -258,13 +258,14 @@ int main() {
     assert(!str_contains(translate_hlsl(&c, &p).text, "xe_fetch_derived[0].zw"));
     auto sample = translate_hlsl(&c, &p, true);
     assert(!sample.error.n && write_entire_file(S("sample.hlsl"), sample.opaque_text));
-    const char *zero = "if ((xe_alpha_test.z & 4u) != 0u) xe_out.oC0.w = 0.0;";
-    assert(!sample.meta.zero_alpha && !str_contains(sample.text, zero));
+    const char *zero = "xe_out.oC0.w = 0.0;";
+    assert(!sample.layout_text.n && !str_contains(sample.text, zero));
     for (auto hash : {0x7bcdaa495e6914d5ull, 0xa7d978f08a6f13f8ull, 0xef37fa07505be607ull}) {
         auto cutout = translate_hlsl(&c, &p, true, hash);
-        assert(cutout.meta.zero_alpha && str_contains(cutout.text, zero));
-        assert(str_contains(cutout.text, "discard;") && str_index(cutout.text, "discard;") < str_index(cutout.text, zero));
-        assert(!translate_hlsl(&c, &p, false, hash).meta.zero_alpha);
+        assert(str_eq(cutout.text, sample.text) && str_eq(cutout.opaque_text, sample.opaque_text));
+        assert(str_contains(cutout.layout_text, zero) && str_contains(cutout.layout_text, "discard;"));
+        assert(str_index(cutout.layout_text, "discard;") < str_index(cutout.layout_text, zero));
+        assert(!translate_hlsl(&c, &p, false, hash).layout_text.n);
     }
     p.instrs[0].tf.offset_x = -3;
     p.instrs[0].tf.unnormalized = true;

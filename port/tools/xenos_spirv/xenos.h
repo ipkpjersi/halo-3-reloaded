@@ -606,7 +606,6 @@ struct Meta {
     bool memexport;
     Array<u32> memexport_streams; // float constants holding the stream constants (mad eA, r, c_0100, c#)
     bool uses_bda;
-    bool zero_alpha; // DXIL can replace the constant-zero alpha blend after the alpha test
     bool point_size;
     int float_defs;
     Array<Float_Def> defs; // the literal constants (def), which the device writes over the bound float constants
@@ -673,7 +672,7 @@ Array<u32> helper_rect_tess(u32 locations, u32 version = SPIRV_VERSION_1_6);
 struct HLSL_Result {
     Str text;
     Str opaque_text; // optional DXIL variant with only the host alpha test omitted
-    Str layout_text; // optional DXIL variant for a checked vertex or particle layout
+    Str layout_text; // optional DXIL variant for a checked layout or a zero-alpha blend
     Str profile;
     Meta meta;
     Str error;

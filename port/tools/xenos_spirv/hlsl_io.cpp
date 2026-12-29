@@ -137,8 +137,8 @@ void hl_stage_outputs(H *h, bool alpha_test) {
         for (u32 i = 0; i < 4; i++) {
             if ((h->meta.color_outputs & (1u << i)) == 0) continue;
             hl_line(h, "xe_out.oC%d = oC%d * xe_color_exp_bias.%s;", i, i, XYZW_STR[i]);
-            if (i == 0 && h->meta.zero_alpha)
-                hl_line(h, "if ((xe_alpha_test.z & 4u) != 0u) xe_out.oC0.w = 0.0;");
+            if (i == 0 && h->zero_alpha)
+                hl_line(h, "xe_out.oC0.w = 0.0;");
         }
         // clamped as the SPIR-V FragDepth
         if (h->meta.depth_output) hl_line(h, "xe_out.depth = saturate(oDepth.x);");

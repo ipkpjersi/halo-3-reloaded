@@ -126,11 +126,7 @@ static HLSL_Result translate_hlsl_program(Container *c, Program *p, bool dxil, u
     // This straight-line foliage shader transforms Texcoord0.xy by c99
     // for base colour and by c235 for opacity, with no intervening kills.
     h->foliage_albedo = dxil && h->model == Model_Fragment && microcode_hash == 0xd61978a5de8e3932ull;
-    // The two decorator shaders and the foliage lighting pass write RGB
-    // directly and often replace alpha with zero through the blend unit.
-    h->meta.zero_alpha = dxil && h->model == Model_Fragment &&
-        (microcode_hash == 0xa7d978f08a6f13f8ull || microcode_hash == 0xef37fa07505be607ull ||
-         microcode_hash == 0x7bcdaa495e6914d5ull);
+    h->zero_alpha = fixed && h->model == Model_Fragment;
     if (h->foliage_albedo) {
         for (const Float_Def &d : c->float_defs)
             if (d.reg == 99 || d.reg == 235) h->foliage_albedo = false;
@@ -252,7 +248,7 @@ static HLSL_Result translate_hlsl_program(Container *c, Program *p, bool dxil, u
         res.text = hl_assemble(h);
         // Like Vulkan's SpecId 0. Keep guest kills, depth writes and memory exports on the original path.
         // Reuse the translated body so only the host's final alpha test can differ.
-        if (dxil && h->model == Model_Fragment && (res.meta.color_outputs & 1) &&
+        if (dxil && !fixed && h->model == Model_Fragment && (res.meta.color_outputs & 1) &&
             !res.meta.kills && !res.meta.depth_output && !res.meta.memexport) {
             h->body.b.len = before_outputs;
             hl_stage_outputs(h, false);
@@ -271,8 +267,14 @@ static HLSL_Result translate_hlsl_program(Container *c, Program *p, bool dxil, u
 
 HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil, u64 microcode_hash) {
     HLSL_Result r = translate_hlsl_program(c, p, dxil, microcode_hash, false);
-    if (!dxil || r.error.n || c->stage != Stage_Vertex) return r;
-    if (r.meta.model == Model_Compute && microcode_hash == xe_particle_layout::update_hash) {
+    if (!dxil || r.error.n) return r;
+    if (r.meta.model == Model_Fragment) {
+        // Decorators and foliage lighting. Keep the shared base module
+        // identical for other microcode that translates to the same PS.
+        if (!r.opaque_text.n || (microcode_hash != 0xa7d978f08a6f13f8ull &&
+            microcode_hash != 0xef37fa07505be607ull && microcode_hash != 0x7bcdaa495e6914d5ull))
+            return r;
+    } else if (r.meta.model == Model_Compute && microcode_hash == xe_particle_layout::update_hash) {
         if (c->vertex_elements.len != xe_particle_layout::fields) return r;
         for (const Float_Def &d : c->float_defs)
             if (d.reg >= 160 && d.reg <= 180 && !(d.reg & 1)) return r;
@@ -281,8 +283,7 @@ HLSL_Result translate_hlsl(Container *c, Program *p, bool dxil, u64 microcode_ha
         if (r.meta.model != Model_Vertex || !mesh || c->vertex_elements.len != mesh->count || p->memexport)
             return r;
     }
-    // Only operands differ. Keep the original module and all its metadata
-    // for other layouts and hosts that do not recognise the variant.
+    // Keep the original module and metadata for other draw states and older hosts.
     auto fixed = translate_hlsl_program(c, p, dxil, microcode_hash, true);
     if (fixed.error.n) r.error = fixed.error;
     else {
