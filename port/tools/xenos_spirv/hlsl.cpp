@@ -618,13 +618,13 @@ Sw_Token H::sw_loop_begin(Cf *cf) {
     indent -= 1;
     hl_line(this, "} else {");
     indent += 1;
-    // The full-screen displacement program usually takes five samples.
+    // The campaign displacement program commonly takes six samples.
     // A fixed trip count lets DXC issue the independent texture reads
     // together, retaining the guest predicate and accumulation order.
     if (snapshot_alpha) {
-        hl_open(this, "[branch] if (xe_lc.x == 5u) {");
-        hl_line(this, "xe_lc.x = 5u;");
-        hl_open(this, "[unroll] for (uint tap = 0; tap < 5u; ++tap) {");
+        hl_open(this, "[branch] if (xe_lc.x == 6u) {");
+        hl_line(this, "xe_lc.x = 6u;");
+        hl_open(this, "[unroll] for (uint tap = 0; tap < 6u; ++tap) {");
         return Sw_Token{{(u32)body.len()}};
     }
     hl_open(this, "[loop] while (true) {");
