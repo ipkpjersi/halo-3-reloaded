@@ -294,6 +294,24 @@ def check_packing(tmp):
     assert len(stores) == n
     assert all("i32 0, i32 0, i32 0, i32 0, i8 15" in s for s in stores)
 
+    # The same packed words must reach one raw UAV store of the selected
+    # width. Keep the address dynamic and only four-byte aligned.
+    source = (tmp / "pack-dxil.hlsl").read_text()
+    helper = source[source.index("void xe_memexport_write"):source.index("void xe_memexport_store")]
+    (tmp / "writes.hlsl").write_text(helper + """
+RWByteAddressBuffer dst : register(u0);
+cbuffer Inputs : register(b0) { uint4 data; uint address; };
+[numthreads(1,1,1)] void main() {
+    xe_memexport_write(dst, address, 1u, data);
+    xe_memexport_write(dst, address + 4u, 2u, data);
+    xe_memexport_write(dst, address + 12u, 4u, data);
+}
+""")
+    subprocess.run(["dxc", "-T", "cs_6_0", "-E", "main", "-HV", "2021", "-Gis", "-O3", "-WX",
+                    "-Fo", "writes.dxil", "-Fc", "writes.asm", "writes.hlsl"], cwd=tmp, check=True)
+    stores = [s for s in (tmp / "writes.asm").read_text().splitlines() if "call void @dx.op.bufferStore" in s]
+    assert len(stores) == 3 and all(f"i8 {mask})" in s for s, mask in zip(stores, (1, 3, 15)))
+
 
 def main():
     with tempfile.TemporaryDirectory() as folder:

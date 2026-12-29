@@ -853,11 +853,24 @@ static void hl_memexport_store_fn(H *h) {
     if (h->fn_mstore) return;
     h->fn_mstore = true;
     Buf *s = &h->fns;
-    s->str("void xe_memexport_write(uint entry, uint address, uint value) {\n");
-    s->str("\t[branch] if (entry == 0u) xe_memexport_buffers[0].Store(address, value);\n");
-    s->str("\telse if (entry == 1u) xe_memexport_buffers[1].Store(address, value);\n");
-    s->str("\telse if (entry == 2u) xe_memexport_buffers[2].Store(address, value);\n");
-    s->str("\telse xe_memexport_buffers[3].Store(address, value);\n}\n\n");
+    const bool vector_store = h->dxil && h->model == Model_Compute;
+    if (vector_store) {
+        // off + elem is checked for the whole record before the call. Keep
+        // the four UAV bindings static even when lanes choose different ones.
+        s->str(R"hlsl(void xe_memexport_write(RWByteAddressBuffer dst, uint address, uint elem, uint4 words) {
+    [branch] if (elem == 4u) dst.Store4(address, words);
+    else if (elem == 2u) dst.Store2(address, words.xy);
+    else dst.Store(address, words.x);
+}
+
+)hlsl");
+    } else {
+        s->str("void xe_memexport_write(uint entry, uint address, uint value) {\n");
+        s->str("\t[branch] if (entry == 0u) xe_memexport_buffers[0].Store(address, value);\n");
+        s->str("\telse if (entry == 1u) xe_memexport_buffers[1].Store(address, value);\n");
+        s->str("\telse if (entry == 2u) xe_memexport_buffers[2].Store(address, value);\n");
+        s->str("\telse xe_memexport_buffers[3].Store(address, value);\n}\n\n");
+    }
     s->str("void xe_memexport_store(uint4 ea, float4 v, uint k) {\n");
     s->str("\tuint base = ea.x & 0x3FFFFFFFu;\n\tuint index = ea.y & 0x7FFFFFu;\n\tuint fw = ea.z;\n\tuint count = ea.w & 0x7FFFFFu;\n");
     // the stream constant's fixed bits
@@ -901,9 +914,18 @@ static void hl_memexport_store_fn(H *h) {
     s->str("\t\tuint e32 = (endian >= 4u) ? 2u : endian;\n\t\twords = xe_endian_swap(words, e32);\n");
     s->str("\t\tuint4 pair = words.yxwz;\n\t\tuint4 rev = words.wzyx;\n");
     s->str("\t\twords = (endian == 4u) ? pair : words;\n\t\twords = (endian == 5u) ? rev : words;\n");
-    s->str("\t\txe_memexport_write(entry, alo + (off << 2u), words.x);\n");
-    for (u32 j = 1; j < 4; j++)
-        sb_fmt(s, "\t\tif (%du < elem) xe_memexport_write(entry, alo + ((off + %du) << 2u), words.%s);\n", j, j, XYZW_STR[j]);
+    if (vector_store) {
+        s->str(R"hlsl(        uint address = alo + (off << 2u);
+        [branch] if (entry == 0u) xe_memexport_write(xe_memexport_buffers[0], address, elem, words);
+        else if (entry == 1u) xe_memexport_write(xe_memexport_buffers[1], address, elem, words);
+        else if (entry == 2u) xe_memexport_write(xe_memexport_buffers[2], address, elem, words);
+        else xe_memexport_write(xe_memexport_buffers[3], address, elem, words);
+)hlsl");
+    } else {
+        s->str("\t\txe_memexport_write(entry, alo + (off << 2u), words.x);\n");
+        for (u32 j = 1; j < 4; j++)
+            sb_fmt(s, "\t\tif (%du < elem) xe_memexport_write(entry, alo + ((off + %du) << 2u), words.%s);\n", j, j, XYZW_STR[j]);
+    }
     s->str("\t}\n}\n\n");
 }
 
