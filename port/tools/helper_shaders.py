@@ -57,25 +57,10 @@ def words(data, kind):
     return "\n".join(out)
 
 
-# Additional Direct3D 12 variants of existing passes.
-DXIL_ONLY = {
-    "deferred_ao_shadow": [
-        ("k_ao_linear_cs", "deferred_ao_raw.hlsl", "cs_6_0", "linear_main", ["AO_LINEAR_PASS"]),
-        ("k_ao_cached_cs", "deferred_ao_raw.hlsl", "cs_6_0", "main", ["AO_CACHED_DEPTH"]),
-    ],
-}
-
-
 def build(stem, tmp):
     comment, entries = SHADERS[stem]
     spirv = ["// Generated from %s -- do not edit by hand." % comment, "#pragma once", "#include <stdint.h>", ""]
     dxil = list(spirv)
-    def add_dxil(name, src, profile, entry, dflags):
-        out = os.path.join(tmp, name + ".dxil")
-        run(["dxc", "-T", profile, "-E", entry, "-HV", "2021", "-O3", "-WX", "-I", D3D] + dflags + [src, "-Fo", out])
-        with open(out, "rb") as f:
-            dxil.extend(["static const uint8_t %s_dxil[] = {" % name, words(f.read(), "dxil"), "};", ""])
-
     for name, source, profile, entry, defines, dxil_name in entries:
         src = os.path.join(D3D, source)
         dflags = [f for d in defines for f in ("-D", d)]
@@ -88,9 +73,10 @@ def build(stem, tmp):
         with open(opt, "rb") as f:
             spirv += ["static const uint32_t %s_spirv[] = {" % name, words(f.read(), "spirv"), "};", ""]
         if dxil_name:
-            add_dxil(dxil_name, src, profile, entry, dflags)
-    for name, source, profile, entry, defines in DXIL_ONLY.get(stem, []):
-        add_dxil(name, os.path.join(D3D, source), profile, entry, [f for d in defines for f in ("-D", d)])
+            out = os.path.join(tmp, name + ".dxil")
+            run(["dxc", "-T", profile, "-E", entry, "-HV", "2021", "-O3", "-WX", "-I", D3D] + dflags + [src, "-Fo", out])
+            with open(out, "rb") as f:
+                dxil += ["static const uint8_t %s_dxil[] = {" % dxil_name, words(f.read(), "dxil"), "};", ""]
     for suffix, lines in (("_spirv.h", spirv), ("_dxil.h", dxil)):
         with open(os.path.join(D3D, stem + suffix), "w", newline="\n") as f:
             f.write("\n".join(lines).rstrip("\n") + "\n")
