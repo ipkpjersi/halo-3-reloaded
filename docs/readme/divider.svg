@@ -1,15 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="760" height="20" viewBox="0 0 760 20">
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="24" viewBox="0 0 760 24">
   <defs>
-    <linearGradient id="rule">
-      <stop stop-color="#6487a2" stop-opacity="0"/>
-      <stop offset=".28" stop-color="#6487a2" stop-opacity=".55"/>
-      <stop offset=".72" stop-color="#6487a2" stop-opacity=".55"/>
-      <stop offset="1" stop-color="#6487a2" stop-opacity="0"/>
+    <linearGradient id="seam">
+      <stop stop-color="#719abd" stop-opacity="0"/>
+      <stop offset=".45" stop-color="#719abd" stop-opacity=".62"/>
+      <stop offset=".55" stop-color="#719abd" stop-opacity=".62"/>
+      <stop offset="1" stop-color="#719abd" stop-opacity="0"/>
     </linearGradient>
   </defs>
-  <path fill="url(#rule)" d="M0 10h359v1H0zm401 0h359v1H401z"/>
-  <g fill="#6399b9" transform="translate(380 10) skewX(-28)">
-    <path d="M-7-3h2v6h-2zM5-3h2v6H5z"/>
-    <path d="M-1-6h2V6h-2z"/>
-  </g>
+  <path fill="url(#seam)" d="M0 11H321L328 18H357L364 11H393L400 4H434L441 11H760V13H439L432 6H403L396 13H367L360 20H326L319 13H0Z
+    M290 11H337L344 4H367L362 9H346L342 13H290Z
+    M470 13H423L416 20H393L398 15H414L418 11H470Z"/>
 </svg>

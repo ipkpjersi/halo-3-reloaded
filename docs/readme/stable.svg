@@ -1,25 +1,55 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="48" viewBox="0 0 128 48" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="64" viewBox="0 0 760 64" fill="none">
   <title>STABLE</title>
   <style>
-    .mark { stroke: #246788 }
+    .mark { color: #246788 }
     .label { stroke: #233e54 }
     @media (prefers-color-scheme: dark) {
-      .mark { stroke: #80bedf }
+      .mark { color: #80bedf }
       .label { stroke: #cedfee }
     }
+    .heading { transform-origin: 380px 32px }
+    @media (max-width: 650px) {
+      .heading { transform: scale(1.26) }
+    }
+    @media (max-width: 515px) {
+      .heading { transform: translateX(-11px) scale(1.9) }
+      .symbol { transform-origin: 48px 24px; transform: scale(.7) }
+    }
   </style>
-  <g class="mark" stroke-width="2.25" transform="translate(2.4 2.4) scale(.9)">
-    <path d="M24 3V15A9 9 0 0 1 33 24H45M3 24H15A9 9 0 0 0 24 33V45"/>
-    <path d="M20 7.5A17 17 0 0 0 7.5 20M7 24A17 17 0 0 0 20 40.5M28 40.5A17 17 0 0 0 40.5 28M41 24A17 17 0 0 0 28 7.5"/>
-    <path d="M13 19A12 12 0 0 1 19 13M29 35A12 12 0 0 0 35 29"/>
-    <circle cx="24" cy="24" r="3"/>
-  </g>
-  <g class="label" transform="translate(53 16)" stroke-width="1.85" stroke-linecap="square" stroke-linejoin="round">
-    <path transform="translate(0)" d="M8.1 3.4Q8.1-.2 4.2-.2Q.2-.2.2 3.6C.2 6.3 1.7 6.9 4.4 8.1S8.4 10.1 8.4 12.6Q8.4 16.2 4.2 16.2T0 12.6"/>
-    <path transform="translate(12.8)" d="M0 0H9.5M4.75 0V16"/>
-    <path transform="translate(25.2)" d="M0 16 4.6 0H5.4L10 16M1.5 11H8.5"/>
-    <path transform="translate(39.9)" d="M0 0H4.4Q8.2 0 8.2 3.6V4.1Q8.2 7.7 4.4 7.7H0M0 0V16H4.6Q8.6 16 8.6 12V11.6Q8.6 7.7 4.5 7.7"/>
-    <path transform="translate(53.1)" d="M0 0V16H7"/>
-    <path transform="translate(64.8)" d="M7.5 0H0V16H7.5M0 7.7H6.5"/>
+  <defs>
+    <linearGradient id="faces">
+      <stop stop-color="#719abd" stop-opacity="0"/>
+      <stop offset=".48" stop-color="#719abd" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#719abd" stop-opacity="0"/>
+    </linearGradient>
+    <g id="plate">
+      <path fill="url(#faces)" d="M0 12H137L120 29H87L64 52H0V39H34L49 24H90L96 18H52L47 20H12L9 23H44L33 34H0Z
+        M144 12H204V29H164L152 41H135L124 52H71L90 33H123L136 20Z
+        M204 33V52H132L139 45H155L167 33Z"/>
+    </g>
+    <clipPath id="rim"><circle cx="50" cy="50" r="48.5"/></clipPath>
+  </defs>
+  <use href="#plate"/>
+  <use href="#plate" transform="translate(760 64) scale(-1)"/>
+  <g class="heading">
+    <g transform="translate(315 8)">
+      <g class="symbol">
+        <g class="mark" transform="translate(2.25 2.25) scale(0.435)">
+          <circle cx="50" cy="50" r="48.2" fill="none" stroke="currentColor" stroke-width="3.6"/>
+          <path clip-path="url(#rim)" fill="currentColor" d="M21 8H26V17L40 31V57L45 62V98H42V64L34 56V48L31.5 45.5V33L34 30.5V29L21 16Z
+            M51 1H58L55 5V39L59 43V62L55 66V95L57 98H49L51 95V63L54 60V46L51 43Z
+            M-1 43H13L25 55V72L35 82V97L31.5 95V84L19 71.5V63L21 61V57L12 48H7L5 46H-1Z
+            M103 25H77L66 36V77L60 83V98H63V85L71 77V58L74 55V45L71 42V38L79 30H86L88 28H103Z"/>
+        </g>
+      </g>
+      <g class="label" transform="translate(55 16)" stroke-width="1.85" stroke-linecap="square" stroke-linejoin="round">
+        <path transform="translate(0)" d="M8.1 3.4Q8.1-.2 4.2-.2Q.2-.2.2 3.6C.2 6.3 1.7 6.9 4.4 8.1S8.4 10.1 8.4 12.6Q8.4 16.2 4.2 16.2T0 12.6"/>
+        <path transform="translate(12.8)" d="M0 0H9.5M4.75 0V16"/>
+        <path transform="translate(25.2)" d="M0 16 4.6 0H5.4L10 16M1.5 11H8.5"/>
+        <path transform="translate(39.9)" d="M0 0H4.4Q8.2 0 8.2 3.6V4.1Q8.2 7.7 4.4 7.7H0M0 0V16H4.6Q8.6 16 8.6 12V11.6Q8.6 7.7 4.5 7.7"/>
+        <path transform="translate(53.1)" d="M0 0V16H7"/>
+        <path transform="translate(64.8)" d="M7.5 0H0V16H7.5M0 7.7H6.5"/>
+      </g>
+    </g>
   </g>
 </svg>
