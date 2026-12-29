@@ -38,8 +38,7 @@ cbuffer copy_constants : register(b0)
                            // stencil copies), y render target pixels a guest pixel; z: its rows too
 };
 
-#if defined(COPY_COLOR) || defined(COPY_PRESENT) || defined(COPY_PWL) || defined(COPY_7E3) || \
-    defined(COPY_RESTORE) || defined(COPY_DECODE8) || defined(COPY_ENCODE16)
+#if defined(COPY_COLOR) || defined(COPY_PRESENT) || defined(COPY_PWL) || defined(COPY_7E3)
 Texture2D<float4> source : register(t0);
 #endif
 #ifdef COPY_PRESENT
@@ -78,36 +77,6 @@ float4 vs_main(uint id : SV_VertexID) : SV_Position
 float4 ps_main(float4 position : SV_Position) : SV_Target0
 {
     return display_gamma(source.Load(int3(position.xy, 0)).rgb);
-}
-#elif defined(COPY_RESTORE)
-// Equal-sized rectangles have an integer translation, including border fills.
-[RootSignature(XE_COPY_ROOT_SIGNATURE)]
-float4 ps_main(float4 position : SV_Position) : SV_Target0
-{
-    return source.Load(int3(int2(position.xy) + (source_rect.xy - destination_rect.xy), 0));
-}
-#elif defined(COPY_DECODE8) || defined(COPY_ENCODE16)
-// The four straight segments of pwl_convert.hlsl intersect at each
-// breakpoint. Take their envelope in code space for the UNORM aliases.
-[RootSignature(XE_COPY_ROOT_SIGNATURE)]
-float4 ps_main(float4 position : SV_Position) : SV_Target0
-{
-    float4 c = source.Load(int3(position.xy, 0));
-#ifdef COPY_DECODE8
-    float3 x = c.rgb * 255.0f;
-    float3 v = max(max(x, 2.0f * x - 64.0f), max(4.0f * x - 256.0f, 8.0f * x - 1024.0f));
-    // The low two segments contribute zero to this correction.
-    c.rgb = (v + trunc(v * select(v >= 512.0f, 8.0f / 1024.0f, 4.0f / 1024.0f))) * (1.0f / 1023.0f);
-#else
-    // Truncate before adding the integer offsets. Adding them first can
-    // round a value just below a code boundary up to the next code.
-    const float bias = 1.0f / 64.0f;
-    float3 x = c.rgb * 1023.0f;
-    float3 a = min(trunc(x + bias), trunc(x * 0.5f + bias) + 32.0f);
-    float3 b = min(trunc(x * 0.25f + bias) + 64.0f, trunc(x * 0.125f + bias) + 128.0f);
-    c.rgb = min(a, b) * (1.0f / 255.0f);
-#endif
-    return c;
 }
 #elif defined(COPY_PWL)
 #include "pwl_convert.hlsl"
