@@ -780,9 +780,12 @@ static uint32_t choose_depth_format(s_vulkan_backend *backend)
     return VK_FORMAT_UNDEFINED;
 }
 
-static bool supports_indexed_textures(s_vulkan_backend *backend, uint32_t images, uint32_t samplers,
-                                      uint32_t other_resources, uint32_t sets_per_pool)
+#ifdef __APPLE__
+static bool supports_moltenvk_abi7_textures(s_vulkan_backend *backend)
 {
+    constexpr uint32_t images = XE_BINDING_SAMPLER, samplers = 6 * XE_SAMPLER_VARIANT_STRIDE;
+    constexpr uint32_t other_resources = XE_BINDING_VERTEX_FETCH + 1 + XE_D3D12_VERTEX_STREAMS +
+                                         XE_D3D12_MEMEXPORT_BUFFERS;
     VkPhysicalDeviceDescriptorIndexingProperties indexing = {};
     indexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES;
     VkPhysicalDeviceProperties2 query = {};
@@ -794,8 +797,9 @@ static bool supports_indexed_textures(s_vulkan_backend *backend, uint32_t images
            indexing.maxPerStageDescriptorUpdateAfterBindSampledImages >= images &&
            indexing.maxPerStageDescriptorUpdateAfterBindSamplers >= samplers &&
            indexing.maxPerStageUpdateAfterBindResources >= images + samplers + other_resources &&
-           indexing.maxUpdateAfterBindDescriptorsInAllPools >= (images + samplers) * sets_per_pool;
+           indexing.maxUpdateAfterBindDescriptorsInAllPools >= (images + samplers) * VULKAN_TEXTURE_SETS_PER_POOL;
 }
+#endif
 
 static bool supports_xenos_abi6(s_vulkan_backend *backend, const s_device_features &features)
 {
@@ -805,9 +809,20 @@ static bool supports_xenos_abi6(s_vulkan_backend *backend, const s_device_featur
         !v12.descriptorBindingPartiallyBound || !v12.descriptorBindingUpdateUnusedWhilePending)
         return false;
 
-    const VkPhysicalDeviceLimits &limits = backend->properties.limits;
+    VkPhysicalDeviceDescriptorIndexingProperties indexing = {};
+    indexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES;
+    VkPhysicalDeviceProperties2 query = {};
+    query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    query.pNext = &indexing;
+    backend->vk.vkGetPhysicalDeviceProperties2(backend->physical_device, &query);
+    const VkPhysicalDeviceLimits &limits = query.properties.limits;
     constexpr uint32_t constants = 4;
-    return supports_indexed_textures(backend, XE_V6_IMAGES, XE_V6_SAMPLERS, constants, 1) &&
+    return indexing.maxDescriptorSetUpdateAfterBindSampledImages >= XE_V6_IMAGES &&
+           indexing.maxDescriptorSetUpdateAfterBindSamplers >= XE_V6_SAMPLERS &&
+           indexing.maxPerStageDescriptorUpdateAfterBindSampledImages >= XE_V6_IMAGES &&
+           indexing.maxPerStageDescriptorUpdateAfterBindSamplers >= XE_V6_SAMPLERS &&
+           indexing.maxPerStageUpdateAfterBindResources >= XE_V6_IMAGES + XE_V6_SAMPLERS + constants &&
+           indexing.maxUpdateAfterBindDescriptorsInAllPools >= XE_V6_IMAGES + XE_V6_SAMPLERS &&
            limits.maxBoundDescriptorSets >= 2 && limits.maxPerStageDescriptorUniformBuffers >= constants &&
            limits.maxDescriptorSetUniformBuffersDynamic >= constants && limits.maxPerStageResources >= constants &&
            limits.maxPushConstantsSize >= sizeof(xe_push_v6);
@@ -879,9 +894,7 @@ static VkResult create_device(s_vulkan_backend *backend)
         // Monterey has no buffer device addresses. MoltenVK exposes enough samplers for ABI 7
         // through tier 2 argument buffers, with the update-after-bind limits on set 1 only.
         if (backend->memory_views && supported.vulkan12.descriptorBindingSampledImageUpdateAfterBind &&
-            supports_indexed_textures(backend, XE_BINDING_SAMPLER, 6 * XE_SAMPLER_VARIANT_STRIDE,
-                XE_BINDING_VERTEX_FETCH + 1 + XE_D3D12_VERTEX_STREAMS + XE_D3D12_MEMEXPORT_BUFFERS,
-                VULKAN_TEXTURE_SETS_PER_POOL)) {
+            supports_moltenvk_abi7_textures(backend)) {
             enabled.vulkan12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
             backend->texture_update_after_bind = true;
         }
