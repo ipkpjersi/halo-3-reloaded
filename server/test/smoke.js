@@ -2566,12 +2566,13 @@ async function main() {
     // files in a private GitHub repository that are handed out as short-lived links
     {
         const dataDir = path.join(dir, 'data');
-        const admin = (...args) => {
+        const runAdmin = (nodeArgs, ...args) => {
             const r = require('child_process').spawnSync(process.execPath,
-                [path.join(__dirname, '..', 'deploy', 'beta.js'), '--data-dir', dataDir, ...args], { encoding: 'utf8' });
+                [...nodeArgs, path.join(__dirname, '..', 'deploy', 'beta.js'), '--data-dir', dataDir, ...args], { encoding: 'utf8' });
             assert.strictEqual(r.status, 0, r.stderr);
             return r.stdout;
         };
+        const admin = (...args) => runAdmin([], ...args);
         const asset = (id, name) => ({ id, name, size: 100 + id, state: 'uploaded' });
         const build = (tag, assets, more = {}) => ({ tag_name: tag, name: tag, body: 'notes of ' + tag, draft: false,
             prerelease: true, published_at: '2026-12-08T10:00:00Z', assets, ...more });
@@ -2688,7 +2689,17 @@ async function main() {
             assert.strictEqual(s0, 200);
 
             // who used what
-            await new Promise((r) => setTimeout(r, 400));
+            const useFile = path.join(dataDir, 'beta-use.json');
+            const key = steven.replace('-', '');
+            const waitForUse = async (ready) => {
+                for (const end = Date.now() + 5000; Date.now() < end; ) {
+                    const use = fs.existsSync(useFile) && JSON.parse(fs.readFileSync(useFile, 'utf8'))[key];
+                    if (use && ready(use)) return;
+                    await new Promise((r) => setTimeout(r, 25));
+                }
+                assert.fail('beta code usage was not saved');
+            };
+            await waitForUse((use) => use.downloads === 2);
             const list = admin('list');
             assert.match(list, new RegExp(`${steven}  for Steven  \\[bots\\]  in use\\s+gamertag ${a.name}, first used`));
             assert.match(list, /launcher on v0\.19\.0, newest build offered v0\.20\.0-bots\.10, downloads 2/);
@@ -2697,11 +2708,35 @@ async function main() {
             assert.match(happened, /refused: belongs to another player/);
             assert.match(happened, /download/);
 
-            // unlocked: the next account to use it keeps it
-            admin('unlock', 'Steven');
+            // Hold the admin clock still, ahead of the server. The claim must survive even
+            // when the server clock hasn't advanced beyond the unlock yet.
+            const unlock = () => runAdmin(['-e', 'Date.now = () => 4102444800000; require(process.argv[1]);'],
+                'unlock', 'Steven');
+            unlock();
             [s0, r0] = await call('POST', '/beta/v1/redeem', { code: steven }, b.token);
             assert.strictEqual(s0, 200);
             [s0, r0] = await call('POST', '/beta/v1/redeem', { code: steven }, a.token);
+            assert.strictEqual(s0, 403);
+            assert.strictEqual(r0.error, 'code_taken');
+            await waitForUse((use) => use.gamertag === b.name);
+            assert.match(admin('list'), new RegExp(`${steven}  for Steven  \\[bots\\]  in use\\s+gamertag ${b.name},`));
+
+            // Restore an exact same-tick claim and an older timestamp-only record side by side.
+            await restart({}, undefined, () => {
+                const saved = JSON.parse(fs.readFileSync(useFile, 'utf8'));
+                saved[key].firstUsed = saved[key].reset;
+                delete saved[other.replace('-', '')].reset;
+                fs.writeFileSync(useFile, JSON.stringify(saved));
+            });
+            [s0, r0] = await call('POST', '/beta/v1/redeem', { code: steven }, a.token);
+            assert.strictEqual(s0, 403);
+            assert.strictEqual(r0.error, 'code_taken');
+            [s0, r0] = await call('POST', '/beta/v1/redeem', { code: other }, a.token);
+            assert.strictEqual(r0.error, 'code_taken');
+            unlock();
+            [s0] = await call('POST', '/beta/v1/redeem', { code: steven }, a.token);
+            assert.strictEqual(s0, 200, 'a second unlock in the same tick frees the code again');
+            [s0, r0] = await call('POST', '/beta/v1/redeem', { code: steven }, b.token);
             assert.strictEqual(r0.error, 'code_taken');
 
             // a line that has finished opens for nobody
