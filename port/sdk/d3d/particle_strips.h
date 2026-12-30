@@ -1,6 +1,11 @@
 #pragma once
 
+#if __has_include(<stdint.h>)
 #include <stdint.h>
+#else
+// The macOS guest compiler disables the standard headers for Xbox SDK units.
+typedef __UINT32_TYPE__ uint32_t;
+#endif
 
 namespace particle_strips {
 // Private unindexed draw packet. Keep the vertex range intact through both
