@@ -34,9 +34,21 @@ custom CA certificate.
 
 ## Experimental Metal renderer on Apple silicon
 
-This developer build adapts [@carrapido's native Metal renderer](https://github.com/summers-aaron/halo-3/pull/121)
+The Apple silicon app includes [@carrapido's native Metal renderer](https://github.com/summers-aaron/halo-3/pull/121)
 and [tessellated water](https://github.com/summers-aaron/halo-3/pull/125). It requires Metal 3, unified memory
-and tier 2 argument buffers. The regular Intel and Apple silicon builds still use MoltenVK.
+and tier 2 argument buffers. Normal launches on both Intel and Apple silicon use MoltenVK.
+
+To try Metal, install Python 3 and SPIRV-Cross with Apple silicon Homebrew
+(`brew install python spirv-cross`). Hold **Option** when opening Halo 3 and choose **Play Metal**
+in Game Setup. You can also run `open -a "Halo 3" --args --metal` when the app is closed.
+The first launch translates shaders from your disc and any installed DLC. This can take several
+minutes. The app keeps the Metal pair in `shaders/metal` under your game data and replaces both
+files together after successful conversion. If setup fails, see `metal-setup.log` in the same
+game data folder. **Play** continues to work without Homebrew or these additional tools.
+
+This choice applies to one launch. The app can fall back to MoltenVK if the renderer cannot start.
+Check `halo3.log` for `metal: up on` and `ABI 5` to confirm Metal started. You can select FXAA
+or SMAA in Graphics settings. Soft shadows, ambient occlusion and sharpening are unavailable on Metal.
 
 ### Isolated test
 
@@ -87,7 +99,7 @@ port/build/macos/run.sh --arm64-metal
 
 The build creates `halo3-arm64-metal`. Setup generates an ABI 5 Xenos pack and a matching Metal source
 archive in the data folder. It leaves the ABI 6 MoltenVK pack in place. Repeat setup after changing the
-disc, DLC or shader translator. The default launcher and release packages do not select this build.
+disc, DLC or shader translator. This developer executable stays separate from the packaged game.
 
 The test build tries Metal first and can fall back to Vulkan on startup. For a Metal-only check, run
 `HALO3_RENDERER_FALLBACK=0 port/build/macos/run.sh --arm64-metal` and check the log for the Metal

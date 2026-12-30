@@ -94,14 +94,23 @@ class MacReleaseTests(unittest.TestCase):
                     Halo3UpdateRepository="madebyjordan/halo-3-reloaded")
         path = app / "Contents/Info.plist"
         with patch.object(release, "run"):
+            converter = manifest.with_name("metal_shaders.py")
+            info["Halo3MetalConverterID"] = release.digest(release.REPO / "port/tools/metal/shaders.py")
             path.write_bytes(plistlib.dumps(info))
+            with self.assertRaisesRegex(ValueError, "Metal shader converter"):
+                release.verify_bundle(app, tag, "arm64")
+            converter.write_bytes(b"outdated")
+            with self.assertRaisesRegex(ValueError, "Metal shader converter"):
+                release.verify_bundle(app, tag, "arm64")
+            converter.write_bytes((release.REPO / "port/tools/metal/shaders.py").read_bytes())
             release.verify_bundle(app, tag, "arm64")
             original = manifest.read_bytes()
             manifest.write_bytes(b"{}")
             with self.assertRaisesRegex(ValueError, "settings manifest"):
                 release.verify_bundle(app, tag, "arm64")
             manifest.write_bytes(original)
-            for key, wrong in (("Halo3Architecture", "x86_64"), ("Halo3ReleaseVersion", "v0.21.0-beta.30"),
+            for key, wrong in (("Halo3MetalConverterID", "stale"), ("Halo3Architecture", "x86_64"),
+                               ("Halo3ReleaseVersion", "v0.21.0-beta.30"),
                                ("Halo3SetupProtocol", 0), ("Halo3PlaytestProfile", "local"),
                                ("CFBundleVersion", "0.20.0"), ("CFBundlePackageType", "BNDL"),
                                ("Halo3UpdateRepository", "madebyjordan/halo-3"), ("CFBundleIdentifier", "other")):

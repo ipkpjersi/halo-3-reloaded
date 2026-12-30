@@ -14,14 +14,18 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
 export PORT_MACOS_GAME_ARCH=x86_64
 objects_only=0
-native_metal=0
+metal_test=0
 check_metal=0
 case ${1:-} in
   --arm64-objects) export PORT_MACOS_GAME_ARCH=arm64; objects_only=1; shift ;;
   --check-metal) export PORT_MACOS_GAME_ARCH=arm64; check_metal=1; shift ;;
-  --arm64-metal) export PORT_MACOS_GAME_ARCH=arm64; native_metal=1; shift ;;
+  --arm64-metal) export PORT_MACOS_GAME_ARCH=arm64; metal_test=1; shift ;;
   --arm64) export PORT_MACOS_GAME_ARCH=arm64; shift ;;
 esac
+# Both Apple silicon executables offer Metal alongside the default MoltenVK path.
+# Keep the test executable separate so local experiments cannot replace the app build.
+native_metal=0
+if [ "$PORT_MACOS_GAME_ARCH" = arm64 ]; then native_metal=1; fi
 jobs=${1:-$(sysctl -n hw.ncpu)}
 out=${OUT_DIR:-$repo/build-pc/macos}
 min=14.4
@@ -57,7 +61,7 @@ exe=$out/halo3
 if [ "$PORT_MACOS_GAME_ARCH" = arm64 ]; then
   obj=$out/obj-arm64
   exe=$out/halo3-arm64
-  if [ "$native_metal" = 1 ]; then exe=$out/halo3-arm64-metal; fi
+  if [ "$metal_test" = 1 ]; then exe=$out/halo3-arm64-metal; fi
 fi
 if [ "${CLEAN:-}" = 1 ]; then
   rm -rf "$obj"
