@@ -36,6 +36,7 @@ typedef struct port_service_record_roster {
     int score;
     int kills, deaths, assists;
     int bot;      // 1: one of the host's bots
+    int difficulty; // a bot's Bot Difficulty in this game, 1 easy .. 5 mythic; 0: Auto, not known here, or a person
     int local;    // 1: a signed-in player of this PC
 } port_service_record_roster;
 

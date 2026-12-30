@@ -7764,6 +7764,25 @@ extern "C" bool port_is_virtual_bot_xuid(unsigned __int64 xuid)
     return (xuid & k_bot_xuid_mask) == k_bot_xuid_base && (xuid & 0xFFFFULL) != 0;
 }
 
+// (Read in the postgame, while the game's players are still there: the brain keeps the difficulty of the bot's last
+// tick, the one it played at. Only the host runs its bots, so on any other PC every brain is Auto.)
+extern "C" int port_bot_difficulty_of_xuid(unsigned __int64 xuid)
+{
+    if (!port_is_virtual_bot_xuid(xuid))
+        return _bot_difficulty_auto;
+    s_data_array *players = tls_player_data();
+    if (!players || !players->data)
+        return _bot_difficulty_auto;
+    c_data_iterator<player_datum> it;
+    it.begin(players);
+    while (it.next()) {
+        const player_datum *pl = it.get_datum();
+        if (pl && pl->configuration.client.xuid == xuid)
+            return bot_difficulty_of(it.get_index() & 0xFFFF);
+    }
+    return _bot_difficulty_auto;
+}
+
 // The gamer card's name for a player who is not on this console (guide_ui.cpp, XShowGamerCardUI): this console holds
 // only its own players' profiles, but the lobby and the match's group session name every player in them, people and
 // bots alike, so a bot's card reads like anyone else's. UTF-8 into out (at most size bytes, ended); false when the
