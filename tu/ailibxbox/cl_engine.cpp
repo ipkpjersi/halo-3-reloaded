@@ -319,6 +319,13 @@ bool valid_point_ref(long point_reference)
 }
 
 // match: 0x517240: volatile access to the typed script-data address preserves the second reload.
+#if !defined(_XBOX) || defined(__clang__)
+// On 64-bit hosts the address is a 32-bit s_tag_pointer slot: reinterpreting it as a host pointer reads 8 bytes
+// (address + definition) and skips the guest-to-host decode, which faults on macOS arm64 (rebased guest arena).
+#define VALID_POINT_SET_SCRIPT_DATA(globals) ((cs_script_data *)(globals)->cs_script_data.address)
+#else
+#define VALID_POINT_SET_SCRIPT_DATA(globals) ((cs_script_data * volatile &)(globals)->cs_script_data.address)
+#endif
 
 bool valid_point_set(long point_set_reference)
 {
@@ -326,19 +333,20 @@ bool valid_point_set(long point_set_reference)
     if (point_set_reference != -1 && global_scenario->cs_script_data.count > 0) {
         scenario *globals = global_scenario;
         long group = (point_set_reference >> 16) & 0xffff;
-        if (group >= 0 && group < ((cs_script_data * volatile &)globals->cs_script_data.address)->point_sets.count) {
+        if (group >= 0 && group < VALID_POINT_SET_SCRIPT_DATA(globals)->point_sets.count) {
             short index = (short)point_set_reference;
             if (index == -1) {
                 result = 1;
             } else {
                 bool ok = index < 0 ? false
-                    : index < ((cs_point_set *)((cs_script_data * volatile &)globals->cs_script_data.address)->point_sets.address)[group].point_data.count;
+                    : index < ((cs_point_set *)VALID_POINT_SET_SCRIPT_DATA(globals)->point_sets.address)[group].point_data.count;
                 result = ok;
             }
         }
     }
     return result;
 }
+#undef VALID_POINT_SET_SCRIPT_DATA
 
 void __tls_set_g_prop_data_allocator(void *new_address)
 {
