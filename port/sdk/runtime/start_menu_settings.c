@@ -84,6 +84,9 @@ static const port_setting_descriptor k_gameplay_rows[] = {
     { PORT_SETTING_NATIVE_STREAMING, "Native Streaming",
       "Use native map and sound reads. Turn off to use the compatibility reader.",
       { "0", "1" }, { "Off", "On" } },
+    { PORT_SETTING_EXPANDED_SAVES, "Expanded Save Catalogue",
+      "List up to 2,048 saved items per profile. Turning this off restores the original 151-item limit and leaves your files intact. Restart to apply.",
+      { "0", "1" }, { "Off", "On" } },
     { PORT_SETTING_LOBBY_PLAYLISTS, "Lobby Playlists",
       "Adds a Playlist row to the Custom Games lobby you host. A playlist picks the game type and map, and the next after each game; left stick click or F2 picks another. See playlists.ini.",
       { "0", "1" }, { "Off", "On" } },
@@ -115,7 +118,7 @@ static const port_setting_descriptor k_gameplay_rows[] = {
       "Bots match the mission difficulty. Halo 3 Online and System Link keep one slot open for a player. Changes apply in the lobby.",
       { "0", "1", "2", "3" }, { "Off", "1", "2", "3" } },
     { PORT_SETTING_BOT_DIFFICULTY, "Bot Difficulty",
-      "How well bots play in Custom Games you host. Auto gives each bot its own level. Mythic is harder than Legendary. Mixed draws Easy to Legendary for each bot every match. Matchmaking always uses Auto.",
+      "How well bots play in Custom Games you host. Auto gives each bot its own level. Mythic is harder than Legendary. Mixed draws Easy to Mythic for each bot every match. Matchmaking always uses Auto.",
       { "auto", "easy", "normal", "heroic", "legendary", "mythic", "mixed" },
       { "Auto", "Easy", "Normal", "Heroic", "Legendary", "Mythic", "Mixed" } },
 };

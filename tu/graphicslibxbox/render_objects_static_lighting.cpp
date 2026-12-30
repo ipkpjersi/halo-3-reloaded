@@ -332,6 +332,7 @@ long object_get_cached_render_state(long object_index)
 #ifdef HALO3_64BIT
                 state->last_access_frame = current_frame;
                 state->reach_desired_lighting = false;
+                state->lighting_at_rest = false;
 #endif
                 state->valid_sample_has_been_made = false;
                 state->valid_lighting = 0;
@@ -1891,6 +1892,40 @@ static __forceinline float render_objects_static_lighting_refresh_distance3d(con
     return render_objects_static_lighting_refresh_magnitude3d(&delta);
 }
 
+#ifdef HALO3_64BIT
+// PC: an object's light is sampled every few frames and blended in a little each frame, by amounts made for the 360's 30
+// frames a second. At higher frame rates the light would change many times faster, so both go by the time passed instead.
+static const float k_render_objects_static_lighting_frames_per_millisecond = 30.0f / 1000.0f;
+
+// Use one timestamp for all objects and views, including the decision to sample again.
+static float render_objects_static_lighting_frame_fraction(unsigned long *frame_milliseconds)
+{
+    static long last_frame_index = -1;
+    static unsigned long last_milliseconds;
+    static float fraction = 1.0f;
+    const long frame_index = c_render_globals::get_frame_index();
+    if (frame_index != last_frame_index)
+    {
+        const unsigned long milliseconds = GetTickCount();
+        const unsigned long elapsed = milliseconds - last_milliseconds;
+        // 30 to 33 milliseconds are a frame at 30 frames a second, timed in whole milliseconds
+        fraction = elapsed >= 30 ? 1.0f : (float)elapsed * k_render_objects_static_lighting_frames_per_millisecond;
+        last_milliseconds = milliseconds;
+        last_frame_index = frame_index;
+    }
+    *frame_milliseconds = last_milliseconds;
+    return fraction;
+}
+
+// `rate`, the share of the way to the target a value moves in one of the 360's frames, for part of such a frame.
+static __forceinline float render_objects_static_lighting_partial_rate(float rate, float fraction)
+{
+    // Fast film playback can put the rate above 1. Keep the retail clamp even on a full frame.
+    rate = PIN(rate, 0.0f, 1.0f);
+    return fraction >= 1.0f ? rate : 1.0f - (float)pow(1.0f - rate, fraction);
+}
+#endif
+
 // @address 0x465a78 object_refresh_lighting
 extern "C" void object_refresh_lighting(long render_state_index, long object_index, float level_of_detail_pixels)
 {
@@ -1940,6 +1975,14 @@ extern "C" void object_refresh_lighting(long render_state_index, long object_ind
         bool invalid = !state->valid_lighting || !state->valid_sample_has_been_made;
         if (frames_since_sample < 0)
             frames_since_sample = 1;
+#ifdef HALO3_64BIT
+        bool at_rest = false;
+        unsigned long frame_milliseconds;
+        const float frame_fraction = render_objects_static_lighting_frame_fraction(&frame_milliseconds);
+        if (state->refresh_frame_index != -1)
+            frames_since_sample = MIN(frames_since_sample, (long)((float)(frame_milliseconds - state->sample_milliseconds) *
+                k_render_objects_static_lighting_frames_per_millisecond + 0.5f));
+#endif
         float distance = render_objects_static_lighting_refresh_distance3d(&state->refresh_sample_position,
             &object->bounding_sphere_center);
         bool stale;
@@ -1973,7 +2016,11 @@ extern "C" void object_refresh_lighting(long render_state_index, long object_ind
                     snap = true;
                     refresh_sample = false;
                     refresh_lighting = false;
+#if defined(HALO3_64BIT) && (!defined(_XBOX) || defined(__clang__))
+                    at_rest = true;
+#else
                     state->reach_desired_lighting = true;
+#endif
                 }
             }
         }
@@ -1992,6 +2039,13 @@ extern "C" void object_refresh_lighting(long render_state_index, long object_ind
             else
                 refresh_sample = frames_since_sample > 60;
         }
+#if defined(HALO3_64BIT) && (!defined(_XBOX) || defined(__clang__))
+        // A move can end between scheduled samples. Sample the final position once, even for a low LOD.
+        // If it was already sampled, let snap finish any blend still in progress.
+        if (at_rest && !state->lighting_at_rest && distance > k_render_objects_static_lighting_refresh_epsilon)
+            refresh_sample = true;
+        state->lighting_at_rest = at_rest;
+#endif
         if (refresh_lighting && stale)
             snap = true;
         if (refresh_sample)
@@ -1999,6 +2053,9 @@ extern "C" void object_refresh_lighting(long render_state_index, long object_ind
             state->render_info.cubemap_state.search_for_cubemap_sample(&object->bounding_sphere_center,
                 k_render_objects_static_lighting_refresh_cubemap_rate);
             state->refresh_frame_index = c_render_globals::get_frame_index();
+#ifdef HALO3_64BIT
+            state->sample_milliseconds = frame_milliseconds;
+#endif
             if (lights_prepare_for_object_static_new(object_index, invalid, &state->target_sample, state->valid_lighting))
             {
                 state->valid_sample_has_been_made = true;
@@ -2034,11 +2091,19 @@ extern "C" void object_refresh_lighting(long render_state_index, long object_ind
                 rate *= (game_in_progress() ? game_time_globals->speed : 1.0f)
                     * (game_is_playback() ? saved_film_manager_globals.playback_game_speed : 1.0f);
                 rate = MAX(rate, 0.08f);
+#ifdef HALO3_64BIT
+                state->reach_desired_lighting = interpoloate_lighting_sample(&lighting->lightprobe_sample, &target->lightprobe_sample,
+                    render_objects_static_lighting_partial_rate(rate, frame_fraction), 0);
+                render_objects_static_lighting_refresh_cubemap(&lighting->cubemap_state, rate * 0.5f * frame_fraction);
+                interpolate_vector(&lighting->shadow_direction, &target->shadow_direction, render_objects_static_lighting_partial_rate(
+                    rate * k_render_objects_static_lighting_refresh_cubemap_rate, frame_fraction));
+#else
                 state->reach_desired_lighting = interpoloate_lighting_sample(&lighting->lightprobe_sample,
                     &target->lightprobe_sample, MAX(0.0f, MIN(rate, 1.0f)), 0);
                 render_objects_static_lighting_refresh_cubemap(&lighting->cubemap_state, rate * 0.5f);
                 interpolate_vector(&lighting->shadow_direction, &target->shadow_direction, rate *
                     k_render_objects_static_lighting_refresh_cubemap_rate);
+#endif
             }
             else
             {

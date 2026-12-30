@@ -319,7 +319,12 @@ bool c_gui_saved_film_category_datasource::get_string_id_value(long element_hand
 }
 
 c_gui_saved_film_subitem_datasource::c_gui_saved_film_subitem_datasource(int controller_index,
-    int category) : c_gui_ordered_data(), m_saved_film_count(0),m_category(category),m_controller_index(controller_index),m_enumeration_complete(false) {}
+    int category) : c_gui_ordered_data(), m_saved_film_count(0),m_category(category),m_controller_index(controller_index),m_enumeration_complete(false)
+{
+#if defined(HALO3_64BIT) && (!defined(_XBOX) || defined(__clang__))
+    m_saved_films.initialize(0);
+#endif
+}
 
 // 0x4eed78
 bool c_gui_saved_film_subitem_datasource::get_integer_value(long element_handle, long value_name, long *value)
@@ -557,7 +562,7 @@ extern "C" void gui_saved_film_subitem_datasource_update_content_enumeration(c_g
     int index = content_catalogue_first_content_item_index(catalogue);
     {
         while (index != -1) {
-            if (screen->m_saved_film_count >= 151)
+            if (screen->m_saved_film_count >= SAVED_ITEM_LIST_CAPACITY(screen->m_saved_films))
                 break;
             if (content_catalogue_content_item_get_saved_game_metadata(catalogue, index, &entry)) {
                 if (entry.file_type == _saved_game_film || entry.file_type == _saved_game_film_clip) {
@@ -615,7 +620,7 @@ extern "C" void gui_saved_film_subitem_datasource_update_autosave_enumeration(c_
             if (scratch.item.state == s_saved_game_item_enumeration_data::_item_state_ready &&
                 gui_saved_film_subitem_datasource_film_matches_category(screen, &scratch.item.metadata))
             {
-                if (screen->m_saved_film_count < 151)
+                if (screen->m_saved_film_count < SAVED_ITEM_LIST_CAPACITY(screen->m_saved_films))
                 {
                     long slot = screen->m_saved_film_count++;
                     screen->m_saved_films[slot] = c_gui_saved_film_selected_item(&scratch.item.metadata,

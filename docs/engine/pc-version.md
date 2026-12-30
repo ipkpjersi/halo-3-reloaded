@@ -1,6 +1,6 @@
 # How the PC version works
 
-This project has two halves. The first is the original engine from 2007, in `tu/`. The second is everything that lets it run on a PC: 674 added files, and changes inside 406 of the 1,099 original source files and 320 of the headers they share. This page explains the second half as a whole. Look up a single file in the reviews that each section names, in [the list of changed source files](pc-changes.md) or in [the list of changed headers](pc-header-changes.md).
+This project has two halves. The first is the original engine from 2007, in `tu/`. The second is everything that lets it run on a PC: 674 added files, and changes inside 407 of the 1,099 original source files and 320 of the headers they share. This page explains the second half as a whole. Look up a single file in the reviews that each section names, in [the list of changed source files](pc-changes.md) or in [the list of changed headers](pc-header-changes.md).
 
 ## The short version
 

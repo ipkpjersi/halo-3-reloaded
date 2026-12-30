@@ -190,6 +190,8 @@ For individual frames in any mode, use **Copy Last 30 Seconds** or **Save Last 3
 
 Start the game and sign in to import Forge maps, game variants and screenshots. Xbox 360 films and clips can be copied but may appear damaged in Theater and cannot be played. See [Xbox 360 save imports](MODDING.md#xbox-360-save-imports) for supported files and profile behaviour.
 
+If some saves are missing from a large collection, turn on **Settings → Gameplay / HUD → Expanded Save Catalogue** and restart the game. This raises the per-profile limit from 151 to 2,048 items. Built-in maps and game types have their own menu space when enabled. Turning the setting off leaves your files intact.
+
 ### Xbox 360 Forge maps
 
 Install the base map, put a `usermap…` save or `.blf` in `forge/` and restart. Select the variant in Forge or Custom Games. **Save As** creates a shareable `.blf`. [Forge map formats](MODDING.md#xbox-360-forge-maps)
@@ -255,6 +257,8 @@ Back up the data folder before removing a portable copy. Deleting its folder als
 Halo 3 Reloaded is a native 64-bit port of the 2007 Xbox 360 game. It uses the byte-matching reconstruction of `default.xex` and reads game assets from your disc.
 
 It began as a fork of [summers-aaron/halo-3](https://github.com/summers-aaron/halo-3) and is now developed on its own, with its own online service.
+
+Meet the [community contributors](CONTRIBUTORS.md) behind the Mac builds, renderers, Custom Games features and other fixes.
 
 ### Features
 

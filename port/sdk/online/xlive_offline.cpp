@@ -37,6 +37,7 @@
 #include <stdlib.h>
 
 #include "../kernel/content.h"
+#include "../../../include/saved_games/saved_item_limits.h"
 #include "../kernel/storage.h"
 #include "invite.h"
 #include "lan.h"
@@ -515,7 +516,8 @@ bool content_open_in_background(const s_content_open_request &request)
     return false;
 }
 
-port_content_package g_content_scratch[16]; // enumerate_content's, under the lock
+// One listing per source. Repeated small reads would rebuild the directory and inspect every map again.
+port_content_package g_content_scratch[k_maximum_saved_items]; // enumerate_content's, under the lock
 
 // Under the lock: the next content packages, the user's own first, then (unless XCONTENTFLAG_ENUM_EXCLUDECOMMON)
 // those every profile shares.
@@ -528,24 +530,17 @@ DWORD enumerate_content(s_enumeration *enumeration, BYTE *buffer, DWORD buffer_s
     const bool include_shared = enumeration->owner != k_content_shared_owner &&
                                 (enumeration->flags & k_xcontentflag_enum_excludecommon) == 0;
     XCONTENT_DATA *items = (XCONTENT_DATA *)buffer;
-    DWORD result = ERROR_SUCCESS, own_total = 0;
-    while (*count < capacity && result == ERROR_SUCCESS) {
-        // the next items from the owner's list, then from the shared one
-        DWORD position = enumeration->position;
+    DWORD result = ERROR_SUCCESS;
+    DWORD position = enumeration->position;
+    for (unsigned int source = 0; source < (include_shared ? 2u : 1u) && *count < capacity; ++source) {
         unsigned int got = 0, total = 0;
-        unsigned long long owner = enumeration->owner;
+        const unsigned long long owner = source ? k_content_shared_owner : enumeration->owner;
         DWORD want = capacity - *count;
         if (want > sizeof(g_content_scratch) / sizeof(g_content_scratch[0]))
             want = sizeof(g_content_scratch) / sizeof(g_content_scratch[0]);
         result = port_content_list(owner, k_title_id, enumeration->content_type, position, g_content_scratch, want, &got,
             &total);
-        if (result == ERROR_SUCCESS && got == 0 && include_shared) {
-            own_total = total;
-            owner = k_content_shared_owner;
-            result = port_content_list(owner, k_title_id, enumeration->content_type, position - own_total,
-                g_content_scratch, want, &got, &total);
-        }
-        if (result != ERROR_SUCCESS || got == 0)
+        if (result != ERROR_SUCCESS)
             break;
         for (DWORD i = 0; i < got; i++) {
             XCONTENT_DATA *item = &items[(*count)++];
@@ -557,6 +552,9 @@ DWORD enumerate_content(s_enumeration *enumeration, BYTE *buffer, DWORD buffer_s
             memcpy(item->szFileName, g_content_scratch[i].file_name, sizeof(item->szFileName));
         }
         enumeration->position += got;
+        // A later XEnumerate call can start part way through the shared list.
+        const DWORD listed = total < k_maximum_saved_items ? total : k_maximum_saved_items;
+        position = position > listed ? position - listed : 0;
     }
     if (result == ERROR_SUCCESS && *count == 0)
         result = capacity == 0 && buffer_size < sizeof(XCONTENT_DATA) ? ERROR_INSUFFICIENT_BUFFER : ERROR_NO_MORE_FILES;

@@ -4904,15 +4904,26 @@ void WINAPI D3DDevice_GetViewport(D3DDevice *pDevice, D3DVIEWPORT9 *pViewport)
     pViewport->MaxZ = v[5];
 }
 
+static short clamp_scissor_coord(LONG v)
+{
+    if (v < -32768)
+        return -32768;
+    if (v > 32767)
+        return 32767;
+    return (short)v;
+}
+
 // The scissor rectangle and whether the test is on, for port_cui_canvas.h's port_cui_widget_scissor (from Summer's
 // halo-3 port, v0.10.0): menus clip to their canvas on a window wider than it.
+// Clamp to signed 16-bit range: SetRenderTarget / SetDepthStencilSurface reset the scissor rect to
+// {0, 0, 0xffff, 0xffff}, which otherwise wraps (short)0xffff to -1 and clips in-game UI on ultrawide.
 extern "C" bool port_d3d_get_scissor(D3DDevice *device, rectangle2d *rect)
 {
     const s_device_state &state = port_of(device)->state;
-    rect->x0 = (short)state.scissor.left;
-    rect->y0 = (short)state.scissor.top;
-    rect->x1 = (short)state.scissor.right;
-    rect->y1 = (short)state.scissor.bottom;
+    rect->x0 = clamp_scissor_coord(state.scissor.left);
+    rect->y0 = clamp_scissor_coord(state.scissor.top);
+    rect->x1 = clamp_scissor_coord(state.scissor.right);
+    rect->y1 = clamp_scissor_coord(state.scissor.bottom);
     return state.render_states[D3DRS_SCISSORTESTENABLE / 4] != 0;
 }
 

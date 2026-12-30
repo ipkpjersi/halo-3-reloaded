@@ -107,6 +107,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B port/tools/tests/shadow_handover.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B port/tools/tests/object_lighting.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           clang++ -std=c++17 -Wall -Wextra -Werror port/tools/tests/variable_refresh.cpp -o variable_refresh.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\variable_refresh.exe
@@ -128,6 +130,8 @@ jobs:
       - name: Check Xbox 360 packages and Forge saves
         run: |
           python -B port/tools/tests/forge_maps.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B port/tools/tests/saved_catalogue.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B port/tools/tests/shader_packages.py
       - name: Recover interrupted campaign checkpoint writes

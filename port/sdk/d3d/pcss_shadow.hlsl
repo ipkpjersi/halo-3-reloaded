@@ -159,7 +159,9 @@ float lit_share(float3 at, float n_dot_l, float2 pixel)
 [RootSignature(PCSS_ROOT_SIGNATURE)]
 PsOut ps_main(float4 sv_pos : SV_Position)
 {
-    const int2 host_px = clamp(int2(sv_pos.xy), int2(0, 0), int2((int)target_info.x, (int)target_info.y));
+    // The menus are drawn in tiles: sv_pos counts from the tile's corner, but the scene depth and normals hold the whole screen.
+    const float2 screen_pos = sv_pos.xy + tile_offset.xy / exposure_scale.zw;
+    const int2 host_px = clamp(int2(screen_pos), int2(0, 0), int2((int)target_info.x, (int)target_info.y));
     const float denom = scene_depth.Load(int3(host_px, 0)) * depth_params.x + depth_params.y;
     const float z_view = (abs(denom) > 1e-7f) ? (1.0f / denom) : -1e5f;
     // the game's VPOS: whole guest pixels
