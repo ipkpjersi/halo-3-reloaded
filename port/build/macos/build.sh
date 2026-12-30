@@ -7,17 +7,25 @@
 # case-sensitive volume: the SDK include forwarders (PPCIntrinsics.h / ppcintrinsics.h) collide on a case-insensitive
 # one (hdiutil create -type SPARSEBUNDLE -fs "Case-sensitive APFS" -size 60g -volname halo3-src ...).
 #
-# usage: port/build/macos/build.sh [--arm64 | --arm64-objects] [JOBS]
+# usage: port/build/macos/build.sh [--arm64 | --arm64-objects | --arm64-metal | --check-metal] [JOBS]
 # CLEAN=1 rebuilds the requested target. --arm64-objects builds the game and SDK objects only.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
 export PORT_MACOS_GAME_ARCH=x86_64
 objects_only=0
+metal_test=0
+check_metal=0
 case ${1:-} in
   --arm64-objects) export PORT_MACOS_GAME_ARCH=arm64; objects_only=1; shift ;;
+  --check-metal) export PORT_MACOS_GAME_ARCH=arm64; check_metal=1; shift ;;
+  --arm64-metal) export PORT_MACOS_GAME_ARCH=arm64; metal_test=1; shift ;;
   --arm64) export PORT_MACOS_GAME_ARCH=arm64; shift ;;
 esac
+# Both Apple silicon executables offer Metal alongside the default MoltenVK path.
+# Keep the test executable separate so local experiments cannot replace the app build.
+native_metal=0
+if [ "$PORT_MACOS_GAME_ARCH" = arm64 ]; then native_metal=1; fi
 jobs=${1:-$(sysctl -n hw.ncpu)}
 out=${OUT_DIR:-$repo/build-pc/macos}
 min=14.4
@@ -28,6 +36,24 @@ if [ "$n" -ne 2 ]; then
   echo "build.sh: $repo is on a case-insensitive volume; use a case-sensitive APFS image (see the header)" >&2
   exit 1
 fi
+host_arch=(-mstackrealign)
+if [ "$PORT_MACOS_GAME_ARCH" = arm64 ]; then host_arch=(-DPORT_MACOS_ARM64=1 -ffp-contract=off); fi
+host_c=(-fms-extensions -fno-builtin -include "$repo/port/sdk/runtime/port_abi.h" -DHALO3_64BIT=1 "${host_arch[@]}" -Wall -Wextra -Werror -O2)
+host_cpp=(-std=gnu++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -include "$repo/port/sdk/runtime/port_abi.h" -DHALO3_64BIT=1 "${host_arch[@]}" -Iinclude -O2)
+metal_flags=(-fobjc-arc -fblocks -fthreadsafe-statics)
+# Check the eight affected sources against the Apple SDK before compiling the game.
+if [ "$check_metal" = 1 ]; then
+  check_flags=(--target="$tgt" -DPORT_GAME_DIAGNOSTICS=1 -DHALO3_NATIVE_METAL=1 -fsyntax-only)
+  for f in port/sdk/d3d/metal_*.mm port/sdk/d3d/{gpu_backend,vulkan_device}.cpp port/shaders/shader_pack.cpp; do
+    echo "Checking $f"
+    case $f in
+      *.mm) clang++ "${host_cpp[@]}" "${metal_flags[@]}" "${check_flags[@]}" "$f" ;;
+      *)    clang++ "${host_cpp[@]}" "${check_flags[@]}" "$f" ;;
+    esac
+  done
+  exit 0
+fi
+
 mkdir -p "$out"
 out=$(cd "$out" && pwd -P)
 obj=$out/obj
@@ -35,6 +61,7 @@ exe=$out/halo3
 if [ "$PORT_MACOS_GAME_ARCH" = arm64 ]; then
   obj=$out/obj-arm64
   exe=$out/halo3-arm64
+  if [ "$metal_test" = 1 ]; then exe=$out/halo3-arm64-metal; fi
 fi
 if [ "${CLEAN:-}" = 1 ]; then
   rm -rf "$obj"
@@ -88,10 +115,6 @@ fi
 
 # 2. Host code: the runtime (C and Objective-C), data conversion and the renderer, for the native ABI.
 mkdir -p "$obj"/{rt,data,gpu}
-host_arch=(-mstackrealign)
-if [ "$PORT_MACOS_GAME_ARCH" = arm64 ]; then host_arch=(-DPORT_MACOS_ARM64=1 -ffp-contract=off); fi
-host_c=(-fms-extensions -fno-builtin -include "$repo/port/sdk/runtime/port_abi.h" -DHALO3_64BIT=1 "${host_arch[@]}" -Wall -Wextra -Werror -O2)
-host_cpp=(-std=gnu++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -include "$repo/port/sdk/runtime/port_abi.h" -DHALO3_64BIT=1 "${host_arch[@]}" -Iinclude -O2)
 host_jobs=()
 add() {
   local kind=$1 src=$2 o=$obj/$3/${2//\//_}.o
@@ -104,8 +127,15 @@ for f in port/sdk/*/*.c; do
 done
 for f in port/sdk/*/*_macos.m; do add m "$f" rt; done
 for f in port/data/*.cpp; do add cpp "$f" data; done
+# Keep graphics objects separate. The game, runtime and data objects can be shared.
+gpu_dir=gpu
+if [ "$native_metal" = 1 ]; then
+  gpu_dir=gpu-metal
+  mkdir -p "$obj/$gpu_dir"
+  for f in port/sdk/d3d/metal_*.mm; do add mm "$f" "$gpu_dir"; done
+fi
 for f in port/shaders/*.cpp port/sdk/d3d/vulkan_*.cpp port/sdk/d3d/gpu_*.cpp port/sdk/d3d/xenos_*.cpp port/sdk/d3d/d3d12_*.cpp; do
-  [ -f "$f" ] && add cpp "$f" gpu
+  [ -f "$f" ] && add cpp "$f" "$gpu_dir"
 done
 build_host() {
   local kind src o dep
@@ -113,6 +143,9 @@ build_host() {
   stale "$src" "$o" || return 0
   dep=${o%.o}.d
   local compile=(--target="$tgt" -DPORT_GAME_DIAGNOSTICS=1 -MD -MF "$dep.tmp" -MT deps -c "$src" -o "$o.tmp")
+  if [ "$native_metal" = 1 ] && [[ $o == "$obj/gpu-metal/"* ]]; then
+    compile+=(-DHALO3_NATIVE_METAL=1)
+  fi
   case $kind in
     c)
       local c_standard=()
@@ -121,6 +154,7 @@ build_host() {
       esac
       clang "${host_c[@]}" ${c_standard[@]+"${c_standard[@]}"} "${compile[@]}" ;;
     m)   clang -x objective-c -fobjc-arc "${host_c[@]}" "${compile[@]}" ;;
+    mm)  clang++ "${host_cpp[@]}" "${metal_flags[@]}" "${compile[@]}" ;;
     cpp) clang++ "${host_cpp[@]}" "${compile[@]}" ;;
   esac || { echo "FAIL $src" >&2; return 1; }
   rm -f "$dep" && mv -f "$o.tmp" "$o" && mv -f "$dep.tmp" "$dep"

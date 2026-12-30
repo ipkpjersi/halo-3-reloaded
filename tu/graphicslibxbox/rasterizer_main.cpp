@@ -487,6 +487,24 @@ static float rasterizer_main_get_display_aspect_ratio(void)
 
 #include "../../port/probe/splitscreen_view.h"
 
+#if !defined(_XBOX) || defined(__clang__)
+void rasterizer_get_area_outside_widescreen_frame(long *width, long *height)
+{
+    *width = 0;
+    *height = 0;
+    if (rasterizer_get_is_widescreen()->fIsWideScreen == 0)
+        return;
+    // The frame of rasterizer_get_view_title_safe_pixel_bounds.
+    const float render_width = (float)(short)c_rasterizer::render_globals.k_render_resolution_x;
+    const float render_height = (float)(short)c_rasterizer::render_globals.k_render_resolution_y;
+    const float display_aspect_ratio = rasterizer_main_get_display_aspect_ratio();
+    if (display_aspect_ratio > k_widescreen_aspect_ratio)
+        *width = (long)(render_width - floorf(render_width * k_widescreen_aspect_ratio / display_aspect_ratio + 0.5f));
+    else if (display_aspect_ratio < k_widescreen_aspect_ratio)
+        *height = (long)(render_height - floorf(render_height * display_aspect_ratio / k_widescreen_aspect_ratio + 0.5f));
+}
+#endif
+
 // @address 0x158588 ?get_fullscreen_render_title_safe_pixel_bounds@c_rasterizer@@SAXPATrectangle2d@@@Z
 void c_rasterizer::get_fullscreen_render_title_safe_pixel_bounds(union rectangle2d * bounds)
 {

@@ -19,6 +19,7 @@ halo3_android_embed(online/service_record_files.c service_record/index.html)
 halo3_android_embed(runtime/hd_font.c fonts/halo3.otf)
 halo3_android_embed(runtime/hd_font.c fonts/halo3_tvnord.otf)
 halo3_android_embed(d3d/vulkan_device.cpp pipeline_seed.bin)
+halo3_android_embed(d3d/vulkan_device.cpp pipeline_seed_d3d12.bin)
 
 find_program(HALO3_ANDROID_PYTHON NAMES python3 python NO_CMAKE_FIND_ROOT_PATH REQUIRED)
 set(halo3_game_compiler "${HALO3_PORT}/build/android/game_compiler.py")

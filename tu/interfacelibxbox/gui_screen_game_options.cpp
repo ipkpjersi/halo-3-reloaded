@@ -165,7 +165,7 @@ bool c_gui_screen_game_options::get_string_by_string_id(long id, c_static_wchar_
         text->set(L"Bot Difficulty");
     else if (id == custom_game_bot_difficulty::description)
         text->set(port_config_bot_difficulty_locked() ? L"Bot difficulty is set by the launch environment." :
-            L"How well bots play. Auto gives each bot its own level. Mixed draws Easy to Legendary for each bot.");
+            L"How well bots play. Auto gives each bot its own level. Mixed draws Easy to Mythic for each bot.");
     else if (id >= custom_game_bot_difficulty::choice &&
              id < custom_game_bot_difficulty::choice + custom_game_bot_difficulty::count)
     {

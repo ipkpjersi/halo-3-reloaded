@@ -228,7 +228,9 @@ case 'on': {
 }
 case 'unlock': {
     const code = find(a1);
-    admin.codes[code].reset = Date.now();
+    // Each unlock needs a distinct marker, even on a coarse clock or after a clock adjustment.
+    const entry = admin.codes[code];
+    entry.reset = Math.max(Date.now(), (entry.reset || 0) + 1);
     save();
     console.log(`${dashed(code)} (${admin.codes[code].for}) is free again: the next gamertag to use it keeps it.`);
     break;
@@ -278,7 +280,8 @@ case 'list': {
     for (const code of codes) {
         const c = admin.codes[code];
         let u = use[code];
-        if (u && c.reset && !(u.firstUsed > c.reset))
+        // Match betaAccess in server.js, including claims saved before the reset marker was recorded.
+        if (u && c.reset && (u.reset === undefined ? !(u.firstUsed > c.reset) : u.reset !== c.reset))
             u = null;
         const state = c.revoked ? 'SWITCHED OFF' : u ? 'in use' : 'not used yet';
         console.log(`  ${dashed(code)}  for ${c.for}  [${(c.channels || []).join(', ')}]  ${state}`);

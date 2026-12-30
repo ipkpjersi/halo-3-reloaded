@@ -36,6 +36,9 @@
 #include "networking/network_configuration_types.h"
 #include "networking/online/online_guide_xenon.h"
 #include "interface/user_interface_utilities.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "interface/main_menu_scene.h"
+#endif
 #include "main/game_preferences.h"
 #include "memory/tls_globals.h"
 #include "cseries/placement_new.h"
@@ -155,6 +158,7 @@ void c_main_menu_screen_widget::post_initialize()
             g_window_manager.m_fade_amount = 1.0f;
         }
 #if !defined(_XBOX) || defined(__clang__)
+        mythic_menu_fit_main_menu(this);
         // Quit adds one entry after the campaign and locked rows are filtered.
         // Add its row before restoring focus so the first item stays on screen too.
         // The panel has room for it below Theater: the retail rows keep their places.
@@ -305,7 +309,9 @@ static void gui_screen_main_menu_show_release_version(c_gui_screen_widget *scree
     const char *version = port_config_release_version();
     if (version == 0 || version[0] == 0)
         return;
-    c_gui_text_widget *widget = screen->get_child_text_widget(k_main_menu_version_text_widget);
+    // the two menu maps number the widget differently
+    c_gui_text_widget *widget = screen->get_child_text_widget(
+        port_mythic_menu_active() ? _mythic_string_id_version_number : k_main_menu_version_text_widget);
     if (widget == 0)
         return;
     widget->get_core_definition()->render_depth_bias = k_main_menu_version_depth_bias; // the field is the render depth bias

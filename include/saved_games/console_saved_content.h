@@ -7,6 +7,7 @@
 typedef struct port_console_blf {
     unsigned int author, content, payload, footer, end;
     unsigned int screenshot;
+    unsigned int padding; // bytes actually present after the authenticated end, up to the next word
 } port_console_blf;
 
 #ifdef __cplusplus

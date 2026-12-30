@@ -21,6 +21,7 @@ D3D = os.path.normpath(os.path.join(HERE, "..", "sdk", "d3d"))
 SHADERS = {
     "deferred_ao_shadow": ("deferred_ao_raw.hlsl and deferred_ao_shadow.hlsl", [
         ("k_ao_raw_cs", "deferred_ao_raw.hlsl", "cs_6_0", "main", [], "k_ao_raw_cs"),
+        ("k_ao_raw_rg16_cs", "deferred_ao_raw.hlsl", "cs_6_0", "main", ["AO_RG16=1"], None),
         ("k_ao_shadow_vs", "deferred_ao_shadow.hlsl", "vs_6_0", "vs_main", [], "k_ao_shadow_vs"),
         ("k_ao_shadow_ps", "deferred_ao_shadow.hlsl", "ps_6_0", "ps_main", [], "k_ao_shadow_ps"),
     ]),
@@ -66,10 +67,13 @@ def build(stem, tmp):
         dflags = [f for d in defines for f in ("-D", d)]
         raw = os.path.join(tmp, name + ".raw.spv")
         opt = os.path.join(tmp, name + ".spv")
-        run(["dxc", "-spirv", "-T", profile, "-E", entry, "-fspv-target-env=vulkan1.3", "-O3", "-WX", "-I", D3D] + dflags +
+        # AO uses discard after its derivatives. Target 1.2 so DXC emits
+        # OpKill even on devices without shaderDemoteToHelperInvocation.
+        target = "vulkan1.2" if stem == "deferred_ao_shadow" else "vulkan1.3"
+        run(["dxc", "-spirv", "-T", profile, "-E", entry, "-fspv-target-env=" + target, "-O3", "-WX", "-I", D3D] + dflags +
             [src, "-Fo", raw])
         run(["spirv-opt", "-O", raw, "-o", opt])
-        run(["spirv-val", "--target-env", "vulkan1.3", opt])
+        run(["spirv-val", "--target-env", target, opt])
         with open(opt, "rb") as f:
             spirv += ["static const uint32_t %s_spirv[] = {" % name, words(f.read(), "spirv"), "};", ""]
         if dxil_name:

@@ -139,6 +139,8 @@ Bots can time out trying to use the lift on **Blackout**, sometimes making sever
 
 ## Thanks
 
-Thanks to **tankermech** for the split-screen and Linux controller fixes, **ipkpjersi** for Local Match History, bot difficulty and playlists, and **EAZYBLACK** for text chat, the host display and renderer work.
+- @tankermech fixed split-screen freezes with active camouflage ([#41](https://github.com/madebyjordan/halo-3-reloaded/pull/41)) and controller detection on Linux ([#42](https://github.com/madebyjordan/halo-3-reloaded/pull/42)), and added ultrawide layouts and natural HUD shapes ([#43](https://github.com/madebyjordan/halo-3-reloaded/issues/43)).
+- @ipkpjersi added Local Match History ([#44](https://github.com/madebyjordan/halo-3-reloaded/pull/44)), bot difficulty ([#46](https://github.com/madebyjordan/halo-3-reloaded/pull/46)) and lobby playlists ([#47](https://github.com/madebyjordan/halo-3-reloaded/pull/47)).
+- @EAZYBLACK added text chat, the host display and new rendering options ([#48](https://github.com/madebyjordan/halo-3-reloaded/pull/48)).
 
 The [Halo 2 source reconstruction](https://github.com/OpenCommunityEdition/halo2) by [@killzone64](https://github.com/killzone64), [@cybersecurity](https://github.com/cybersecurity) and [@bnunu](https://github.com/bnunu) helped us identify many of the original engine names. We used it as a reference only. No code from that project is included.

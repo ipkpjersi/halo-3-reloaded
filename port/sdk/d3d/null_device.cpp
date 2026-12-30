@@ -42,6 +42,7 @@
 #include <string.h>
 #include <math.h>
 #include "vulkan_device.h"
+#include "particle_strips.h"
 #include "frame_pacing.h"
 #include "d3d_port_buffer.h"
 #include "cseries/pointer_utilities.h"
@@ -4035,7 +4036,7 @@ void WINAPI D3DDevice_Resolve(D3DDevice *pDevice, DWORD Flags, CONST D3DRECT *pS
 
 // ---- draws ----
 
-void WINAPI D3DDevice_DrawVertices(D3DDevice *pDevice, D3DPRIMITIVETYPE PrimitiveType, UINT StartVertex, UINT VertexCount)
+static void draw_vertices(D3DDevice *pDevice, DWORD PrimitiveType, UINT StartVertex, UINT VertexCount, DWORD strip_width)
 {
     if (!gpu())
         return;
@@ -4045,12 +4046,27 @@ void WINAPI D3DDevice_DrawVertices(D3DDevice *pDevice, D3DPRIMITIVETYPE Primitiv
             a[0] = (DWORD)PrimitiveType;
             a[1] = StartVertex;
             a[2] = VertexCount;
-            a[3] = 0;
+            a[3] = strip_width;
             a[4] = 0;
         }
         return;
     }
-    apply_draw(pd, (DWORD)PrimitiveType, StartVertex, VertexCount, 0, 0);
+    apply_draw(pd, PrimitiveType, StartVertex, VertexCount, (INT)strip_width, 0);
+}
+
+void WINAPI D3DDevice_DrawVertices(D3DDevice *pDevice, D3DPRIMITIVETYPE PrimitiveType, UINT StartVertex, UINT VertexCount)
+{
+    draw_vertices(pDevice, (DWORD)PrimitiveType, StartVertex, VertexCount, 0);
+}
+
+extern "C" int PORT_MS_ABI port_draw_particle_strips(D3DDevice *device, unsigned first, unsigned width, unsigned strips)
+{
+    if (first > 0xfffffu || strips > particle_strips::max_strips ||
+        !particle_strips::valid(first * width, strips * width, width))
+        return 0;
+    device->SetIndices(0);
+    draw_vertices(device, particle_strips::packet, first * width, strips * width, width);
+    return 1;
 }
 
 void WINAPI D3DDevice_DrawIndexedVertices(D3DDevice *pDevice, D3DPRIMITIVETYPE PrimitiveType, INT BaseVertexIndex,
@@ -4888,15 +4904,26 @@ void WINAPI D3DDevice_GetViewport(D3DDevice *pDevice, D3DVIEWPORT9 *pViewport)
     pViewport->MaxZ = v[5];
 }
 
+static short clamp_scissor_coord(LONG v)
+{
+    if (v < -32768)
+        return -32768;
+    if (v > 32767)
+        return 32767;
+    return (short)v;
+}
+
 // The scissor rectangle and whether the test is on, for port_cui_canvas.h's port_cui_widget_scissor (from Summer's
 // halo-3 port, v0.10.0): menus clip to their canvas on a window wider than it.
+// Clamp to signed 16-bit range: SetRenderTarget / SetDepthStencilSurface reset the scissor rect to
+// {0, 0, 0xffff, 0xffff}, which otherwise wraps (short)0xffff to -1 and clips in-game UI on ultrawide.
 extern "C" bool port_d3d_get_scissor(D3DDevice *device, rectangle2d *rect)
 {
     const s_device_state &state = port_of(device)->state;
-    rect->x0 = (short)state.scissor.left;
-    rect->y0 = (short)state.scissor.top;
-    rect->x1 = (short)state.scissor.right;
-    rect->y1 = (short)state.scissor.bottom;
+    rect->x0 = clamp_scissor_coord(state.scissor.left);
+    rect->y0 = clamp_scissor_coord(state.scissor.top);
+    rect->x1 = clamp_scissor_coord(state.scissor.right);
+    rect->y1 = clamp_scissor_coord(state.scissor.bottom);
     return state.render_states[D3DRS_SCISSORTESTENABLE / 4] != 0;
 }
 

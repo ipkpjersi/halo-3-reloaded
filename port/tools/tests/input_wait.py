@@ -21,7 +21,8 @@ def cut(source, start, end):
 
 loop = cut(main, "static __forceinline bool main_loop_render_thread_requested()", "main_loop_exit();\n}") + "main_loop_exit();\n}\n"
 throttled = cut(time, "bool main_time_is_throttled()", "void main_time_globals_post_copy_update(")
-wait = cut(time, "bool main_time_wait_for_frame()", "#endif")
+reset = cut(time, "void main_time_reset()", "// @address 0x1a24c0")
+wait = cut(time, "static __int64 g_waited_vblank;", "#endif")
 update = cut(time, "#define MAIN_TIME_MAX", "// @address 0x76b86c")
 
 fixture = r"""
@@ -59,6 +60,7 @@ static void WaitForSingleObjectEx(void *, unsigned long, int)
 // ---- what the loop uses of the game ----
 struct s_main_time_globals {
     bool temporary_throttle_control, temporary_throttle;
+    __int64 last_input_timestamp;
     __int64 last_game_time, last_milliseconds, last_vblank_index, target_display_vblank_index, last_initial_vblank_index;
 };
 static s_main_time_globals time_globals, *g_main_time_globals = &time_globals;
@@ -76,6 +78,7 @@ static bool in_game, paused, wall;
 static unsigned long rate;
 static bool game_in_progress_inline() { return in_game; }
 static __int64 rasterizer_get_vblank_index() { return rasterizer_globals.vblank_index.value; }
+static __int64 main_time_get_absolute_milliseconds() { return now / 1000; }
 static unsigned long main_time_get_vblank_rate() { return 60; }
 static unsigned long port_d3d_vertical_blank_rate() { return rate <= 60 ? 60 : rate; }
 static unsigned long port_d3d_frame_blanks() { return rate == 30 ? 2 : 1; }
@@ -133,7 +136,7 @@ static void main_loop_body()
     }
     if (now >= stop_at) main_globals.exit_game = 1;
 }
-""" + throttled + wait + update + loop + r"""
+""" + throttled + reset + wait + update + loop + r"""
 struct result { double fps, p50, p99, drawn, draws, lost; };
 static double at(std::vector<i64> v, double p)
 { if (v.empty()) return 0; std::sort(v.begin(), v.end()); return v[(size_t)((v.size() - 1) * p)] / 1000.; }
@@ -158,6 +161,35 @@ int main(int argc, char **)
 {
     const bool show = argc > 1;
     g_synch_globals.sync_event[3].handle = &g_synch_globals;
+    // Short resource publications can reset the clock after the pre-input
+    // wait. Preserve exactly one interval, even with two resets in a row.
+    for (unsigned cap : {60u, 120u, 144u}) {
+        start(cap);
+        CHECK(main_time_wait_for_frame());
+        advance(100);
+        main_time_reset();
+        main_time_reset();
+        const i64 ready = now;
+        CHECK(main_time_update() == 1.0f / cap && now == ready);
+        // The wait cannot be used again.
+        main_time_reset();
+        CHECK(main_time_update() == 1.0f / cap && now > ready);
+        // A longer operation crossed a blank. Resume after the reset.
+        CHECK(main_time_wait_for_frame());
+        advance(period + 100);
+        main_time_reset();
+        const i64 resume = next_blank;
+        CHECK(main_time_update() == 1.0f / cap && now == resume);
+        // An ordinary overrun still advances by all elapsed blanks.
+        CHECK(main_time_wait_for_frame());
+        advance(period);
+        CHECK(main_time_update() == 2.0f / cap);
+    }
+    start(30);
+    CHECK(!main_time_wait_for_frame());
+    main_time_reset();
+    const i64 first_blank = next_blank;
+    CHECK(main_time_update() == 1.0f / 60 && now == first_blank);
     const unsigned long caps[] = {30, 60, 75, 120, 144, 165, 240};
     for (unsigned long cap : caps) for (int kind = 0; kind < 5; ++kind) {
         start(cap);

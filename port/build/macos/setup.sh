@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
-# port/build/macos/setup.sh DISC_DIR: one-time asset preparation (builds the tools with Xcode's clang).
+# port/build/macos/setup.sh [--arm64-metal] DISC_DIR: one-time asset preparation (builds the tools with Xcode's clang).
 #   unpacks default.xex -> default.pe, then translates the Xenos shaders into the ABI 6 (bindless) shader pack, with rectangle lists as tessellation modules (MoltenVK has no geometry shaders).
+#   --arm64-metal prepares the separate ABI 5 pack and Metal source archive.
 #   Set HALO3_DLC to include extracted DLC maps in that shader pack.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
-disc=${1:?usage: setup.sh DISC_DIR}
+native_metal=0
+if [ "${1:-}" = --arm64-metal ]; then
+  native_metal=1
+  shift
+  command -v spirv-cross >/dev/null || { echo "setup.sh: Metal requires spirv-cross on PATH" >&2; exit 1; }
+  export HALO3_GAME=${HALO3_GAME:-$repo/build-pc/macos/halo3-arm64-metal}
+  [ -f "$HALO3_GAME" ] || { echo "setup.sh: run build.sh --arm64-metal first" >&2; exit 1; }
+fi
+disc=${1:?usage: setup.sh [--arm64-metal] DISC_DIR}
 data="${HALO3_DATA:-$HOME/Library/Application Support/halo3}"
 tools=$repo/build-pc/macos/tools
 mkdir -p "$tools" "$data/shaders"
@@ -20,6 +29,19 @@ game=${HALO3_GAME:-$repo/build-pc/macos/halo3}
 if [ ! -f "$game" ] && [ -z "${HALO3_GAME:-}" ]; then game="$repo/build-pc/macos/halo3-arm64"; fi
 game_args=()
 if [ -f "$game" ]; then game_args=(--game "$game"); fi
+if [ "$native_metal" = 1 ]; then
+  # Do not replace a working pair if shader translation fails partway through.
+  stage=$(mktemp -d "$data/shaders/.metal.XXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  "$tools/shaderpack" --game "$game" --xenos --xenos-abi 5 --all --progress --maps-dir "$disc/maps" \
+    --executable "$data/default.pe" ${dlc_args[@]+"${dlc_args[@]}"} --out "$stage/xenos.pack" -j 1
+  python3 "$repo/port/tools/metal/shaders.py" --pack "$stage/xenos.pack" --msl-archive "$stage/xenos.msl.pack" \
+    --cache "$tools/metal-cache" --progress -j 1
+  mv -f "$stage/xenos.msl.pack" "$data/shaders/halo3_xenos.msl.pack"
+  mv -f "$stage/xenos.pack" "$data/shaders/halo3_shaders_metal.pack"
+  echo "setup: Metal shaders ready."
+  exit 0
+fi
 "$tools/shaderpack" ${game_args[@]+"${game_args[@]}"} --xenos --xenos-abi 6 --rect-tess --all --progress --maps-dir "$disc/maps" --executable "$data/default.pe" \
   ${dlc_args[@]+"${dlc_args[@]}"} --out "$data/shaders/halo3_shaders_macos.pack" -j "$(sysctl -n hw.ncpu)"
 mkdir -p "$repo/build-pc/macos/lib"

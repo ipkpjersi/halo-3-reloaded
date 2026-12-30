@@ -112,7 +112,7 @@ Each update looks for its words in order: the label of its list entry, a number,
 
 ### A picture on a screen
 
-**Understood** · [`c_gui_bitmap_widget::update_render_state`](../../tu/interfacelibxbox/c_gui_bitmap_widget.cpp#L187)
+**Understood** · [`c_gui_bitmap_widget::update_render_state`](../../tu/interfacelibxbox/c_gui_bitmap_widget.cpp#L189)
 
 Draws one frame of a picture set. The frame can be fixed, or can come from the row it belongs to, which is how one icon place can show a different icon in every row. The size normally comes from the picture and not from the layout. On PC, the grid of extra player colours is drawn here too, dimmed while the grid is not in use.
 
@@ -338,7 +338,7 @@ The common part of the five lobbies. Only the leader's start button starts the c
 
 ### The campaign lobby
 
-**Understood** · [`c_gui_screen_pregame_lobby_campaign::update_status`](../../tu/interfacelibxbox/gui_screen_pregame_lobby_campaign.cpp#L137)
+**Understood** · [`c_gui_screen_pregame_lobby_campaign::update_status`](../../tu/interfacelibxbox/gui_screen_pregame_lobby_campaign.cpp#L141)
 
 Shows the level, difficulty and rally point, and switches its button between starting anew and resuming. Whenever the players change it looks again for a saved game that fits, and loads the settings from it. While that happens, a "loading" message stays up for at least three seconds.
 
@@ -368,7 +368,7 @@ Shows the chosen film with its map, game and length, or says that no film is cho
 
 ### Changing to another lobby
 
-**Understood** · [`c_gui_screen_pregame_switch_lobby::handle_list_item_chosen`](../../tu/interfacelibxbox/gui_screen_pregame_switch_lobby.cpp#L63)
+**Understood** · [`c_gui_screen_pregame_switch_lobby::handle_list_item_chosen`](../../tu/interfacelibxbox/gui_screen_pregame_switch_lobby.cpp#L69)
 
 The list of the five kinds of lobby. Choosing the present one does nothing. The party stays together, because only its mode changes.
 
@@ -464,7 +464,7 @@ Lists the visible playlists of one category; those that cannot be played now are
 
 **Understood** · [`c_gui_game_variant_subitem_selectable_item_datasource::initialize`](../../tu/interfacelibxbox/gui_selected_items_game_variant.cpp#L712)
 
-For each kind of game: the types built into the game first, then those saved by the player. The "recent" list comes from what the game keeps by itself. Lists stop at 151 items. A saved file is checked when it is chosen: one that cannot be read is refused with a message, and values out of range are put right. On PC, extra ready-made game types are added in the custom games lobby, after Bungie's own and before the ones the player saved.
+For each kind of game, the built-in types come first, followed by the player's saves. The "recent" list comes from what the game keeps by itself. Lists stop at 151 items by default. On PC, Expanded Save Catalogue allows up to 2,048 saved items per profile and reserves extra rows for built-in maps, game types and presets. The game checks each file when selected, refuses unreadable files with a message and corrects out-of-range values. In the PC Custom Games lobby, extra ready-made game types appear after Bungie's own and before the player's saves.
 
 ### The list of maps
 

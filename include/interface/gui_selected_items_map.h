@@ -7,6 +7,7 @@
 #include "interface/gui_simple_selected_item.h"
 #include "tag_files/file_reference.h"
 #include "saved_games/saved_game_collect_files.h"
+#include "saved_games/saved_item_list.h"
 #include "game/game_types.h"
 #include "multithreading/synchronized_value.h"
 
@@ -95,7 +96,7 @@ public:
     c_gui_map_subitem_selectable_item_datasource();
 protected:
     long m_enumeration_map_id;
-    c_gui_map_selected_item m_maps[151];
+    SAVED_ITEM_LIST(c_gui_map_selected_item, m_maps);
     long m_map_count;
     long m_controller_index;
     unsigned char m_enumeration_complete;

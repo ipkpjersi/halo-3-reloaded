@@ -470,7 +470,7 @@ for (const signal of ['SIGTERM', 'SIGINT'])
         }
         if (betaUseTimer) {
             clearTimeout(betaUseTimer);
-            writeBetaUseFile();
+            writeBetaUseFile(true);
         }
         if (saveTimer) {
             clearTimeout(saveTimer);
@@ -3432,11 +3432,12 @@ let betaAdminCache = { stamp: '', data: { repo: BETA_REPO, channels: {}, codes: 
 function betaAdmin() {
     let st;
     try {
-        st = fs.statSync(BETA_FILE);
+        st = fs.statSync(BETA_FILE, { bigint: true });
     } catch {
         return { repo: BETA_REPO, channels: {}, codes: {} };
     }
-    const stamp = `${st.mtimeMs}:${st.size}`;
+    // beta.js replaces the file atomically. Two edits may have the same size and write time.
+    const stamp = `${st.ino}:${st.mtimeNs}:${st.size}`;
     if (stamp !== betaAdminCache.stamp) {
         let data = { repo: BETA_REPO, channels: {}, codes: {} };
         try {
@@ -3457,7 +3458,7 @@ function betaAdmin() {
     return betaAdminCache.data;
 }
 
-const betaUse = new Map(); // code -> { xuid, gamertag, firstUsed, lastUsed, launcher, tag, downloads }
+const betaUse = new Map(); // code -> { xuid, gamertag, reset, firstUsed, lastUsed, launcher, tag, downloads }
 try {
     for (const [code, use] of Object.entries(JSON.parse(fs.readFileSync(BETA_USE_FILE, 'utf8'))))
         betaUse.set(code, use);
@@ -3466,11 +3467,29 @@ try {
         throw e;
 }
 let betaUseTimer = null;
-function writeBetaUseFile() {
+function writeBetaUseFile(flushing = false, attempt = 0) {
     betaUseTimer = null;
     const tmp = BETA_USE_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(betaUse), null, 1), { mode: 0o600 });
-    fs.renameSync(tmp, BETA_USE_FILE);
+    for (;;) {
+        try {
+            fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(betaUse), null, 1), { mode: 0o600 });
+            fs.renameSync(tmp, BETA_USE_FILE);
+            return;
+        } catch (e) {
+            // Windows can briefly deny replacement while a reader has the file open.
+            // Leave the last complete file in place and retry with the latest claims.
+            if (process.platform !== 'win32' || attempt >= 6 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code))
+                throw e;
+            const delay = 10 * 2 ** attempt;
+            attempt++;
+            if (!flushing) {
+                betaUseTimer = setTimeout(writeBetaUseFile, delay, false, attempt);
+                return;
+            }
+            // The signal handler exits synchronously, so a timer would never fire.
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+        }
+    }
 }
 function saveBetaUse() {
     if (!betaUseTimer)
@@ -3521,7 +3540,12 @@ function betaAccess(req, rawCode) {
     const entry = code.length >= 6 && Object.prototype.hasOwnProperty.call(admin.codes, code) ? admin.codes[code] : null;
     // Guessing is slowed down, but never the player whose code it already is (somebody else on their
     // network may be the one guessing).
-    const theirs = entry && betaUse.has(code) && betaUse.get(code).xuid === account.xuid;
+    let use = entry && betaUse.get(code);
+    // Bind the claim to the unlock it observed, even if both happened in the same clock tick.
+    // Only older beta-use.json entries need the original time comparison (also in deploy/beta.js).
+    if (use && entry.reset && (use.reset === undefined ? !(use.firstUsed > entry.reset) : use.reset !== entry.reset))
+        use = undefined;
+    const theirs = use && use.xuid === account.xuid;
     if (!theirs && (betaGuessing(req.clientIp, false) >= BETA_GUESSES || betaGuessing(account.xuid, false) >= BETA_GUESSES))
         throw new HttpError(429, 'slow_down', 'Too many wrong codes. Wait an hour and try again.');
     if (!entry) {
@@ -3535,15 +3559,12 @@ function betaAccess(req, rawCode) {
         betaLog('refused: switched off', who);
         throw new HttpError(403, 'code_revoked', 'This access code has been switched off.');
     }
-    let use = betaUse.get(code);
-    if (use && entry.reset && !(use.firstUsed > entry.reset))
-        use = undefined; // unlocked since: whoever uses it next keeps it
     if (use && use.xuid !== account.xuid) {
         betaLog('refused: belongs to another player', { ...who, owner: use.gamertag });
         throw new HttpError(403, 'code_taken', 'This access code belongs to another player. Ask for one of your own.');
     }
     if (!use) {
-        use = { xuid: account.xuid, gamertag: account.gamertag, firstUsed: now(), downloads: 0 };
+        use = { xuid: account.xuid, gamertag: account.gamertag, reset: entry.reset || 0, firstUsed: now(), downloads: 0 };
         betaUse.set(code, use);
         betaLog('first use', who);
     }

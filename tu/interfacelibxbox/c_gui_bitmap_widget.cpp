@@ -59,9 +59,11 @@
 #include "game/game_globals.h"
 #include "rasterizer/rasterizer_global_definitions.h"
 #include "interface/gui_screens/start_menu/start_menu_string_ids.h"
+#include "interface/main_menu_scene.h"
 
 static const unsigned long k_extended_palette = 0x4000;
 static const unsigned long k_inactive_palette = 0x2000;
+static const unsigned long k_mythic_channel = 0x1000;
 #endif
 #include "interface/c_gui_list_item_widget.h"
 #include "interface/list_widget_definition.h"
@@ -459,6 +461,10 @@ void c_gui_bitmap_widget::assemble_render_data(s_gui_widget_render_data *render_
         for (int i = 0; i < 4; i += 2)
             points[i + 1].y = points[i].y + (points[i + 1].y - points[i].y) * ratio;
     }
+    if (!scaled && mythic_menu_is_channel(this))
+        bitmap_render_data->flags |= k_mythic_channel;
+    else
+        bitmap_render_data->flags &= ~k_mythic_channel;
     bool is_network_mode_live_logo = false;
     if (m_animated_state.bitmap_sprite_sequence == 0 && m_animated_state.bitmap_sprite_frame == 0 &&
         bitmap_definition_index != -1 && !scaled && !player_emblem)
@@ -815,6 +821,9 @@ extern "C" void render_bitmap(const s_gui_bitmap_widget_render_data *render_data
             port_cui_widget_scissor scissor(*window_bounds, canvas, full_bleed);
             // The draw converts its vertices to clip space in place.
             const float x = vertices[0].x, y = vertices[0].y;
+            if ((render_data->flags & k_mythic_channel) && bitmap)
+                mythic_menu_draw_channel(&parameters, vertices, (float)(flipped ? bitmap->width : bitmap->height));
+            else
 #endif
             rasterizer_psuedo_dynamic_screen_quad_draw(&parameters, vertices);
 #if !defined(_XBOX) || defined(__clang__)

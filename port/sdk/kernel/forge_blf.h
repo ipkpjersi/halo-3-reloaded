@@ -13,7 +13,8 @@ enum {
 };
 
 // Decode either Xbox or old PC data in a scratch buffer. On failure discard the buffer.
-// Encode a validated native image in place. Neither conversion touches trailing padding.
+// Encode a validated native image in place. Neither conversion touches trailing padding,
+// except that decoding removes the extra word some map editors put before _eof.
 int port_forge_blf_decode(unsigned char *file, unsigned int size);
 int port_forge_blf_encode(unsigned char *file, unsigned int size);
 int port_forge_blf_header(const unsigned char *prefix, unsigned int size, void *metadata);

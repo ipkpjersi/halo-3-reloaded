@@ -113,8 +113,13 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
     { k_section_display, "window_mode", "HALO3_WINDOW_MODE", k_kind_choice, 1, 0, 0, k_window_modes, PORT_CONFIG_DEFAULT_WINDOW_MODE,
       "windowed, borderless (no frame, filling the screen's work area) or fullscreen" },
     { k_section_display, "aspect_ratio", "HALO3_ASPECT_RATIO", k_kind_choice, 1, 0, 0, k_aspect_ratios, "auto",
+#if defined(__APPLE__)
+      "Resolution presets use auto (16:9 or the display aspect if wider), 16:9, 16:10 or 21:9.\n"
+      "Select Native Display under Auto for the exact screen size. Explicit resolutions keep their shape." },
+#else
       "the shape of the Resolution presets in the Settings menu: auto (match your display), 16:9, 16:10, or 21:9\n"
       "(ultrawide). The game draws at whatever resolution is set" },
+#endif
     { k_section_display, "resolution", "HALO3_RESOLUTION", k_kind_resolution, 1, 0, 0, 0, "native",
       "native (the game's own 1152x640, shown 16:9; res_scale applies) or the size the game renders at:\n"
       "1280x720, 1920x1080, 2560x1440, 3840x2160, ultrawide 2560x1080 or 3440x1440, ... (res_scale is then 1)" },
@@ -219,7 +224,7 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
       "number of built-in bots to add to your Custom Games lobby when hosting (0 to 15)" },
     { k_section_network, "bot_difficulty", "HALO3_BOT_DIFFICULTY", k_kind_choice, 1, 0, 0, k_bot_difficulties, "auto",
       "how well the bots in Custom Games you host play: auto (each bot's own level, as before), easy, normal, heroic,\n"
-      "legendary, mythic, or mixed (each bot draws one of easy to legendary for the match). Matchmaking bots always\n"
+      "legendary, mythic, or mixed (each bot draws one of easy to mythic for the match). Matchmaking bots always\n"
       "use auto" },
     { k_section_network, "diagnostics", "HALO3_DIAGNOSTICS", k_kind_choice, 1, 0, 0, k_diagnostic_modes, "auto",
       "diagnostics: auto (share on beta and dev, off on stable), off, local, or share numeric stability,\n"
@@ -296,6 +301,8 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
       "dead zone, even diagonals, turn acceleration only with the stick pushed right over)" },
     { k_section_input, "guide_shortcut", "HALO3_GUIDE_SHORTCUT", k_kind_flag, 1, 0, 0, 0, "0",
       "hold Back and press Start on a controller to open the Guide" },
+    { k_section_engine, "expanded_saves", "HALO3_EXPANDED_SAVES", k_kind_flag, 0, 0, 0, 0, "0",
+      "List up to 2048 saved items per profile instead of 151. Restart to apply." },
     { k_section_engine, "native_streaming", "HALO3_NATIVE_STREAMING", k_kind_flag, 0, 0, 0, 0, "1",
       "Use native map and sound reads (1) or the compatibility reader (0). Restart to apply." },
 #define CONFIG_BINDING_ROW(id, key, label, modern, classic) \
@@ -347,7 +354,7 @@ static int exported(int setting)
 #if defined(_WIN32)
            setting != PORT_SETTING_HTTPS_PROVIDER &&
 #endif
-           setting != PORT_SETTING_MODDED_MAPS;
+           setting != PORT_SETTING_MODDED_MAPS && setting != PORT_SETTING_EXPANDED_SAVES;
 }
 
 static const char k_file_comment[] =
@@ -2039,6 +2046,12 @@ PORT_MS_ABI int port_config_use_openssl(void)
 PORT_MS_ABI int port_config_native_streaming(void)
 {
     return same(g_config.launch[PORT_SETTING_NATIVE_STREAMING], "1");
+}
+
+// The catalogue and its menus must use the same limit for the lifetime of the profile.
+PORT_MS_ABI int port_config_expanded_saves(void)
+{
+    return same(g_config.launch[PORT_SETTING_EXPANDED_SAVES], "1");
 }
 
 PORT_MS_ABI int port_config_bot_backfill(void)

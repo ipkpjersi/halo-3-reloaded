@@ -96,7 +96,9 @@ Part of [`prewarm_start`](../../port/sdk/d3d/vulkan_device.cpp#L16308).
 
 A PC cannot use a shader right away. The graphics driver must first build it for the exact card, and that can take long enough to be seen as a stutter. [`prewarm_start`](../../port/sdk/d3d/vulkan_device.cpp#L16308) starts helper threads that do this ahead of time, while a map loads. By default half the processor cores are used, but at most twelve threads, and only one or two on a processor with four cores or fewer.
 
-They know what to build in two ways. The map's shaders are announced while it loads. The port also keeps a list of the combinations that were needed before. For the normal shader file, version 5, it comes with a ready-made one. If a draw needs something that is not ready, the game waits for it. A setting for testing skips the draw instead, but that can leave holes in the picture.
+They know what to build in two ways. The map's shaders are announced while it loads. The port also keeps a list of the combinations that were needed before. For the normal shader file, version 5, it comes with a ready-made one. The loading map's work always goes first. What other maps used before is built only when nothing else is left to do.
+
+If a draw needs something that is not ready, the game builds it on the spot, or waits if a helper is already building it. A setting for testing skips the draw instead, but that can leave holes in the picture. With Vulkan, helpers and some image work share one table, so they take turns with it. The other graphics APIs have no such table, so a frame there never waits for a helper unless it needs what that helper is building.
 
 With Vulkan and Direct3D 12, the driver's finished work is saved in a file, so the next start is much faster. With Direct3D 11 the driver keeps its own store. A damaged or outdated file is ignored.
 

@@ -790,7 +790,8 @@ static void rasterizer_render_targets_surface_description(const s_surface_group_
         level = c_rasterizer::_res_default;
     }
 #endif
-    if (surface == c_rasterizer::_surface_depth_stencil_multisample || surface == c_rasterizer::_surface_distortion)
+    // _surface_distortion stays half its view's size: player_view_submit_distortions.
+    if (surface == c_rasterizer::_surface_depth_stencil_multisample)
     {
         switch (level)
         {

@@ -173,6 +173,7 @@ typedef NS_ENUM(NSInteger, SetupAction) {
     SetupActionClearODST,
     SetupActionCheckUpdates,
     SetupActionPlay,
+    SetupActionPlayMetal,
 };
 
 @interface SetupWindow : NSObject <NSApplicationDelegate, NSWindowDelegate>
@@ -213,6 +214,7 @@ static void setup_divider(NSView *view, CGFloat y)
     NSButton *_updates;
     NSButton *_close;
     NSButton *_play;
+    NSButton *_playMetal;
     SetupAction _action;
     BOOL _has_disc;
     BOOL _waiting_for_action;
@@ -286,6 +288,10 @@ static void setup_divider(NSView *view, CGFloat y)
     _close = [self button:@"Close" action:SetupActionClose frame:NSMakeRect(335, 14, 86, 32)];
     _close.keyEquivalent = @"\e";
     _play = [self button:@"Play" action:SetupActionPlay frame:NSMakeRect(433, 14, 143, 32)];
+#if defined(__arm64__)
+    _playMetal = [self button:@"Play Metal" action:SetupActionPlayMetal frame:NSMakeRect(197, 14, 130, 32)];
+    _playMetal.toolTip = @"Try native Metal for this launch. First setup needs Python 3 and SPIRV-Cross.";
+#endif
     _window.defaultButtonCell = _play.cell;
     _window.initialFirstResponder = _choose_disc;
     return self;
@@ -311,14 +317,14 @@ static void setup_divider(NSView *view, CGFloat y)
     _waiting_for_action = YES;
     _choose_disc.enabled = _choose_odst.enabled = _updates.enabled = _close.enabled = YES;
     _clear_odst.enabled = !_clear_odst.hidden;
-    _play.enabled = _has_disc;
+    _play.enabled = _playMetal.enabled = _has_disc;
     [_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     _action = SetupActionClose;
     [NSApp run];
     _waiting_for_action = NO;
     _choose_disc.enabled = _choose_odst.enabled = _clear_odst.enabled = NO;
-    _updates.enabled = _close.enabled = _play.enabled = NO;
+    _updates.enabled = _close.enabled = _play.enabled = _playMetal.enabled = NO;
     return _action;
 }
 
@@ -361,7 +367,7 @@ static void setup_divider(NSView *view, CGFloat y)
 {
     _preparing = YES;
     _cancelled = NO;
-    _choose_disc.enabled = _choose_odst.enabled = _clear_odst.enabled = _play.enabled = _updates.enabled = NO;
+    _choose_disc.enabled = _choose_odst.enabled = _clear_odst.enabled = _play.enabled = _playMetal.enabled = _updates.enabled = NO;
     _close.title = @"Cancel";
     _close.enabled = YES;
     _status.frame = NSMakeRect(48, 55, 528, 20);
@@ -507,6 +513,84 @@ static NSString *prepare_assets(NSString *tools, NSString *source, NSString *dat
     return ok ? disc : nil;
 }
 
+#if defined(__arm64__)
+// Prepare the ABI 5 pack and its matching archive together. Keep the normal
+// ABI 6 pack usable through cancellation, conversion failure and renderer fallback.
+static BOOL prepare_metal(NSString *tools, NSString *game, NSString *disc, NSString *data, NSString *dlc,
+                          SetupWindow *setup)
+{
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *root = [data stringByAppendingPathComponent:@"shaders"];
+    NSString *pair = [root stringByAppendingPathComponent:@"metal"];
+    NSString *pack = [pair stringByAppendingPathComponent:@"xenos.pack"];
+    NSString *archive = [pair stringByAppendingPathComponent:@"xenos.msl.pack"];
+    NSString *image = [data stringByAppendingPathComponent:@"default.pe"];
+    NSString *converter = [NSBundle.mainBundle pathForResource:@"metal_shaders" ofType:@"py"];
+    NSString *converterID = [NSBundle.mainBundle objectForInfoDictionaryKey:@"Halo3MetalConverterID"];
+    if (!converter || !converterID.length) {
+        show_error(@"This copy of Halo 3 is missing the Metal shader converter. Reinstall the Apple silicon app.");
+        return NO;
+    }
+    NSMutableArray<NSString *> *maps = [NSMutableArray array];
+    add_map_stamps(maps, [disc stringByAppendingPathComponent:@"maps"], @"maps", NO);
+    [maps sortUsingSelector:@selector(compare:)];
+    NSString *stamp = [NSString stringWithFormat:@"%@\n%@\n%@\n%@", converterID, shader_preparation_stamp(disc, dlc, dlc),
+                       [files attributesOfItemAtPath:image error:nil].fileModificationDate,
+                       [maps componentsJoinedByString:@"\n"]];
+    NSString *cached = [NSString stringWithContentsOfFile:[pair stringByAppendingPathComponent:@"stamp"]
+                                                encoding:NSUTF8StringEncoding error:nil];
+    if (![stamp isEqualToString:cached] || !regular_file(pack) || !regular_file(archive)) {
+        NSString *cross = @"/opt/homebrew/bin/spirv-cross";
+        NSString *python = @"/opt/homebrew/bin/python3";
+        if (![files isExecutableFileAtPath:cross] || ![files isExecutableFileAtPath:python]) {
+            show_error(@"Native Metal setup requires Python 3 and SPIRV-Cross. Install them with "
+                       @"brew install python spirv-cross, or choose Play to use MoltenVK.");
+            return NO;
+        }
+        NSString *stage = [root stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        NSString *source = [stage stringByAppendingPathComponent:@"xenos.pack"];
+        NSString *output = [stage stringByAppendingPathComponent:@"xenos.msl.pack"];
+        NSString *logPath = [data stringByAppendingPathComponent:@"metal-setup.log"];
+        if (![files createFileAtPath:logPath contents:nil attributes:nil] ||
+            ![files createDirectoryAtPath:stage withIntermediateDirectories:YES attributes:nil error:nil]) {
+            show_error(@"Cannot prepare the Metal shader folder. Check free space and folder permissions.");
+            return NO;
+        }
+        NSFileHandle *log = [NSFileHandle fileHandleForWritingAtPath:logPath];
+        [setup beginPreparation];
+        [setup showProgress:@"Preparing native Metal shaders…"];
+        BOOL ok = log && run_tool([tools stringByAppendingPathComponent:@"shaderpack"],
+            @[@"--xenos", @"--xenos-abi", @(XE_ABI_VERSION).stringValue, @"--all", @"--progress",
+              @"--maps-dir", [disc stringByAppendingPathComponent:@"maps"], @"--dlc-dir", dlc,
+              @"--executable", image, @"--game", game, @"--out", source, @"-j", @"1"], log, setup);
+        if (ok) {
+            [setup showProgress:@"Translating shaders for Metal. This can take several minutes…"];
+            ok = run_tool(python, @[@"-I", @"-B", converter, @"--pack", source, @"--msl-archive", output,
+                                    @"--spirv-cross", cross, @"--progress", @"-j", @"1"], log, setup) &&
+                 regular_file(output) && [stamp writeToFile:[stage stringByAppendingPathComponent:@"stamp"]
+                                                    atomically:YES encoding:NSUTF8StringEncoding error:nil] &&
+                 publish_directory(stage, pair);
+        }
+        [log closeFile];
+        [files removeItemAtPath:stage error:nil];
+        [setup endPreparation];
+        if (!ok) {
+            if (!setup.cancelled)
+                show_error([NSString stringWithFormat:@"Metal setup failed. See %@. You can still use Play.", logPath]);
+            return NO;
+        }
+    }
+    setenv("HALO3_SHADER_PACK_METAL", pack.fileSystemRepresentation, 1);
+    setenv("HALO3_METAL_MSL_ARCHIVE", archive.fileSystemRepresentation, 1);
+    setenv("HALO3_RENDERER", "metal", 1);
+    setenv("HALO3_METAL_EARLY_SUBMIT", "1", 0);
+    setenv("HALO3_METAL_PIPELINE_THREADS", "1", 0);
+    setenv("HALO3_METAL_ASYNC_PIPELINES", "0", 0);
+    setenv("HALO3_METAL_WARM_CACHE", "0", 0);
+    return YES;
+}
+#endif
+
 // Never start Cocoa, display a second setup window or launch the game from
 // --prepare. The caller has already validated and, if needed, extracted the ISO.
 static int prepare_only(void)
@@ -611,6 +695,9 @@ int main(int argc, char **argv)
                 return 0;
         }
         SetupWindow *setup = nil;
+#if defined(__arm64__)
+        BOOL useMetal = [arguments containsObject:@"--metal"];
+#endif
         while (YES) {
             BOOL extracted = disc_valid(disc);
             BOOL usable = extracted || disc_image(disc);
@@ -651,8 +738,17 @@ int main(int argc, char **argv)
                         if (halo3_check_for_update(NSBundle.mainBundle, data, lock, YES))
                             return 0;
                         continue;
+#if defined(__arm64__)
+                    case SetupActionPlayMetal:
+                        useMetal = YES;
+                        break;
+                    case SetupActionPlay:
+                        useMetal = NO;
+                        break;
+#else
                     case SetupActionPlay:
                         break;
+#endif
                     default:
                         return 0;
                 }
@@ -707,6 +803,17 @@ int main(int argc, char **argv)
         setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "1", 0);
         NSString *bin_dir = NSBundle.mainBundle.executablePath.stringByDeletingLastPathComponent;
         NSString *game = [bin_dir stringByAppendingPathComponent:@"halo3-game"];
+#if defined(__arm64__)
+        if (useMetal) {
+            if (!setup)
+                setup = [[SetupWindow alloc] init];
+            const char *override = getenv("HALO3_DLC");
+            NSString *activeDLC = override ? [NSString stringWithUTF8String:override] : dlc;
+            if (!prepare_metal(tools, game, disc, data, activeDLC, setup))
+                return setup.cancelled ? 0 : 1;
+            [setup.window orderOut:nil];
+        }
+#endif
         NSString *log_path = [data stringByAppendingPathComponent:@"halo3.log"];
         int log = open(log_path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
         if (log < 0 || dup2(log, STDOUT_FILENO) < 0 || dup2(log, STDERR_FILENO) < 0) {

@@ -12,10 +12,12 @@
 // DXIL for Direct3D 12 (registers and root signature: helper_binding.hlsli), each build with its -D as above:
 //   dxc -T cs_6_0 -E main -HV 2021 -O3 -WX port/sdk/d3d/edram_7e3.hlsl -Fo <out>.dxil
 
+#ifndef COPY_7E3
 #include "helper_binding.hlsli"
 
 XE_VK([[vk::binding(0, 0)]]) Texture2D<float4> source : register(t0);
 XE_VK([[vk::binding(1, 0)]] [[vk::image_format("rgb10a2")]]) RWTexture2D<float4> destination : register(u0);
+#endif
 
 uint float_to_7e3(float value)
 {
@@ -34,6 +36,13 @@ uint float_to_7e3(float value)
     return ((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16) & 0x3ffu;
 }
 
+float4 encode_7e3(float4 color)
+{
+    const uint3 encoded = uint3(float_to_7e3(color.r), float_to_7e3(color.g), float_to_7e3(color.b));
+    return float4(float3(encoded) / 1023.0f, saturate(color.a));
+}
+
+#ifndef COPY_7E3
 [RootSignature(XE_HELPER_ROOT_SIGNATURE)]
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -42,7 +51,6 @@ void main(uint3 id : SV_DispatchThreadID)
     destination.GetDimensions(width, height);
     if (id.x >= width || id.y >= height)
         return;
-    const float4 color = source.Load(int3(id.xy, 0));
-    const uint3 encoded = uint3(float_to_7e3(color.r), float_to_7e3(color.g), float_to_7e3(color.b));
-    destination[id.xy] = float4(float3(encoded) / 1023.0f, saturate(color.a));
+    destination[id.xy] = encode_7e3(source.Load(int3(id.xy, 0)));
 }
+#endif

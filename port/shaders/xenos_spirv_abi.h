@@ -119,6 +119,22 @@ static_assert(XE_V6_CHUNK_COUNT * XE_V6_CHUNK_BYTES == XE_V6_ZERO_TABLE, "ABI 6 
 /* xe_system.alpha_test[2] (xenos.h SYS_FLAG_*): XE_SYS_FLAG_POINT_PRIMITIVE = the draw is a point list (the pixel
  * shader's param gen register gets the point sprite coordinates in zw and a negative y, as the Xenos PsParamGen) */
 #define XE_SYS_FLAG_POINT_PRIMITIVE 1u
+/* DX12 only. Pixel shaders still have to prove identical sampling coordinates.
+ * A host predating this optimisation leaves the flag clear. */
+#define XE_SYS_FLAG_SHARED_SAMPLE_02 2u
+
+/* Compare the final descriptors written to the group, after anisotropy, mip
+ * limits and view remapping. Only the three plain 2D texture pairs qualify. */
+static inline uint32_t xe_shared_sample_flags(uint32_t count, const uint32_t *binding, const uint64_t *handle)
+{
+    if (count != 6 || binding[0] != XE_BINDING_TEX_2D || binding[1] != XE_BINDING_SAMPLER ||
+        binding[2] != XE_BINDING_TEX_2D + 1 || binding[3] != XE_BINDING_SAMPLER + 1 ||
+        binding[4] != XE_BINDING_TEX_2D + 2 || binding[5] != XE_BINDING_SAMPLER + 2 ||
+        !handle[0] || !handle[1] || handle[0] != handle[4] || handle[1] != handle[5])
+        return 0;
+    return XE_SYS_FLAG_SHARED_SAMPLE_02;
+}
+
 typedef struct xe_system {
     float ndc_scale[4];       /*   0 oPos.xyz *= ndc_scale.xyz; w: original mask pixels per guest pixel */
     float ndc_offset[4];      /*  16 oPos.xyz += ndc_offset.xyz * oPos.w: half-pixel offset in NDC   (0,0,0,_) */
@@ -158,7 +174,7 @@ typedef struct xe_bool_loop {
 
 /* std140, 1280 bytes (ABI 5). derived[n] is what the shaders would otherwise decode from fetch constant n at every
  * fetch: x = the result components (bit c) that are degammaed (GPUSIGN_GAMMA through the swizzle), y = 2^exp_adjust
- * as float bits; z, w zero. */
+ * as float bits; z, w optional Direct3D sampling scales (zero on legacy hosts). */
 typedef struct xe_fetch {
     uint32_t constants[32][6];
     uint32_t derived[32][4];
@@ -181,6 +197,20 @@ static inline void xe_fetch_derive(const uint32_t *constant, uint32_t *out)
     out[1] = (uint32_t)(127 + exp_adjust) << 23;
     out[2] = 0;
     out[3] = 0;
+}
+
+/* Guest sizes, even if the host resource is scaled. Reciprocal multiplication is exact for
+ * powers of two. Otherwise cache the common normalized zero-offset correction directly,
+ * with a negative sign to distinguish it. Keep division for other offsets on those images. */
+static inline void xe_fetch_dxil_scales(uint32_t size, uint32_t *out)
+{
+    const uint32_t w = (size & 8191u) + 1u, h = ((size >> 13) & 8191u) + 1u;
+    const float numerator = ((w & (w - 1u)) | (h & (h - 1u))) ? -(1.5f / 1024.0f) : 1.0f;
+    union { float f; uint32_t u; } scale;
+    scale.f = numerator / (float)w;
+    out[2] = scale.u;
+    scale.f = numerator / (float)h;
+    out[3] = scale.u;
 }
 
 typedef struct xe_vertex_stream {
@@ -213,6 +243,7 @@ typedef struct xe_vertex_element {
 #define XE_VF_MODE_HALF 2u    /* 16-bit floats */
 #define XE_VF_MODE_FLOAT 3u   /* 32-bit floats */
 #define XE_VF_MODE_SHIFT 4u
+#define XE_VF_DXIL_WORDS_SHIFT 8u /* optional count in mode_flags bits 8..10, zero on older hosts */
 
 /* An element's layout (ABI 5), derived by the device from its format and flags (xe_vertex_unpack_fill), so the
  * shaders decode every format with the same code: component c is bits [offset, offset + width) of word `word`. */
@@ -233,6 +264,27 @@ typedef struct xe_vertex_fetch {
     xe_vertex_unpack unpack[32];
     float denominator[32][4]; /* per component the normalization divisor: 2^w - 1, signed 2^(w-1) - 1 (in float) */
 } xe_vertex_fetch;
+
+/* The highest word named by a present component. Computed once per declaration, independent of
+ * stream address, stride, endian and whether the shader computes its own index. */
+static inline uint32_t xe_vertex_word_count(const xe_vertex_unpack *un)
+{
+    uint32_t words = 0;
+    for (uint32_t c = 0; c < 4; ++c) {
+        const uint32_t word = (un->layout >> (8u * c + 5u)) & 3u;
+        if (((un->widths >> (8u * c)) & 255u) && word >= words)
+            words = word + 1u;
+    }
+    return words;
+}
+
+/* DXIL xe_load_element honours an explicit width. With no count supplied,
+ * or an old shader that ignores it, preserve the four-word read bound. */
+static inline uint32_t xe_vertex_fetch_bytes(const xe_vertex_unpack *un, int bounded)
+{
+    const uint32_t words = (un->mode_flags >> XE_VF_DXIL_WORDS_SHIFT) & 7u;
+    return bounded && words && words < 4 ? words * 4u : 16u;
+}
 
 /* The layout of a Xenos vertex format with element flags (xe_vertex_element), as the translator's decoder used to
  * switch over them: fixed-point components low bits first, a 64-bit format's second dword its components 2-3. */

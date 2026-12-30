@@ -841,7 +841,11 @@ static int vibration_suppressed_by_env(void)
     if (v < 0) {
         const char *sim = getenv("HALO3_BOT_SIM");
         const char *headless = getenv("HALO3_HEADLESS");
-        v = ((sim && sim[0] && sim[0] != '0') || (headless && headless[0] && headless[0] != '0')) ? 1 : 0;
+        // Recorded gameplay can request vibration for every player during an
+        // unattended replay. Keep those requests off the physical controllers.
+        const char *replay = getenv("HALO3_BENCHMARK_REPLAY");
+        v = (sim && sim[0] && sim[0] != '0') || (headless && headless[0] && headless[0] != '0') ||
+            (replay && replay[0] && replay[0] != '0');
         __atomic_store_n(&cached, v, __ATOMIC_RELEASE);
     }
     return v;

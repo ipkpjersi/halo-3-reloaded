@@ -323,6 +323,15 @@ void shader_pack_close(s_shader_pack *pack);
 const char *shader_pack_last_error(void);
 
 uint32_t shader_pack_module_count(const s_shader_pack *pack);
+#if defined(HALO3_NATIVE_METAL)
+/* Key used by the Metal source archive, independent of module ordering. */
+uint64_t shader_pack_module_hash(const s_shader_pack *pack, uint32_t index);
+/* Exclusive pack access during setup. Code passed to visit is valid only until it returns. */
+int shader_pack_inspect_module(s_shader_pack *pack, uint32_t index,
+                               void (*visit)(const uint32_t *, size_t, void *), void *context);
+#endif
+/* Check the decompressed code's size and CRC in the validated table without loading a module. */
+int shader_pack_module_matches(const s_shader_pack *pack, uint32_t index, uint32_t size, uint32_t crc);
 uint32_t shader_pack_shader_count(const s_shader_pack *pack);
 uint32_t shader_pack_explicit_count(const s_shader_pack *pack);
 
@@ -535,6 +544,12 @@ enum e_shader_pack_xenos_flags {
     k_shader_pack_xenos_bda = 32,         /* reads or writes memory by device address (vertex fetch, memexport) */
     k_shader_pack_xenos_guest_grid_masks = 64, /* pixel shader compiled with guest-grid filtering for raster-space masks */
     k_shader_pack_xenos_display_grid_masks = 128, /* masks support custom-resolution scene targets */
+    k_shader_pack_xenos_bounded_fetch = 256, /* DXIL compute loads at most the unpack word count when supplied */
+    k_shader_pack_xenos_particle_layout_v1 = 512, /* optional checked DXIL update module in flags[31:16] */
+    k_shader_pack_xenos_mesh_layout_v1 = 1024, /* checked DXIL vertex module in flags[31:16] */
+    k_shader_pack_xenos_mesh_layout_no_clip = 2048, /* direct draws without enabled clip planes only */
+    k_shader_pack_xenos_zero_alpha = 4096, /* DXIL variant in flags[31:16] writes zero after the alpha test */
+    k_shader_pack_xenos_snapshot_alpha = 8192, /* DXIL displacement variant preserves the alpha of texture 1 */
 };
 
 struct s_shader_pack_file_xenos {
@@ -683,6 +698,20 @@ uint32_t shader_pack_module_format(const s_shader_pack *pack);
 /* Version 4: the point-sprite geometry shader module and the root signature module; SHADER_PACK_NOT_FOUND otherwise. */
 uint32_t shader_pack_xenos_point_gs(const s_shader_pack *pack);
 uint32_t shader_pack_xenos_root_signature(const s_shader_pack *pack);
+
+/* DXIL only. An optional "OPA1" table between the v4 header and module_offset holds a uint32 count,
+ * then one module index per original translated module (SHADER_PACK_NOT_FOUND if absent). Specialized
+ * modules follow the root signature. Returns the original index for older packs and other formats. */
+uint32_t shader_pack_opaque_pixel_module(const s_shader_pack *pack, uint32_t module);
+
+/* Optional DXIL v4 XCR1 table after the module descriptors. One record per
+ * Xenos shader in file order, one bit per 16-byte row. The shader stage
+ * selects the float bank. NULL means the reader must use the full blocks. */
+struct s_shader_pack_dxil_rows {
+    uint32_t floats[8];
+    uint32_t fetch[3];
+};
+const struct s_shader_pack_dxil_rows *shader_pack_dxil_rows(const s_shader_pack *pack, uint32_t index);
 
 #ifdef __cplusplus
 }

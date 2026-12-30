@@ -117,6 +117,7 @@ enum port_setting {
     PORT_SETTING_VIBRATION,     // [input]   vibration      HALO3_VIBRATION      0 (off) .. 100 (percent)         (live)
     PORT_SETTING_CONTROLLER_AIMING, // [input] controller_aiming HALO3_CONTROLLER_AIMING original | modern         (live)
     PORT_SETTING_GUIDE_SHORTCUT, // [input] guide_shortcut HALO3_GUIDE_SHORTCUT 0 | 1 (live)
+    PORT_SETTING_EXPANDED_SAVES, // [engine] expanded_saves HALO3_EXPANDED_SAVES 0 | 1 (restart)
     PORT_SETTING_NATIVE_STREAMING, // [engine] native_streaming HALO3_NATIVE_STREAMING 1 | 0 (restart)
     // [bindings] <action> = <inputs>: one per keyboard and mouse action (kbm_bindings.h's PORT_KBM_ACTIONS, in its
     // order: PORT_SETTING_BINDING_FIRST + port_kbm_action), "space", "1, wheel", "none"; no variable (live)
@@ -225,6 +226,7 @@ PORT_MS_ABI float port_config_voice_chat_gain(void);
 // HALO3_RELEASE_VERSION); "" when the game was not started by a release's launcher (a build run straight from the build
 // folder). Printable ASCII only, at most 47 characters. Any thread.
 PORT_MS_ABI const char *port_config_release_version(void);
+PORT_MS_ABI int port_config_expanded_saves(void);
 PORT_MS_ABI int port_config_native_streaming(void);
 PORT_MS_ABI int port_config_bot_backfill(void); // 0 normal, 1 delay 45s, 2 off (humans only)
 PORT_MS_ABI int port_config_modded_maps(void);
@@ -236,7 +238,7 @@ PORT_MS_ABI int port_config_custom_bots(void); // 0..15 bots in Custom Games lob
 PORT_MS_ABI int port_config_custom_bots_locked(void);
 PORT_MS_ABI void port_config_set_custom_bots(int count);
 // Custom Games bots you host: 0 auto (each bot's own baked-in tier, as before), 1 easy, 2 normal, 3 heroic,
-// 4 legendary, 5 mythic, 6 mixed (each bot draws one of easy..legendary for the match). Matchmaking always uses auto.
+// 4 legendary, 5 mythic, 6 mixed (each bot draws one of easy..mythic for the match). Matchmaking always uses auto.
 // Edit Game Options lists it beneath Bot Count (include/interface/custom_game_bots.h).
 PORT_MS_ABI int port_config_bot_difficulty(void);
 PORT_MS_ABI int port_config_bot_difficulty_locked(void);

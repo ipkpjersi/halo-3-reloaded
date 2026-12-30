@@ -483,6 +483,31 @@ static int check_unavailable(void)
     return 0;
 }
 
+static int check_expanded_saves(void)
+{
+    int count;
+    const port_settings_category *categories = port_settings_categories(&count);
+    CHECK(!port_config_expanded_saves() && !port_config_live(PORT_SETTING_EXPANDED_SAVES));
+    for (int c = 0; c < count; ++c) {
+        for (int r = 0; r < categories[c].row_count; ++r) {
+            if (categories[c].rows[r].setting != PORT_SETTING_EXPANDED_SAVES)
+                continue;
+            CHECK(!strcmp(categories[c].title, "Gameplay / HUD"));
+            CHECK(port_settings_change(c, r, 1) && !port_config_expanded_saves());
+            CHECK(port_config_restart_pending(PORT_SETTING_EXPANDED_SAVES));
+            memset(&g_config, 0, sizeof(g_config));
+            port_config_init();
+            CHECK(port_config_expanded_saves());
+            CHECK(port_settings_change(c, r, -1) && port_config_expanded_saves());
+            memset(&g_config, 0, sizeof(g_config));
+            port_config_init();
+            CHECK(!port_config_expanded_saves());
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int check_main_menu_scene(void)
 {
     const int display = PORT_DISPLAY_CATEGORY, scene = find_row(PORT_SETTING_MAIN_MENU_SCENE);
@@ -506,15 +531,65 @@ static int check_main_menu_scene(void)
     return 0;
 }
 
+static int check_display_presets(void)
+{
+    const int display = PORT_DISPLAY_CATEGORY;
+    const int resolution = find_row(PORT_SETTING_RESOLUTION), aspect = find_row(PORT_SETTING_ASPECT_RATIO);
+    CHECK(resolution >= 0 && aspect >= 0);
+    port_settings_row row;
+    fixture_display = (port_display_mode){3024, 1964, 120};
+    port_settings_prepare(display);
+    CHECK(port_settings_read(display, resolution, 0, 0, 0, &row) && !strcmp(row.detail, "Original (1152x640)"));
+    CHECK(port_settings_change(display, resolution, 2));
+#ifdef __APPLE__
+    CHECK(port_settings_read(display, resolution, 0, 0, 0, &row) && !strcmp(row.detail, "720p (1280x720)"));
+#else
+    CHECK(port_settings_read(display, resolution, 0, 0, 0, &row) && !strcmp(row.detail, "720p (1108x720)"));
+#endif
+    CHECK(port_settings_change(display, resolution, 2));
+    CHECK(port_settings_read(display, resolution, 0, 0, 0, &row));
+#ifdef __APPLE__
+    CHECK(!strcmp(row.detail, "1080p (1920x1080)"));
+#else
+    CHECK(!strcmp(row.detail, "1080p (1662x1080)"));
+#endif
+    char automatic[sizeof(row.detail)];
+    strcpy(automatic, row.detail);
+    CHECK(port_settings_change(display, aspect, 1));
+    CHECK(port_settings_read(display, resolution, 0, 0, 0, &row) && !strcmp(row.detail, "1080p (1920x1080)"));
+    CHECK(port_settings_change(display, aspect, 1));
+    CHECK(port_settings_read(display, resolution, 0, 0, 0, &row) && !strcmp(row.detail, "1080p (1728x1080)"));
+    CHECK(port_settings_change(display, aspect, 1));
+    CHECK(port_settings_read(display, resolution, 0, 0, 0, &row) && !strcmp(row.detail, "1080p (2560x1080)"));
+    CHECK(port_settings_change(display, aspect, 1));
+    CHECK(port_settings_read(display, resolution, 0, 0, 0, &row) && !strcmp(row.detail, automatic));
+    CHECK(port_settings_change(display, resolution, 3));
+    CHECK(port_settings_read(display, resolution, 0, 0, 0, &row) && !strcmp(row.detail, "Native Display (3024x1964)"));
+    CHECK(port_config_set(PORT_SETTING_RESOLUTION, "1662x1080") > 0);
+    port_settings_prepare(display);
+    CHECK(port_settings_read(display, resolution, 0, 0, 0, &row) && strstr(row.detail, "1662x1080"));
+    fixture_display = (port_display_mode){3440, 1440, 100};
+    CHECK(port_config_set(PORT_SETTING_RESOLUTION, "native") > 0);
+    port_settings_prepare(display);
+    CHECK(port_settings_change(display, resolution, 4));
+    CHECK(port_settings_read(display, resolution, 0, 0, 0, &row) && !strcmp(row.detail, "1080p (2580x1080)"));
+    fixture_display = (port_display_mode){0};
+    CHECK(port_config_set(PORT_SETTING_RESOLUTION, "native") > 0);
+    port_settings_prepare(display);
+    return 0;
+}
+
 int main(void)
 {
     copy_string(ini, sizeof(ini), "[display]\nresolution = native\nres_scale = 2\n");
     port_config_init();
     const int display = PORT_DISPLAY_CATEGORY;
     port_settings_prepare(display);
+    CHECK(!check_display_presets());
     CHECK(!check_every_setting());
     CHECK(!check_unavailable());
     CHECK(!check_main_menu_scene());
+    CHECK(!check_expanded_saves());
     const int light = find_row(PORT_DISPLAY_BRIGHTNESS), subs = find_row(PORT_DISPLAY_SUBTITLES);
     const int resolution = find_row(PORT_SETTING_RESOLUTION), scale = find_row(PORT_SETTING_RES_SCALE);
     CHECK(light >= 0 && subs >= 0 && resolution >= 0 && scale == resolution + 1);

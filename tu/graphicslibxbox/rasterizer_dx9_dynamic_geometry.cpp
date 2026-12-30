@@ -1228,6 +1228,12 @@ void c_rasterizer::draw_full_window_displacement(const rectangle2d *bounds, s_di
         viewport.x0 = 0;
         viewport.y1 = (short)c_rasterizer::render_globals.k_render_resolution_y;
         viewport.x1 = (short)c_rasterizer::render_globals.k_render_resolution_x;
+#if !defined(_XBOX) || defined(__clang__)
+        // The grid spans the displacement texture, which holds this view and not the screen. Drawn over the whole screen, a
+        // split-screen view would show the top left part of its distortion, enlarged.
+        if (!screenshot_globals.in_progress)
+            viewport = *bounds;
+#endif
         c_rasterizer::set_viewport(viewport, 0.0f, 1.0f);
 
         real_vector4d screen_constants = { 0.0f };

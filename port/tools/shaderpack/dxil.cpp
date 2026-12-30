@@ -18,6 +18,7 @@
 // it). DXC runs through dxil_spawn (spawn.cpp).
 #define TOOL_LIBRARY // shaderpack's entry point is in main.cpp
 #include "shaderpack.h"
+#include "spirv_modules.h"
 
 static const u32 DXIL_PACK_VERSION = 4;
 static const u32 DXIL_HEADER_SIZE = 116;
@@ -34,10 +35,12 @@ namespace {
 struct Dxil_Result {
     Array<u32> spirv;
     Str text;
+    Str opaque_text;
+    Str layout_text;
+    u32 layout_module;
     Str profile;
     xenos::Meta meta;
     Str error;
-    isize spv_module;
     isize module;
 };
 
@@ -80,10 +83,14 @@ void dxil_translate_worker(Dxil_Pool *pool) {
         xenos::Stage stage = xenos_stage(s->stage);
         xenos::Guest_Grid mask = guest_grid(s);
         xenos::Result r = xenos::translate_shader(s->object.slice(), s->ucode.slice(), stage, xenos::ABI_VERSION, mask);
-        xenos::HLSL_Result hr = xenos::translate_shader_hlsl(s->object.slice(), s->ucode.slice(), stage, mask);
+        xenos::HLSL_Result hr = xenos::translate_shader_hlsl(s->object.slice(), s->ucode.slice(), stage, mask,
+                                                             !opts.dxbc && !opts.glsl);
         Dxil_Result &out = pool->results[i];
         out.spirv = r.words;
         out.text = hr.text;
+        out.opaque_text = hr.opaque_text;
+        out.layout_text = hr.layout_text;
+        out.layout_module = 0;
         out.profile = str_clone(hr.profile);
         out.meta = hr.meta;
         if (r.error.n > 0) {
@@ -350,27 +357,16 @@ void dxil_build(Microcode_Set *mc, isize maps) {
 
     // modules: the translated shaders deduplicated by source, which must group them as the SPIR-V modules do
     Modules modules = {};
-    Map<u64, Array<isize>> spv_index = {};
-    Array<Slice<u8>> spv_codes = {};
+    Spirv_Validation spv = {};
     for (isize i = 0; i < n; i++) {
         Dxil_Result &r = pool.results[i];
         r.module = modules.add(r.text, r.profile, S("main"), afmt("%s %016x", r.profile, mc->shaders[i].hash));
-        Slice<u8> code = Slice<u8>{(u8 *)r.spirv.data, r.spirv.len * 4};
-        u64 hs = fnv64a(code.data, (size_t)code.len);
-        r.spv_module = -1;
-        if (Array<isize> *l = spv_index.find(hs)) {
-            for (isize mi : *l)
-                if (slice_equal(spv_codes[mi].data, spv_codes[mi].len, code.data, code.len)) r.spv_module = mi;
-        }
-        if (r.spv_module < 0) {
-            r.spv_module = spv_codes.len;
-            spv_codes.push(code);
-            spv_index[hs].push(r.spv_module);
-        }
-        if (r.spv_module != r.module)
+        isize spv_module = spv.add(r.spirv.slice(), r.module);
+        if (spv_module != r.module)
             fail("shader %016x: HLSL module %d, SPIR-V module %d (the backends group the shaders differently)", mc->shaders[i].hash,
-                 r.module, r.spv_module);
+                 r.module, spv_module);
     }
+    spv.free_all();
     isize translated = modules.list.len;
     isize tess_vs = modules.add(glsl ? glsl_helper_tess_vs() : xenos::hlsl_helper_tess_vs(), S("vs_6_0"), S("main"), S("tessellation VS"));
     // (shader model 4.0 has no hull shader: the slot repeats the vertex shader, and the device draws grids)
@@ -395,6 +391,26 @@ void dxil_build(Microcode_Set *mc, isize maps) {
     outfln("shaderpack %s: %d shaders translated by both backends in %s (metadata and module grouping agree): %d translated modules + %d helpers",
            tag, n, duration_str(translate_time), translated, modules.list.len - translated);
     for (Dxil_Result &r : pool.results) r.spirv.free_all();
+
+    // Append specializations after the helpers. Original module indices and the normal
+    // pixel programs stay usable by older readers. The table is covered by the table CRC.
+    Array<u32> opaque = {};
+    if (!dxbc && !glsl) {
+        opaque.resize(translated);
+        for (u32 &index : opaque) index = 0xffffffffu;
+        for (Dxil_Result &r : pool.results) {
+            if (!r.opaque_text.n || opaque[r.module] != 0xffffffffu) continue;
+            opaque[r.module] = (u32)modules.add(r.opaque_text, r.profile, S("main"), afmt("opaque PS %d", r.module));
+        }
+        outfln("shaderpack %s: %d additional opaque pixel shaders", tag, modules.list.len - root_sig - 1);
+        // The original module remains the default for older readers. The
+        // optional variant index fits in the upper half of the entry flags.
+        for (Dxil_Result &r : pool.results) {
+            if (!r.layout_text.n || modules.list.len >= 65536) continue;
+            const isize index = modules.add(r.layout_text, r.profile, S("main"), afmt("fixed layout %d", r.module));
+            if (index > root_sig) r.layout_module = (u32)index;
+        }
+    }
 
     // compile
     Str work = opts.dxil_work;
@@ -443,7 +459,10 @@ void dxil_build(Microcode_Set *mc, isize maps) {
     Strings st = {};
     intern(&st, S(""));
     Xenos_Tables t = {};
-    for (isize i : order) xenos_table_row(&t, &st, &mc->shaders[i], &pool.results[i].meta, pool.results[i].module);
+    for (isize i : order) {
+        Dxil_Result &r = pool.results[i];
+        xenos_table_row(&t, &st, &mc->shaders[i], &r.meta, r.module, r.layout_module);
+    }
     st.data.align4();
     Buf module_table = {}, blob = {};
     u32 blob_off = 0;
@@ -462,8 +481,24 @@ void dxil_build(Microcode_Set *mc, isize maps) {
     }
     Buf file = {};
     file.b.resize(DXIL_HEADER_SIZE);
+    if (opaque.len) {
+        file.str("OPA1");
+        file.put32((u32)opaque.len);
+        for (u32 index : opaque) file.put32(index);
+    }
     u32 module_offset = (u32)file.len();
     file.str(module_table.view());
+    // Optional v4 table in the CRC-covered gap before the shader entries.
+    // Older readers follow xenos_offset and keep uploading whole banks.
+    if (!glsl && !dxbc) {
+        file.str("XCR1");
+        file.put32((u32)n);
+        for (isize i : order) {
+            const auto &rows = pool.results[i].meta.module_meta;
+            for (u32 bits : rows.direct_float_mask) file.put32(bits);
+            for (u32 bits : rows.fetch_rows) file.put32(bits);
+        }
+    }
     u32 xenos_offset = (u32)file.len();
     file.str(t.xtable.view());
     u32 texture_offset = (u32)file.len();
@@ -526,7 +561,7 @@ void dxil_build(Microcode_Set *mc, isize maps) {
     Buf pb = {};
     for (Str k : keys) sb_fmt(&pb, " %s %d", k, profiles.get(k));
     outfln("shaderpack %s: modules by profile:%s", tag, pb.view());
-    outfln("shaderpack %s: %s: %d modules (%d translated + tess VS/HS + %d rectangle-list GS + point GS + root signature), DXIL %.1f MB, %.2f MB compressed; pack %.2f MB (version %d, ABI %d)",
+    outfln("shaderpack %s: %s: %d modules (%d translated, %d rectangle-list GS, plus helpers and variants), DXIL %.1f MB, %.2f MB compressed; pack %.2f MB (version %d, ABI %d)",
            tag, opts.out, modules.list.len, translated, rect_masks.len, (double)unique_raw / 1e6, (double)blob.len() / 1e6,
            (double)file.len() / 1e6, DXIL_PACK_VERSION, xenos::ABI_VERSION);
     if (opts.progress) {

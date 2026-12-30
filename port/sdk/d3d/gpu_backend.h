@@ -288,6 +288,9 @@ enum e_gpu_backend_kind {
     k_gpu_backend_d3d11 = 3,
     k_gpu_backend_gl = 4,
     k_gpu_backend_d3d10 = 5,
+#if defined(HALO3_NATIVE_METAL)
+    k_gpu_backend_metal = 6,
+#endif
 };
 
 /* Window systems a surface may be created for (instance extensions or factories are chosen at creation). The values
@@ -351,6 +354,8 @@ struct s_gpu_caps {
     uint32_t pipeline_library_fast_link; /* an unoptimized link is cheap: link fast, optimize on a worker */
     uint32_t dynamic_draw_state;      /* pipelines take cull / depth / stencil state when bound: keyed without it */
     uint32_t scene_effects;           /* gpu_cmd_draw_ao_shadow and gpu_cmd_cas draw something (0: they always answer 0) */
+    uint32_t compact_ao;              /* both AO passes support sampled + writable RG16F */
+    uint32_t dedicated_memory;        /* the local budget represents dedicated video memory */
     /* the universal Xenos layout's bind counts must fit (gpu_xenos_layout checks them too) */
     uint32_t max_stage_samplers, max_stage_sampled_images, max_stage_uniform_buffers, max_dynamic_uniform_buffers;
     uint32_t max_bind_groups;
@@ -376,6 +381,9 @@ struct s_gpu_stats {
     uint32_t transitions_skipped;     /* a read-only layout to itself: no barrier needed */
     uint32_t memory_failures;         /* driver allocations (memory, descriptor pools, pipelines) that failed for lack
                                          of memory: the frontend gives back pipelines it does not draw with */
+    /* Cached local memory sample (DXGI or Vulkan). A missing sample reports zero budget. */
+    uint32_t local_used_mib, local_budget_mib, pooled_kib, gpu_upload_rings;
+    uint32_t slot_wait_us;            /* elapsed fence wait when reusing the frame slot, excluding housekeeping */
 };
 
 /* ---- memory, buffers ---- */
@@ -414,6 +422,9 @@ enum e_gpu_image_usage {
     k_gpu_image_storage = 8u,
     k_gpu_image_color_attachment = 16u,
     k_gpu_image_depth_stencil_attachment = 32u,
+    /* Transfer destination only for buffer uploads. Never the destination
+     * of a scaled or format-converting blit that might require drawing. */
+    k_gpu_image_upload_only = 64u,
 };
 
 /* A view's component source (GPU_SWIZZLE builds the four). */
@@ -846,6 +857,9 @@ struct s_gpu_backend {
 enum e_gpu_renderer {
     k_gpu_renderer_auto = 0,   /* the platform's default: Vulkan (Linux; Windows with Direct3D 12 when it cannot start) */
     k_gpu_renderer_vulkan = 1,
+#if defined(HALO3_NATIVE_METAL)
+    k_gpu_renderer_metal = 6,
+#endif
     k_gpu_renderer_d3d12 = 2,
     k_gpu_renderer_d3d11 = 3,  /* Direct3D 11 (Windows; feature level 11_0 GPUs without Vulkan or Direct3D 12) */
     k_gpu_renderer_gl = 4,     /* OpenGL 3.1 or later; only when asked for */
@@ -876,12 +890,30 @@ const char *gpu_backend_name(uint32_t kind);
 gpu_result gpu_backend_create(uint32_t kind, const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
 
 /* The backends' own creators (gpu_backend.cpp's registry). */
+#if defined(HALO3_NATIVE_METAL)
+int metal_shader_archive_matches(uint32_t table_crc);
+struct s_gpu_fp_memexport_range;
+void metal_dispatch_memexport(s_gpu_backend *gpu, uint32_t groups,
+                              const struct s_gpu_fp_memexport_range *ranges, uint32_t count);
+uint32_t metal_cmd_antialias(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination,
+                              s_gpu_image *edges, s_gpu_image *weights, s_gpu_buffer *params,
+                              uint32_t offset, uint32_t width, uint32_t height);
+int metal_seed_pipeline(s_gpu_backend *gpu, uint64_t vertex, uint64_t fragment, const struct s_gpu_graphics_state *state);
+gpu_result metal_gpu_backend_create(const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
+#endif
 gpu_result vulkan_gpu_backend_create(const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
 #ifdef HALO3_64BIT
-/* Fast path for a 4x EDRAM depth view. Returns 0 when the caller should use rectangle copies. */
+#ifdef _WIN32
+/* A non-indexed rectangle list replacing a whole target. Only retire its snapshot if the draw was recorded. */
+uint32_t d3d12_gpu_draw_overwrite(s_gpu_backend *gpu, uint32_t vertices);
+uint32_t d3d12_gpu_reads_snapshot_alpha(gpu_bind_group textures, s_gpu_image *snapshot);
+#endif
+/* Fast path for a 4x EDRAM depth view. Returns 0 when the caller should use rectangle copies.
+ * values contains width, height, scale and whether to gather rows. DX12 consumes it directly.
+ * Other backends also require the same values uploaded to parameters at offset. */
 uint32_t gpu_cmd_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination,
-                             s_gpu_buffer *parameters, uint32_t offset, uint32_t width, uint32_t height);
-/* Direct3D 10 only (nothing on the others): the bytes the next gpu_cmd_dispatch, a memory export, may write or read
+                             s_gpu_buffer *parameters, uint32_t offset, const uint32_t values[4]);
+/* Direct3D 10 and 12: the bytes the next gpu_cmd_dispatch, a memory export, may write or read
  * in the buffers it exports to, `ranges[i]` = memexport entry, first byte, end byte (of the entry's buffer), 1 when written.
  * Without it, or with more than 64, it may write any of its ranges and read all of them. */
 void gpu_memexport_ranges(s_gpu_backend *gpu, const uint32_t (*ranges)[4], uint32_t count);
@@ -1110,8 +1142,8 @@ gpu_result gpu_frame_end_deferred(s_gpu_backend *gpu, uint32_t *out_wait_ns, int
 GPU_INLINE gpu_result gpu_frame_wait(s_gpu_backend *gpu, uint32_t slot) { return gpu->ops->frame_wait(gpu, slot); }
 
 /* Offscreen render targets: a color image (also sampled and copyable), optionally the device's depth image
- * (flags: e_gpu_render_target_flags), and a host-visible readback buffer (gpu_cmd_readback; read once the frame has
- * finished). */
+ * (flags: e_gpu_render_target_flags). A backend may allocate the readback buffer on the first gpu_cmd_readback.
+ * Read once the frame has finished. A failed readback can return NULL. */
 GPU_INLINE s_gpu_render_target *gpu_render_target_create(s_gpu_backend *gpu, uint32_t width, uint32_t height,
                                                          uint32_t color_format, uint32_t flags)
 { return gpu->ops->render_target_create(gpu, width, height, color_format, flags); }

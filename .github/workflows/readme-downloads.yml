@@ -1,0 +1,37 @@
+name: Refresh README downloads
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  # Catch up if a release was published by another workflow using GITHUB_TOKEN.
+  schedule:
+    - cron: '23 6 * * *'
+
+permissions:
+  contents: write
+  actions: write # Dispatch CI on the proposed master README commit.
+  statuses: write # Report the passed CI jobs to branch protection.
+
+concurrency:
+  group: readme-downloads
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.repository == 'madebyjordan/halo-3-reloaded' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      # Run the trusted updater on master, even when a release points to another commit.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: refs/heads/master
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Check download selection and README edits
+        run: python3 -B .github/scripts/test_readme_downloads.py
+      - name: Refresh download rows on master and beta
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/readme_downloads.py --apply
