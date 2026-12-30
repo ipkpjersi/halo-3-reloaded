@@ -1719,6 +1719,11 @@ void game_state_try_and_load_from_persistent_storage(e_controller_index controll
 #endif
                 && game_state_security_verify_signature_internal((game_state_header *)buffer, false))
             {
+#if !defined(_XBOX) || defined(__clang__)
+                // Resume swaps the new mission's objects for the checkpoint's, just like Revert. The host's
+                // replication would still name the old ones, and its first tick would read them as the wrong type.
+                simulation_campaign_state_host_reload_begin();
+#endif
                 game_state_call_before_load_procs(FLAG(_rebuild_players_bit) | FLAG(_disable_campaign_metagame_bit));
                 memcpy(game_state_globals.base_address, buffer, k_game_state_file_size);
                 restricted_region_handle_gamestate_load();
@@ -1757,6 +1762,10 @@ void game_state_try_and_load_from_persistent_storage(e_controller_index controll
             if (saved_film_manager_globals.saved_film.get_film_state() == _saved_film_open_for_write)
                 saved_film_manager_notify_gamestate_load();
             game_state_save();
+#if !defined(_XBOX) || defined(__clang__)
+            // After the save, as in Save and Quit: new replication IDs stay out of the checkpoint.
+            simulation_campaign_state_host_reload_end();
+#endif
             game_state_globals.loaded_from_persistent_storage = true;
         }
     }

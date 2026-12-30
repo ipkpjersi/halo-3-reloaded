@@ -21,7 +21,7 @@ Use a disposable offline profile with its own data directory. Keep saves, record
 1. Save at a known campaign checkpoint on the earlier build and exit. Keep an untouched copy of that test save.
 2. Resume it on the candidate, play to the next checkpoint, revert once, return to the menu and quit. Verify the process exits normally and the new checkpoint can be reopened. Repeat with a save made by the candidate as a control.
 3. Check menu, window and Guide exit separately while idle, loading and saving. Log exit status and any hang or exception. After an interrupted save, check whether the last complete checkpoint still opens.
-4. Set **Settings > Network > Campaign Netcode (Beta)** to **Predicted**. Host a network campaign lobby alone, start a Legendary mission and let AI spawn after the first checkpoint. Choose **Save and Quit** before the next checkpoint. Verify the game returns to the menu and Resume loads the saved checkpoint. Repeat with **Lockstep (Original)**.
+4. Set **Settings > Network > Campaign Netcode (Beta)** to **Predicted**. Host a network campaign lobby alone, start a Legendary mission and let AI spawn after the first checkpoint. Choose **Save and Quit** before the next checkpoint. Verify the game returns to the menu and Resume loads the saved checkpoint. Restart the game and Resume again: use a checkpoint a few minutes in, because one from the start of a mission can pass by luck. Then change the netcode and Resume the same save. Repeat with **Lockstep (Original)**.
 
 ### Loading, frame timing and memory
 
