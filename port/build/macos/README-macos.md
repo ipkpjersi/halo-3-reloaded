@@ -32,6 +32,81 @@ when building and put an architecture-compatible `libfreetype.6.dylib` in `build
 Halo 3 Online HTTPS uses the macOS trust store. Set `HALO3_TLS_CA_FILE` when connecting to a server that requires a
 custom CA certificate.
 
+## Experimental Metal renderer on Apple silicon
+
+The Apple silicon app includes [@carrapido's native Metal renderer](https://github.com/summers-aaron/halo-3/pull/121)
+and [tessellated water](https://github.com/summers-aaron/halo-3/pull/125). It requires Metal 3, unified memory
+and tier 2 argument buffers. Normal launches on both Intel and Apple silicon use MoltenVK.
+
+To try Metal, install Python 3 and SPIRV-Cross with Apple silicon Homebrew
+(`brew install python spirv-cross`). Hold **Option** when opening Halo 3 and choose **Play Metal**
+in Game Setup. You can also run `open -a "Halo 3" --args --metal` when the app is closed.
+The first launch translates shaders from your disc and any installed DLC. This can take several
+minutes. The app keeps the Metal pair in `shaders/metal` under your game data and replaces both
+files together after successful conversion. If setup fails, see `metal-setup.log` in the same
+game data folder. **Play** continues to work without Homebrew or these additional tools.
+
+This choice applies to one launch. The app can fall back to MoltenVK if the renderer cannot start.
+Check `halo3.log` for `metal: up on` and `ABI 5` to confirm Metal started. You can select FXAA
+or SMAA in Graphics settings. Soft shadows, ambient occlusion and sharpening are unavailable on Metal.
+
+### Isolated test
+
+Use an Apple silicon Mac with a case-sensitive checkout and the build tools above. These commands use
+the extracted disc path saved by the installed Mac app. To choose a different disc, supply the extracted
+folder after `prepare`. The preparation step requires `spirv-cross` on PATH (`brew install spirv-cross`).
+
+```sh
+python3 port/build/macos/metal_test.py check
+python3 port/build/macos/metal_test.py prepare
+python3 port/build/macos/metal_test.py run
+```
+
+`check` checks only the renderer and shader sources against the Apple SDK. `prepare` includes that check,
+builds with one job and prepares the Metal shaders without launching the game. `run` starts a manual
+test with Vulkan fallback disabled. Check the menu and gameplay, then quit normally. The runner verifies
+the Metal startup message and presented frames. Each run has a separate log and frame CSV under
+`build-pc/macos/metal-test/`, alongside the test data, configuration and pipeline cache.
+
+The isolated runner prewarms previously seen pipeline keys on one worker and waits for each required
+pipeline so incomplete draws cannot inflate performance measurements. With the Xcode Metal toolchain,
+run `python3 port/build/macos/metal_test.py precompile` once after `prepare` to move shader compilation
+out of gameplay. It can take several minutes. The runner uses the local library only for its matching
+MSL archive. This also enables replay of the project's portable pipeline list and caches which constants
+each shader reads. The first scan adds a few seconds at startup. Subsequent launches validate the cache
+against the shader pack. New pipeline states and vertex interface variants can still require work on first use.
+The runner skips the intro and starts offline. It submits scene work before waiting for the next drawable
+(`HALO3_METAL_EARLY_SUBMIT=1`). Display timing in the CSV comes from the drawable's presentation callback.
+A launch cap alone does not guarantee a steady cadence. Check the longest intervals, dropped frames and
+`pipeline_wait_ms` alongside the overlay. The installed configuration and shaders stay separate.
+The existing Anti-Aliasing setting now also supports FXAA and SMAA on Metal. Both filter the scene
+within each viewport before the HUD is drawn. Off keeps the original look. FXAA reduces shimmer
+in high-contrast foliage but can soften fine detail. These modes do not change the saved frame cap.
+Keep generated libraries and caches private and out of source control.
+
+### Manual build with fallback
+
+Follow the build prerequisites above and keep the usual MoltenVK library and shader pack for fallback.
+Install the SPIRV-Cross command line tool (`brew install spirv-cross`) and make sure `spirv-cross` is on
+`PATH`. Use the same disc and optional `HALO3_DLC` as for the regular setup.
+
+```sh
+export HALO3_DISC=/path/to/halo3-disc
+port/build/macos/build.sh --arm64-metal 1
+port/build/macos/setup.sh --arm64-metal "$HALO3_DISC"
+port/build/macos/run.sh --arm64-metal
+```
+
+The build creates `halo3-arm64-metal`. Setup generates an ABI 5 Xenos pack and a matching Metal source
+archive in the data folder. It leaves the ABI 6 MoltenVK pack in place. Repeat setup after changing the
+disc, DLC or shader translator. This developer executable stays separate from the packaged game.
+
+The test build tries Metal first and can fall back to Vulkan on startup. For a Metal-only check, run
+`HALO3_RENDERER_FALLBACK=0 port/build/macos/run.sh --arm64-metal` and check the log for the Metal
+device name. Verify menu text and rectangles, campaign lighting, water on Last Resort, window resizing
+and a return to the menu. Compare the same scenes with the regular `--arm64` build. The optional
+Reloaded soft shadows, ambient occlusion and sharpening passes are unavailable on Metal.
+
 ## Launch from Finder
 
 Build the game for the desired architecture and place a matching MoltenVK in its `lib` directory.
@@ -66,7 +141,12 @@ saved disc files. An explicit `HALO3_SHADER_PACK` is a read-only input. If you u
 the maps you want to play, including any ODST maps you add.
 
 New profiles start at 30 FPS with retail render resolution, draw distance, texture filtering, and shadow quality.
-Display preferences are available in the game and in the app's `halo3.ini`.
+In **Settings → Display**, Auto offers 16:9 presets such as 1280×720 and 1920×1080 on MacBooks.
+Wider screens keep their wider presets. Choose **Native Display** under Auto to use the full panel,
+or select **16:10** for that shape. Original renders at 1152×640 before Resolution Scale and normally
+displays at 16:9. Black bars preserve the picture when the window has a different shape.
+Saved custom sizes still work. If an older profile shows Custom (1662x1080), cycle Resolution to
+1080p (1920x1080) to use standard widescreen. You can also set `resolution` in the app's `halo3.ini`.
 
 Set `HALO3_PIPELINE_KEYS` to warm known pipelines for the matching shader pack. Local builds use ad hoc signing.
 The app includes the project's license and the bundled tools' notices. The included MoltenVK license comes

@@ -22,6 +22,9 @@ struct s_backend_entry {
 };
 
 const s_backend_entry k_backends[] = {
+#if defined(HALO3_NATIVE_METAL)
+    { k_gpu_backend_metal, "metal", "metal3-pipelines.bin", "HALO3_SHADER_PACK_METAL", metal_gpu_backend_create },
+#endif
     { k_gpu_backend_vulkan, "vulkan", "pipeline_cache.bin", 0, vulkan_gpu_backend_create },
 #if defined(_WIN32)
     { k_gpu_backend_d3d12, "d3d12", "pipeline_cache_d3d12.bin", "HALO3_SHADER_PACK_DXIL", d3d12_gpu_backend_create },
@@ -132,6 +135,10 @@ uint32_t gpu_cmd_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_ima
         return d3d11_gpu_gather_depth(gpu, source, destination, parameters, offset, width, height);
     if (gpu->caps.kind == k_gpu_backend_d3d12)
         return d3d12_gpu_gather_depth(gpu, source, destination, values);
+#elif defined(HALO3_NATIVE_METAL)
+    // Vulkan's compute gather only; other backends (Metal) take the frontend's rectangle copies (0)
+    if (gpu == 0 || gpu->caps.kind != k_gpu_backend_vulkan)
+        return 0;
 #endif
     return vulkan_gpu_gather_depth(gpu, source, destination, parameters, offset, width, height);
 }
@@ -161,6 +168,10 @@ uint32_t gpu_renderer_requested(void)
     const char *text = getenv("HALO3_RENDERER");
     if (text == 0 || text[0] == '\0' || equals_ignoring_case(text, "auto"))
         return k_gpu_renderer_auto;
+#if defined(HALO3_NATIVE_METAL)
+    if (equals_ignoring_case(text, "metal"))
+        return k_gpu_renderer_metal;
+#endif
     if (equals_ignoring_case(text, "vulkan"))
         return k_gpu_renderer_vulkan;
     if (equals_ignoring_case(text, "opengl"))
@@ -191,6 +202,15 @@ int gpu_renderer_fallback_allowed(void)
 
 uint32_t gpu_backend_candidates(uint32_t request, uint32_t *out_kinds)
 {
+#if defined(HALO3_NATIVE_METAL)
+    if (request == k_gpu_renderer_metal) {
+        out_kinds[0] = k_gpu_backend_metal;
+        if (!gpu_renderer_fallback_allowed())
+            return 1;
+        out_kinds[1] = k_gpu_backend_vulkan;
+        return 2;
+    }
+#endif
     // auto: the platform's default, Vulkan; on Windows Direct3D 12, then Direct3D 11, when Vulkan cannot start (no
     // driver, no device: the other renderers after it, unless HALO3_RENDERER_FALLBACK=0). Direct3D 12 only where
     // Windows has d3d12.dll (not Vista, 7 or 8.1).

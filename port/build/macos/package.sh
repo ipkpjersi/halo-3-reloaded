@@ -68,6 +68,10 @@ if [ -z "${TOOLS_DIR:-}" ] &&
     tools=$output/tools
 fi
 game=$output/$game_name
+if [ "$architecture" = arm64 ] && ! nm -gU "$game" | grep -E '[[:space:]]_metal_gpu_backend_create$' >/dev/null; then
+    echo "package.sh: rebuild the Apple silicon game with native Metal support using build.sh --arm64" >&2
+    exit 1
+fi
 moltenvk=${MOLTENVK_LIBRARY:-$output/lib/libMoltenVK.dylib}
 for binary in "$game" "$moltenvk"; do
     lipo "$binary" -verify_arch "$architecture"
@@ -87,6 +91,10 @@ mkdir "$contents/Resources/Licenses"
 cp "$repo/LICENSE" "$contents/Resources/Licenses/Halo 3.txt"
 cp "${MOLTENVK_LICENSE:-$here/licenses/MoltenVK.txt}" "$contents/Resources/Licenses/MoltenVK.txt"
 cp "$game" "$contents/MacOS/halo3-game"
+if [ "$architecture" = arm64 ]; then
+    # Only the converter ships. Player-specific shader packs are created after setup.
+    cp "$repo/port/tools/metal/shaders.py" "$contents/Resources/metal_shaders.py"
+fi
 cp "$repo/recomplauncher.json" "$contents/Resources/recomplauncher.json"
 cp "$moltenvk" "$contents/Frameworks/libMoltenVK.dylib"
 for tool in xiso xex2pe shaderpack; do
@@ -146,6 +154,10 @@ fi
 "$plist" -c "Add :Halo3Architecture string $architecture" "$contents/Info.plist"
 "$plist" -c "Add :Halo3SetupProtocol integer 1" "$contents/Info.plist"
 "$plist" -c "Add :Halo3ShaderToolsID string $shader_tools_id" "$contents/Info.plist"
+if [ "$architecture" = arm64 ]; then
+    metal_id=$(/usr/bin/shasum -a 256 "$contents/Resources/metal_shaders.py" | awk '{print $1}')
+    "$plist" -c "Add :Halo3MetalConverterID string $metal_id" "$contents/Info.plist"
+fi
 "$plist" -c "Add :Halo3UpdateRepository string $update_repo" "$contents/Info.plist"
 "$plist" -c "Add :LSMinimumSystemVersion string $minimum_macos" "$contents/Info.plist"
 "$plist" -c 'Add :NSHighResolutionCapable bool true' "$contents/Info.plist"

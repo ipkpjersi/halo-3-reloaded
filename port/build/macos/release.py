@@ -131,6 +131,12 @@ def verify_bundle(app, tag, arch):
     manifest = app / "Contents/Resources/recomplauncher.json"
     if not manifest.is_file() or digest(manifest) != digest(REPO / manifest.name):
         raise ValueError("The Halo 3 settings manifest is missing or out of date.")
+    if arch == "arm64":
+        converter = manifest.with_name("metal_shaders.py")
+        expected_id = digest(REPO / "port/tools/metal/shaders.py")
+        if (not converter.is_file() or digest(converter) != expected_id or
+                info.get("Halo3MetalConverterID") != expected_id):
+            raise ValueError("The native Metal shader converter is missing or out of date.")
     for path in ("MacOS/halo3-game", "Resources/Tools/xiso", "Resources/Tools/shaderpack",
                  "Resources/Tools/xex2pe", "Resources/Tools/extract-odst-dlc", "Frameworks/libMoltenVK.dylib"):
         verify_arch(app / "Contents" / path, arch)

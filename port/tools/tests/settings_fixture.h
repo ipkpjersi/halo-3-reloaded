@@ -16,7 +16,8 @@ int port_config_host_setenv(const char *name, const char *value) { (void)name; (
 int port_config_host_config_directory(char *path, unsigned long size) { copy_string(path, size, "test"); return 1; }
 int port_config_host_current_directory(char *path, unsigned long size) { (void)path; (void)size; return 0; }
 int port_config_host_display(void) { return 1; }
-void port_config_host_display_mode(port_display_mode *mode) { memset(mode, 0, sizeof(*mode)); }
+static port_display_mode fixture_display;
+void port_config_host_display_mode(port_display_mode *mode) { *mode = fixture_display; }
 int port_config_host_file_exists(const char *path) { (void)path; return 0; }
 int port_config_host_absolute(const char *path) { (void)path; return 0; }
 int port_host_executable_directory(char *path, unsigned long size) { (void)path; (void)size; return 0; }

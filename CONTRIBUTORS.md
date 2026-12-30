@@ -4,6 +4,7 @@ These are the people behind the community changes we've shipped in Halo 3 Reload
 
 | Contributor | Work |
 | --- | --- |
+| [@carrapido](https://github.com/carrapido) | Native Metal renderer and shader conversion for Apple silicon ([upstream #121](https://github.com/summers-aaron/halo-3/pull/121)), including [tessellated water](https://github.com/summers-aaron/halo-3/pull/125), adapted for Reloaded |
 | [@DerBigGuy](https://github.com/DerBigGuy) | PNG and JPEG images for modded maps ([#38](https://github.com/madebyjordan/halo-3-reloaded/pull/38)) |
 | [@EAZYBLACK](https://github.com/EAZYBLACK) | Windows Vista support and build tools ([#36](https://github.com/madebyjordan/halo-3-reloaded/pull/36)), text chat, host display and renderer improvements ([#48](https://github.com/madebyjordan/halo-3-reloaded/pull/48)), Xbox 360 save compatibility, expanded save lists and ultrawide menu clipping fixes ([#57](https://github.com/madebyjordan/halo-3-reloaded/pull/57)) |
 | [@folk990](https://github.com/folk990) | Co-authored the ultrawide UI clipping fix in [#57](https://github.com/madebyjordan/halo-3-reloaded/pull/57) ([commit](https://github.com/madebyjordan/halo-3-reloaded/commit/ffec370967d98560491a06bdd726cb7e7b28af95)) |

@@ -113,8 +113,13 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
     { k_section_display, "window_mode", "HALO3_WINDOW_MODE", k_kind_choice, 1, 0, 0, k_window_modes, PORT_CONFIG_DEFAULT_WINDOW_MODE,
       "windowed, borderless (no frame, filling the screen's work area) or fullscreen" },
     { k_section_display, "aspect_ratio", "HALO3_ASPECT_RATIO", k_kind_choice, 1, 0, 0, k_aspect_ratios, "auto",
+#if defined(__APPLE__)
+      "Resolution presets use auto (16:9 or the display aspect if wider), 16:9, 16:10 or 21:9.\n"
+      "Select Native Display under Auto for the exact screen size. Explicit resolutions keep their shape." },
+#else
       "the shape of the Resolution presets in the Settings menu: auto (match your display), 16:9, 16:10, or 21:9\n"
       "(ultrawide). The game draws at whatever resolution is set" },
+#endif
     { k_section_display, "resolution", "HALO3_RESOLUTION", k_kind_resolution, 1, 0, 0, 0, "native",
       "native (the game's own 1152x640, shown 16:9; res_scale applies) or the size the game renders at:\n"
       "1280x720, 1920x1080, 2560x1440, 3840x2160, ultrawide 2560x1080 or 3440x1440, ... (res_scale is then 1)" },

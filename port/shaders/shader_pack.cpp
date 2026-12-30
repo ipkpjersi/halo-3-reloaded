@@ -764,6 +764,33 @@ void shader_pack_close(s_shader_pack *pack)
 }
 
 uint32_t shader_pack_module_count(const s_shader_pack *pack) { return pack ? pack->header->module_count : 0; }
+#if defined(HALO3_NATIVE_METAL)
+uint64_t shader_pack_module_hash(const s_shader_pack *pack, uint32_t index)
+{
+    if (index >= shader_pack_module_count(pack))
+        return 0;
+    const auto &module = pack->modules[index];
+    return (uint64_t(module.hash_hi) << 32) | module.hash_lo;
+}
+
+int shader_pack_inspect_module(s_shader_pack *pack, uint32_t index,
+                               void (*visit)(const uint32_t *, size_t, void *), void *context)
+{
+    if (index >= shader_pack_module_count(pack) || !visit)
+        return 0;
+    const bool resident = pack->module_code[index] != NULL;
+    size_t bytes = 0;
+    const uint32_t *code = shader_pack_module_code(pack, index, &bytes);
+    if (!code)
+        return 0;
+    visit(code, bytes, context);
+    if (!resident) {
+        free(pack->module_code[index]);
+        pack->module_code[index] = NULL;
+    }
+    return 1;
+}
+#endif
 
 int shader_pack_module_matches(const s_shader_pack *pack, uint32_t index, uint32_t size, uint32_t crc)
 {
