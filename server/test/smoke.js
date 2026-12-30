@@ -115,7 +115,10 @@ fs.writeFileSync(path.join(storageDir, 'default_hoppers', 'manifest_001.bin'),
         '/default_hoppers/en/motd.bin', '/default_hoppers/jpn/blue_motd_image.jpg',
         '/default_hoppers/network_configuration_125.bin']));
 
-const start = (extra = {}, file = path.join(__dirname, '..', 'server.js')) => spawn(process.execPath, [file], {
+const currentServer = path.join(__dirname, '..', 'server.js');
+const start = (extra = {}, file = currentServer) => spawn(process.execPath,
+    process.platform === 'win32' && file === currentServer
+        ? ['--require', path.join(__dirname, 'beta-use-lock.js'), file] : [file], {
     env: { ...process.env, SKILL_SETTLE_MS: '1000', BOT_TELEMETRY_MIN_INTERVAL_MS: '250', BOT_DATA_MAX_BYTES: '32768', API_PORT: API, RELAY_PORT: RELAY,
         STORAGE_PORT: STORAGE, DATA_DIR: path.join(dir, 'data'), STORAGE_DIR: storageDir, PUBLIC_IP: '127.0.0.1',
         MOTD_ORIGINS: 'https://halo3online.net',
@@ -2719,6 +2722,8 @@ async function main() {
             assert.strictEqual(s0, 403);
             assert.strictEqual(r0.error, 'code_taken');
             await waitForUse((use) => use.gamertag === b.name);
+            if (process.platform === 'win32')
+                assert.ok(fs.existsSync(path.join(dataDir, 'beta-lock-tested')), 'tested a blocked ownership save');
             assert.match(admin('list'), new RegExp(`${steven}  for Steven  \\[bots\\]  in use\\s+gamertag ${b.name},`));
 
             // Restore an exact same-tick claim and an older timestamp-only record side by side.

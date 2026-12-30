@@ -470,7 +470,7 @@ for (const signal of ['SIGTERM', 'SIGINT'])
         }
         if (betaUseTimer) {
             clearTimeout(betaUseTimer);
-            writeBetaUseFile();
+            writeBetaUseFile(true);
         }
         if (saveTimer) {
             clearTimeout(saveTimer);
@@ -3467,11 +3467,29 @@ try {
         throw e;
 }
 let betaUseTimer = null;
-function writeBetaUseFile() {
+function writeBetaUseFile(flushing = false, attempt = 0) {
     betaUseTimer = null;
     const tmp = BETA_USE_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(betaUse), null, 1), { mode: 0o600 });
-    fs.renameSync(tmp, BETA_USE_FILE);
+    for (;;) {
+        try {
+            fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(betaUse), null, 1), { mode: 0o600 });
+            fs.renameSync(tmp, BETA_USE_FILE);
+            return;
+        } catch (e) {
+            // Windows can briefly deny replacement while a reader has the file open.
+            // Leave the last complete file in place and retry with the latest claims.
+            if (process.platform !== 'win32' || attempt >= 6 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code))
+                throw e;
+            const delay = 10 * 2 ** attempt;
+            attempt++;
+            if (!flushing) {
+                betaUseTimer = setTimeout(writeBetaUseFile, delay, false, attempt);
+                return;
+            }
+            // The signal handler exits synchronously, so a timer would never fire.
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+        }
+    }
 }
 function saveBetaUse() {
     if (!betaUseTimer)
