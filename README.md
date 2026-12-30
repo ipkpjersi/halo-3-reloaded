@@ -1,204 +1,227 @@
-# Halo 3 Reloaded
+<p align="center">
+  <a href="https://haloreloaded.net"><img src="docs/readme/halo-reloaded.svg" width="116" alt="Halo Reloaded"></a>
+</p>
 
-Play the original **Halo 3 (2007)** natively on your PC, with online matchmaking on **Halo 3 Online**.
-
-News, the leaderboard and service records are on **[haloreloaded.net](https://haloreloaded.net)**.
-Chat with other players, find games and get help on our **[Discord](https://discord.gg/DdydM9xSZB)**.
+<h1 align="center">Halo 3 Reloaded</h1>
 
 <p align="center">
-  <a href="https://discord.gg/DdydM9xSZB"><img src="https://img.shields.io/discord/1576359673190154441?label=Discord&amp;logo=discord&amp;logoColor=white&amp;color=5865F2" alt="Discord: people online"></a>
-  <a href="https://haloreloaded.net"><img src="https://img.shields.io/badge/website-haloreloaded.net-608cac" alt="Website: haloreloaded.net"></a>
+  Play the original <strong>Halo 3 (2007)</strong> natively on Windows, Linux and macOS.<br>
+  Campaign co-op &nbsp;·&nbsp; Four-player split-screen &nbsp;·&nbsp; Halo 3 Online matchmaking
 </p>
 
 <p align="center">
-  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/latest/download/Halo3-Windows-Portable.zip"><b>⬇ Download for Windows</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/latest/download/Halo3-x86_64.AppImage"><b>⬇ Download for Linux</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/latest">Release notes</a>
+  <a href="https://haloreloaded.net">Website</a> &nbsp;·&nbsp;
+  <a href="https://haloreloaded.net/records">Service records</a> &nbsp;·&nbsp;
+  <a href="https://discord.gg/DdydM9xSZB">Discord</a> &nbsp;·&nbsp;
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases">All releases</a>
 </p>
 
-> You need your own copy of Halo 3 for Xbox 360 (as a disc image). No game files are included here.
+<h2 align="center">Downloads</h2>
 
----
+<p align="center">
+  You’ll need your own <strong>Halo 3 Xbox 360 ISO</strong> or extracted disc folder. Game files aren’t included.<br>
+  Use the launcher to install, update and switch versions, or choose a standalone build below.
+</p>
+
+<!-- launcher-release:start -->
+
+<h3 align="center">Halo Reloaded launcher</h3>
+
+<p align="center">
+  <strong><a href="https://github.com/madebyjordan/halo-reloaded-launcher/releases/tag/v1.6.0">v1.6.0</a></strong> &nbsp;·&nbsp; 26 Dec 2026
+</p>
+
+<!-- launcher-release:end -->
+
+<p align="center">
+  <a href="https://github.com/madebyjordan/halo-reloaded-launcher/releases/latest/download/HaloReloaded-Setup.exe"><img src="docs/readme/launcher-windows.svg" alt="Download Halo Reloaded for Windows"></a>
+  <a href="https://github.com/madebyjordan/halo-reloaded-launcher/releases/latest/download/HaloReloaded-Linux-x86_64.run"><img src="docs/readme/launcher-linux.svg" alt="Download Halo Reloaded for Linux"></a>
+  <a href="https://github.com/madebyjordan/halo-reloaded-launcher/releases/latest/download/HaloReloaded.dmg"><img src="docs/readme/launcher-macos.svg" alt="Download Halo Reloaded for macOS"></a>
+</p>
+
+<!-- standalone-downloads:start -->
+
+<h3 align="center">Standalone · Stable</h3>
+
+<p align="center">
+  <strong><a href="https://github.com/madebyjordan/halo-3-reloaded/releases/tag/v0.20.4">v0.20.4</a></strong> &nbsp;·&nbsp; 10 Dec 2026
+</p>
+
+<p align="center">
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v0.20.4/Halo3-Setup.exe"><img src="docs/readme/windows-setup.svg" alt="Download v0.20.4 for Windows · Installer"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v0.20.4/Halo3-Windows-Portable.zip"><img src="docs/readme/windows-zip.svg" alt="Download v0.20.4 for Windows · Portable ZIP"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v0.20.4/Halo3-x86_64.AppImage"><img src="docs/readme/linux-appimage.svg" alt="Download v0.20.4 for Linux · AppImage"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v0.20.4/Halo3-v0.20.4-Linux-x86_64.tar.gz"><img src="docs/readme/linux-tar.svg" alt="Download v0.20.4 for Linux · tar.gz"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v0.20.4/Halo3-x86_64.flatpak"><img src="docs/readme/linux-flatpak.svg" alt="Download v0.20.4 for Linux · Flatpak"></a>
+</p>
+
+<h3 align="center">Standalone · Beta</h3>
+
+<p align="center">
+  <strong><a href="https://github.com/madebyjordan/halo-3-reloaded/releases/tag/v1.0.0-beta.17">v1.0.0-beta.17</a></strong> &nbsp;·&nbsp; 28 Dec 2026 &nbsp;·&nbsp; <strong>Newest</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.17/Halo3-Setup.exe"><img src="docs/readme/windows-setup.svg" alt="Download v1.0.0-beta.17 for Windows · Installer"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.17/Halo3-Windows-Portable.zip"><img src="docs/readme/windows-zip.svg" alt="Download v1.0.0-beta.17 for Windows · Portable ZIP"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.17/Halo3-x86_64.AppImage"><img src="docs/readme/linux-appimage.svg" alt="Download v1.0.0-beta.17 for Linux · AppImage"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.17/Halo3-v1.0.0-beta.17-Linux-x86_64.tar.gz"><img src="docs/readme/linux-tar.svg" alt="Download v1.0.0-beta.17 for Linux · tar.gz"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.17/Halo3-macos-arm64.dmg"><img src="docs/readme/macos-arm64.svg" alt="Download v1.0.0-beta.17 for macOS · Apple silicon"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.17/Halo3-macos-x86_64.dmg"><img src="docs/readme/macos-intel.svg" alt="Download v1.0.0-beta.17 for macOS · Intel"></a>
+</p>
+
+<!-- standalone-downloads:end -->
+
+> **Back up your saves before switching versions.** Loading a beta checkpoint in an older release can overwrite your progress.
 
 ## Get playing
 
-Use [Halo Reloaded](https://github.com/madebyjordan/halo-reloaded-launcher) to install Halo 3 or link an existing game on Windows, Linux or Mac. Windows and Linux also support the ODST campaign. In standalone releases with **Upgrade to Halo Reloaded**, select it and confirm to keep your profiles, settings and saves.
+Allow about **12 GB** of free space. The optional **Halo 3: ODST Disc 2** adds 13 multiplayer maps used by many playlists.
 
-Once setup is complete, opening the copy listed in Halo Reloaded starts the game with your selected profile. You can close Halo Reloaded first. Switch profiles there before your next launch. To reopen game setup, hold **Shift** on Windows or **Option** on Mac, or pass `--setup` on Linux.
+1. **Open the launcher.** On Windows, run the installer. On Linux, make the `.run` file executable and open it. On macOS, drag **Halo Reloaded** into Applications.
+2. **Choose Install Halo 3.** Select your ISO, or use **Install Options → Choose extracted folder**. Add Disc 2 if you have it.
+3. **Choose Install**, wait for setup to finish, then select **Play**. If your platform only has a beta build, the launcher asks before installing it.
 
-Choose **Menu → Profiles → Repair profile** and select your gamertag. Halo Reloaded [finds your local profiles and restores missing progress](https://github.com/madebyjordan/halo-reloaded-launcher#recover-a-profile).
+Already installed? Open **Menu → Games → Manage games** to link your copy. Select **Stable** or **Beta** in **Menu → General**.
 
-### What you need
+<details>
+<summary><strong>System requirements</strong></summary>
 
-- **Windows Vista SP2 or later** (64-bit), **64-bit Linux**, or **macOS 14.4 or later**
-- **Graphics:** Linux requires Vulkan 1.2 (better with 1.3). An OpenGL option is also available for testing. Vulkan 1.3 is recommended on Windows, where Direct3D 10, 11 and 12 are also available for testing. The Mac app includes MoltenVK for rendering through Metal.
-- **Your Halo 3 disc image**: a `.iso` file, or a folder with the disc's files in it
-- **About 12 GB** of free space
-- *Optional:* the **Halo 3: ODST Disc 2** `.iso`. It adds the 13 extra multiplayer maps, which many online playlists need, and the Mythic main menu.
+| Platform | Recommended setup |
+| --- | --- |
+| Windows x64 | Windows 10 or 11 with Vulkan 1.3 |
+| Linux x86-64 | glibc 2.31 or later with Vulkan 1.3 |
+| macOS | macOS 14.4 or later, Apple silicon or Intel |
 
-### Install on Windows
+The standalone beta also supports Windows Vista SP2 or later and Vulkan 1.2 on Linux. Check the download rows above for the platforms available on each channel.
 
-1. **[Download the game](https://github.com/madebyjordan/halo-3-reloaded/releases/latest/download/Halo3-Windows-Portable.zip)** (`Halo3-Windows-Portable.zip`).
-2. **Unzip it** somewhere you'll find it again, for example `Documents\Halo 3`.
-3. **Open `Halo3.exe`.**
-   If Windows shows a blue "Windows protected your PC" box, click **More info → Run anyway**. This appears because the game isn't signed by a paid certificate.
-4. **Click "Add Halo 3 iso"** and choose your Halo 3 `.iso`.
-   For the extra maps, choose **Add DLC → Choose ODST Disc 2** and select the `.iso`.
-   To switch menus, open **Settings → Display → Main Menu Scene**, choose **Classic** (default) or **Mythic**, then restart Halo 3. If you installed Disc 2 before this option was added and it is greyed out, select Disc 2 again in the launcher.
-   For individual Halo 3 Marketplace packs, choose **Add DLC → Open Marketplace DLC folder**
-   and copy the original STFS files directly into that folder. Restart the game after copying.
-   The Disc 2 indicator only tracks the ODST installation.
-5. **Wait for the one-time setup** (a few minutes), then click **Play**.
-   Your gamertag is at the top left: click **Change** to pick another name. Turn on **Skip this screen** if you want the game to start straight away next time.
+The shared launcher needs Windows 10 or 11, a Linux desktop with X11 or XWayland, or macOS 14.4 or later. On Linux, run these commands in your download folder.
 
-When a new version is out, an **Update available** button appears under the version number. Click it and the game downloads the update and restarts itself; **What's new** shows what changed. With "Skip this screen" on, updates install themselves when you start the game.
+```sh
+chmod +x HaloReloaded-Linux-x86_64.run
+./HaloReloaded-Linux-x86_64.run
+```
 
-Prefer a normal installer with a Start menu shortcut? Download **[Halo3-Setup.exe](https://github.com/madebyjordan/halo-3-reloaded/releases/latest/download/Halo3-Setup.exe)** instead and run it.
+</details>
 
-On a new Windows setup, the launcher extracts your ISO to `data\disc` beside `Halo3.exe`. The installer version keeps using an existing `%LOCALAPPDATA%\halo3\disc` folder and falls back to that location if it can't extract beside the launcher. Installed saves, profiles and settings stay in AppData. Updating or uninstalling the installed app leaves your extracted disc and user files in place.
+<details>
+<summary><strong>Install a standalone download</strong></summary>
 
-**DualSense on Windows** works through Windows Raw Input over USB or Bluetooth. Cross, Circle, Square and Triangle correspond to A, B, X and Y in the game. Options opens the pause menu, Create acts as Back, and the PS button opens the Guide. Native input doesn't provide vibration. If Steam Input or another mapper supplies an Xbox controller, the game uses XInput first for that player slot.
+- **Windows** — Run `Halo3-Setup.exe` for an installed copy, or extract the portable ZIP into its own folder and open `Halo3.exe`. Choose **Add Halo 3 ISO**, then **Play** once setup finishes.
+- **Linux** — Run `chmod +x Halo3-x86_64.AppImage` and open the AppImage. For the tar.gz archive, extract it into its own folder and run `./AppRun`.
+- **macOS** — Choose the DMG for your chip, drag **Halo 3** into Applications and choose **Set Up and Play**. Check **About This Mac** if you’re unsure which chip you have.
 
-### Install on Linux
+On Windows and the Linux AppImage, choose **Release** or **Beta** in the standalone launcher to follow that channel. For more options, see the [launcher guide](https://github.com/madebyjordan/halo-reloaded-launcher).
 
-1. **[Download the AppImage](https://github.com/madebyjordan/halo-3-reloaded/releases/latest/download/Halo3-x86_64.AppImage)** (`Halo3-x86_64.AppImage`).
-2. Make it runnable: right-click it → **Properties → Allow executing as program**, or run `chmod +x Halo3-x86_64.AppImage`.
-3. Open it and choose your Halo 3 `.iso`, the same as on Windows.
+```sh
+# If you downloaded the Flatpak
+flatpak install --user Halo3-x86_64.flatpak
+flatpak run io.github.summers_aaron.Halo3
+```
 
-The AppImage updates itself too. A Flatpak and a plain `.tar.gz` are also on the [release page](https://github.com/madebyjordan/halo-3-reloaded/releases/latest). Linux needs glibc 2.31 or newer (Ubuntu 20.04, Debian 11, Fedora 32 or later).
+</details>
 
-### Install on macOS
+## Play online
 
-Look for `HaloReloaded.dmg` in [launcher releases](https://github.com/madebyjordan/halo-reloaded-launcher/releases). Open the disk image and drag **Halo Reloaded** into Applications. The same launcher works on Apple silicon and Intel. Open the installed app, select **Install Halo 3** and choose your own ISO or extracted disc folder. If only a beta is available, the launcher asks before installing it.
+1. Press **Home** on the keyboard or the **Guide** button on your controller.
+2. Choose **Sign in to Halo 3 Online** and select your gamertag.
+3. Invite friends to your party or open **Matchmaking** and choose a playlist.
 
-For a standalone install, use `Halo3-macos-arm64.dmg` on Apple silicon or `Halo3-macos-x86_64.dmg` on Intel. Open the disk image, drag **Halo 3** into Applications and choose **Set Up and Play**. ODST Disc 2 can add Halo 3 multiplayer maps. The ODST campaign and Firefight are unavailable on Mac.
+Use the same release channel as your friends. Halo 3 Online is for PC players. Players using [other compatible PC ports](https://haloreloaded.net/connect) can join too.
 
-If a release has no Mac downloads yet, see the [local build instructions](port/build/macos/README-macos.md#release-packages).
-Your saves and prepared game data are in `~/Library/Application Support/Halo 3 macOS`.
+Press **F1** or **Start** to open **Settings**. You can rebind the keyboard and mouse, configure controllers, and adjust graphics and audio.
 
-### Check for updates
+## Beta guide
 
-Windows and the Linux AppImage follow the channel shown at the top of the launcher. **Release** gets stable versions. A version tagged `-beta.` on [GitHub Releases](https://github.com/madebyjordan/halo-3-reloaded/releases) belongs to **Beta**.
+**Privacy** · Beta and development builds share diagnostics and bot recordings by default. Stable defaults to both off. To stop either upload, open **Settings → Privacy** and turn off **Game Diagnostics** or **Bot Training Telemetry**. Your choices carry over between versions.
 
-Use **Check for update** on Windows or **Check for updates** in the AppImage. If your stable release is current, the launcher also tells you when a newer beta is available. Choose **Beta** to install it and follow future betas. Choose **Release** to return to the latest stable version, which can be older.
+<details>
+<summary><strong>What the game shares</strong></summary>
 
-### Play online
+Game Diagnostics reports numerical crash, hardware, timing, network and gameplay events. It excludes names, chat and voice.
 
-1. Open the **Guide**: the Guide button on your controller, or the **Home** key on the keyboard.
-2. Choose **Sign in to Halo 3 Online** and pick a gamertag.
-3. Go to **Matchmaking** and pick a playlist, just like on Xbox Live.
+After eligible signed-in matches, bot training summaries include combat statistics, map positions and routes. Hosts also report bot navigation results. The server uses a stable player hash to associate reports with skill information. **Full Recording** also sends match playback.
 
-You can invite friends into your party too. You don't need to set up your router.
+</details>
 
-**Recover your profile on another device**
+<details>
+<summary><strong>Recover a profile on another device</strong></summary>
 
-Your Halo 3 Online profile is your account. Your gamertag, rank, stats and friends follow that profile. **Create Profile** starts a different player. If you already have a profile, you can recover it without creating one first.
+1. On a signed-in device, open **Guide → Get Profile Code**.
+2. On the new device, choose **Guide → Recover Profile**. Enter the code within five minutes and check the gamertag.
+3. If you see a six-digit number, enter it on the first device and approve the request. Only approve your own devices.
+4. On the new device, choose **Sign in to this profile**. Close the game on the first device if it’s still in a lobby or match.
 
-1. Sign in on your first device and choose **Guide → Get Profile Code**.
-2. On your new device choose **Guide → Recover Profile**. Enter the code within five minutes. Check the gamertag shown.
-3. If the new device shows a six-digit number, enter it on your first device and approve it. An already approved device skips this step.
-4. On the new device choose **Sign in to this profile**.
+Your gamertag, rank, stats and friends follow the profile. Campaign saves and settings transfer separately. **Create Profile** makes a different player. If you’ve lost access to every signed-in device, look for a private backup of your sign-in files.
 
-Keep both codes private. Only approve your own devices. If your account is still active in a lobby or match, close the game on the first device. The new one retries automatically.
+</details>
 
-Each device gets its own sign-in for the same profile. Recovery reuses that player's existing saves on this device and leaves other players' saves alone. Moving campaign files and settings is a separate step. On the same PC, try signing in with your original copy first. If you no longer have a signed-in device, restore a private backup of your sign-in files. Keep these files out of support messages.
+<details>
+<summary><strong>Controllers, keyboard and mouse</strong></summary>
 
-**Windows beta** — If sign-in fails, try **Settings → Network → HTTPS Provider (Beta) → OpenSSL** and restart
-the game. Both options use Windows certificate checks. To switch back, select **Windows (Schannel)** and restart.
-When reporting a problem, include your Windows version, beta build, which option worked and the relevant
-`live: HTTPS` lines from `halo3.log` before relaunching. Leave out account details and tokens.
+- If your system captures the Guide button, enable **Settings → Controls → Guide Shortcut → Back + Start**, then hold Back and press Start. **Guide → Quit to Desktop** exits the game.
+- On Windows, DualSense works over USB or Bluetooth. Cross, Circle, Square and Triangle map to A, B, X and Y. Options pauses, Create acts as Back and PS opens the Guide. Native input has no vibration. An Xbox controller provided by Steam Input takes priority for that slot.
+- Under **Settings → Game Controls → Keyboard & Mouse**, bind **Zoom** and **Vehicle Boost** to the same button to zoom on foot and boost while driving.
+- Select **Reset PC Defaults** twice to confirm. Your bindings, privacy choices and profiling setting stay in place.
 
-### Controls and settings
+</details>
 
-- **Controllers** work out of the box. Up to 4 players can play split-screen on one PC.
-- **Steam Deck and other controllers** can use **Settings → Controls → Guide Shortcut** if the system takes the Guide button. Turn on **Back + Start**, then hold Back and press Start to open the in-game Guide. The shortcut is off by default. Select **Quit to Desktop** in the Guide to exit using only the controller.
-- **Keyboard and mouse** are fully supported, and every key can be changed.
-- **Settings:** press **F1** (or Start) and open **Settings** for graphics, controls and audio.
+<details>
+<summary><strong>Graphics, crashes and frame drops</strong></summary>
 
-**Beta and dev builds share diagnostics and bot recordings by default. Stable builds default to both off.** The first time you sign in with automatic sharing, the game displays a notice. Open **Settings → Privacy** to change **Game Diagnostics** and **Bot Training Telemetry** separately. To stop both uploads, set both to **Off**. Your explicit choices carry across updates and build changes.
-
-After eligible signed-in matches, summaries include match details, combat statistics, map positions and routes. Hosts also report bot navigation outcomes, including failed crossings, landing times and recovery attempts. The server links reports using a stable player hash and adds skill information. These reports help improve bot behaviour. **Full Recording** also shares match playback. **Game Diagnostics** shares numeric crash, hardware, timing, network and gameplay events, with no names, chat or voice.
-
-- **Windows renderer:** In the launcher, open **Display** and select **Renderer**. **Auto** tries Vulkan first. Direct3D 12, Direct3D 11, Direct3D 10 and OpenGL are experimental; Direct3D 10 is for graphics cards without Direct3D 11. Allow several minutes for shader setup on first use, especially on Direct3D 11 and 10. They may stutter when you first encounter an effect or load a map. Return to Vulkan if performance is worse.
-- **Frame pacing** can be adjusted under **Settings → Display**. VSync Auto waits for the display only at 30 FPS. On Windows, choose **VSync On** and match **FPS Cap** to your monitor's refresh rate to let the display pace the game. A 60 FPS cap also matches a 59.94 Hz display. With VSync Off the game uses its own timer.
-- **G-SYNC and FreeSync:** first turn on variable refresh in your monitor's menu and your graphics driver, and set **Window Mode** to **Fullscreen**. Then turn on **Settings → Display → Variable Refresh**. The game shows each frame as soon as it is ready and stays just below your display's refresh rate (138 FPS at 144 Hz), or at your **FPS Cap** if that is lower. The game's fullscreen is a borderless window, so if G-SYNC doesn't start, choose the windowed and full screen option for it in NVIDIA Control Panel. If you see tearing, also set **VSync** to **On**. On Linux, set **FPS Cap** a few frames below your refresh rate yourself. The setting is off by default. It does nothing at a 30 FPS cap, and it can lower the frame rate on a slow processor.
-
-### Reporting a frame drop
-
-After a multiplayer match, press **F1** or **Start** and open **Settings → Display**. Choose **Copy Last Match Summary** to paste the numbers into a bug report, or **Save Last Match Report** to attach `performance-match.txt`. The report includes CPU and GPU timings over the match, when the worst frame happened and when the game used the most CPU. Mention what you were doing and where you were on the map.
-
-**Settings → Display → Performance Profiling** records detailed reports locally. It defaults to **On** for beta and dev when Game Diagnostics is enabled and **Off** on stable. You can switch profiling on or off independently and leave the overlay hidden. Profiling may lower FPS. To share a report, choose **Save Last Match Report** and attach the file yourself.
-
-Profiling adds game thread and subsystem CPU times, waits, scene counts, available system readings and GPU work for the slowest frames. The full details are in the file. **Copy Last Match Summary** gives a short overview. [How to interpret the readings](port/tools/PERFORMANCE.md)
-
-The game keeps one recorded multiplayer match locally in `performance-last-match.txt` when you leave the map. You can return to the lobby or restart before exporting. Save it before finishing another recorded match if you want to keep it. Turning on profiling partway through a game only captures the remaining action. A crash before leaving the map can lose the current report.
-
-With profiling off, **Performance Overlay** or **Settings → Privacy → Game Diagnostics** still enables basic timing reports. Turn all three off to stop recording and discard the unfinished capture.
+- **Renderer** — On Windows, **Display → Renderer → Auto** tries Vulkan first. Direct3D 12, 11 and 10, and OpenGL are experimental. Linux also offers experimental OpenGL. macOS uses MoltenVK. Allow time for initial shader preparation and keep the disc folder connected if the launcher prepares compatible shaders.
+- **Frame pacing** — **Settings → Display → VSync → Auto** waits for the display at 30 FPS. On Windows, choose **On** and match **FPS Cap** to your refresh rate. For G-SYNC or FreeSync, enable it on your monitor and driver, select **Fullscreen**, then turn on **Variable Refresh**. The game uses borderless fullscreen. On Linux, set the cap a few frames below your refresh rate.
+- **Launch failures** — On Windows and Linux, check `halo3.log`, `last-failed-halo3.log` and `setup.log` in the data folder. Exit 88 means graphics startup failed. Exit 89 means the device was lost during play.
+- **Frame drops** — Under **Settings → Display**, choose **Copy Last Match Summary** or **Save Last Match Report** (`performance-match.txt`) before the next match.
+- **Performance Profiling** records detailed local timings and can reduce FPS. It defaults on in beta and development builds when diagnostics are enabled. **Performance Overlay** and **Game Diagnostics** also record basic timings. Turn all three off to stop recording. You choose whether to send exported files. [How to read a performance report](port/tools/PERFORMANCE.md)
 
 For individual frames in any mode, use **Copy Last 30 Seconds** or **Save Last 30 Seconds** soon after the drop. This window includes menus. Saving writes `performance.txt`. Each export replaces its own previous file and shows the location.
 
 **Performance Overlay** defaults to **Off**. Choose **FPS**, **Frame Graph** for the last five seconds, or **Detailed**. CPU shows how much of your computer's total CPU capacity the game used. Draw shows CPU time on the rendering thread. GPU shows measured GPU time. Missing timings appear as **n/a**.
 
-Reports include the game version, hardware, display settings, map ID and timings. You decide whether to share these files. The separate **Settings → Privacy** options still apply to automatic diagnostics.
+</details>
 
-### Multiplayer colours
+<details>
+<summary><strong>Maps, DLC and Xbox 360 saves</strong></summary>
 
-With Extended Colors enabled, Black and Zombie are shared with updated players in lobbies and games. Older players and compact session previews use Jet Black and White as fallbacks. A player can see the new colours without turning on the extended picker.
-
-### Local Match History
-
-Turn on **Settings > Gameplay / HUD > Local Match History** (`service_record = 1` under `[network]` in `halo3.ini`) to keep a history of every game you play on this PC: on Halo 3 Online, on a private server or offline. Each multiplayer game a signed-in player finishes is saved to `service-record/games` in your data folder. Open `service-record/index.html` in any browser, straight from disk: it needs no web server and no internet connection. Refresh it after a game to see that game.
-
-- **Career Stats** is laid out like the Bungie.net page. It shows Ranked and Social kills, deaths, assists and K/D, Tool of Destruction (kills, deaths or headshots by weapon) and the Medal Chest with each medal's count per game. You can filter by map and gametype.
-- **Matchmaking History** and **Custom Game History** list every game, newest first, 25 to a page. Select a game to see its carnage report.
-- **Ranked** and **Social** count games from Halo 3's matchmaking playlists, ranked or not. Every other game is a **Custom Game**, counted as Social unless you clear **Count Custom Games as Social**.
-- It has no **EXP, rank or skill**. Those are on [Records](https://haloreloaded.net/records), from Halo 3 Online.
-
-Map pictures are copied once from each map's own thumbnail into `service-record/maps`. Bots are listed in carnage reports but have no record of their own.
-
-The game keeps running totals and the game list in `service-record/data`, so recording a game, and opening the page, take as long after 100,000 games as after one. The files in `service-record/games` are the record itself: everything in `service-record/data` is made again from them when it is missing or out of date (after an update, for example), which takes about two seconds for 100,000 games.
-
-### Graphics and crash logs
-
-On Windows and Linux, if a graphical launch fails, check `halo3.log` in your data folder. The launcher also saves up to the last 256 KiB as `last-failed-halo3.log` when it can, so a successful restart won't erase the previous failure. Exit 88 means graphics could not start. Exit 89 means the graphics device was lost during play.
-
-### Compatible shaders
-
-On Windows and Linux, some Vulkan devices have fewer sampler slots than the standard shader pack needs. If the selected device supports the alternate format, the bundled launcher prepares compatible shaders from your installed maps and retries once. Keep the disc folder connected during preparation. If it fails, check the game data folder’s `setup.log`. The previous pack stays in place. Custom shader packs are managed separately.
-
-### Controls and PC settings
-
-To share a key or mouse button, open **Start Menu → Settings → Game Controls → Keyboard & Mouse** and assign the same input to **Zoom** and **Vehicle Boost**. It zooms on foot or when using a passenger weapon and boosts when driving. The default bindings stay the same.
-
-Select **Reset PC Defaults** twice to confirm, or move off the row to cancel. This keeps your keyboard and mouse bindings, privacy choices and Performance Profiling setting.
-
-### Xbox 360 saves
-
-With the game closed and setup complete, choose **Import 360 content** on Windows or **Import 360** on Linux. Select the folder containing your original Halo 3 saves. You can also copy the packages into **`import/` inside your Halo 3 data folder**.
+- **Disc 2** — On Windows, choose **Add DLC → Choose ODST Disc 2**. For the Mythic menu, select **Settings → Display → Main Menu Scene → Mythic** and restart. If the option is greyed out, select Disc 2 again. The Mac version supports the multiplayer maps. The separate ODST campaign and Firefight are available on Windows and Linux.
+- **Marketplace packs** — Use **Add DLC → Open Marketplace DLC folder**, copy the original STFS packages there and restart. The Disc 2 indicator only tracks ODST.
+- **Xbox 360 saves** — With the game closed, choose **Import 360 content** on Windows or **Import 360** on Linux. Alternatively, copy the packages into `import/` in your data folder.
 
 Start the game and sign in to import Forge maps, game variants and screenshots. Xbox 360 films and clips can be copied but may appear damaged in Theater and cannot be played. See [Xbox 360 save imports](MODDING.md#xbox-360-save-imports) for supported files and profile behaviour.
 
 ### Xbox 360 Forge maps
 
-Put an original Xbox 360 Halo 3 `usermap…` save or a plain Forge `.blf` in **`forge/` inside your Halo 3 data folder**, then restart and choose the variant in Forge or Custom Games. The game extracts a `.blf` beside the original save automatically. Install its base map first. **Save As** creates a single big-endian `.blf` you can share. See [Forge map locations and formats](MODDING.md#xbox-360-forge-maps).
-
-### Lobby playlists
-
-Open **Start Menu > Settings > Gameplay / HUD > Lobby Playlists** and turn it on to play matchmaking-style playlists in a Custom Games lobby you host, offline and against the lobby's bots. The lobby then has a **Playlist** row above **Start Game**. Press **A** on it to step through **Off** and each playlist. The playlist it shows picks the game type and map, as Halo 3's matchmaking playlists did. Click the **left stick** (or press **F2**) for another game from it straight away, as the line under the lobby's privacy status says. After each game, the next one is picked when you return to the lobby. Choose **Off** to stop. Your bots and every other lobby setting stay as you set them. Games played from a playlist are Custom Games like any other.
-
-The playlists are in **`playlists.ini` in your Halo 3 data folder**. It is created the first time you use the row, with Halo 3's **Social** playlists and **MLG**: Social Slayer, Rumble Pit, Social Skirmish, MLG, Social (a mix of the three Social playlists) and MLG FFA. They use only the game's own game types, the Custom Games presets and the installed maps, so they work straight away. The maps of the ODST Disc 2 are passed over when it is not installed. The row lists the playlists in the file's order, the file is read again each time the row changes, and its comments describe the format. A playlist can also name your own game types and map variants, such as the MLG v8 ones once they have been imported (see [Xbox 360 saves](#xbox-360-saves)), or point to a playlist folder of the Halo 3 matchmaking archives (`Gametypes/<name>/` and `Maps/<name>/`, each holding an Xbox 360 package). It can also mix several playlists. If a game cannot be loaded, the reason is written to `halo3.log`.
+Install the base map, put a `usermap…` save or `.blf` in `forge/` and restart. Select the variant in Forge or Custom Games. **Save As** creates a shareable `.blf`. [Forge map formats](MODDING.md#xbox-360-forge-maps)
 
 ### Offline map mods
 
-Open **Start Menu → Settings → Network → Modded Maps**, turn it on, then restart the game. You can also set `HALO3_MODDED_MAPS=1` for a single launch. Halo 3 Online and System Link stay disabled for that session.
+Put trusted Xbox 360 maps in `mods/maps/`. New levels also need a matching `.mapinfo` in `mods/maps/info/`. Enable **Settings → Network → Modded Maps** and restart, or set `HALO3_MODDED_MAPS=1` for one launch. This disables Halo 3 Online and System Link. Turn it off and restart to play online again. [Offline modding guide](MODDING.md)
 
-Put trusted Xbox 360 Halo 3 maps in **`mods/maps/` inside your data folder**. A file with the same name as a disc map replaces it for that session. New levels also need a matching Xbox 360 `.mapinfo` in `mods/maps/info/`. See the [offline map modding guide](MODDING.md) for folder locations, supported formats and troubleshooting.
+</details>
 
-Turn off **Modded Maps** and restart to play online again. If you edited the disc folder directly, restore the originals first. **Repair game files** can replace edits there.
+<details>
+<summary><strong>Custom Games, bots and match history</strong></summary>
 
-### Help
+- **Lobby playlists** — Enable **Settings → Gameplay / HUD → Lobby Playlists** in a Custom Games lobby you host. Press **A** on **Playlist** to choose a rotation. Click the left stick or press **F2** to skip a game. Choose **Off** to stop. Edit `playlists.ini` in your data folder for custom maps, game types or mixed rotations. Games count as Custom Games.
+- **Bot voice commands** — Put the Vosk library (`libvosk.dll`, `libvosk.so` or `libvosk.dylib`) and an English model folder named `voice-model` beside `halo3.ini`. Enable **Settings → Audio → Bot Voice Commands**. In a team game you host, look at a bot or say “everyone”, then say “follow me”, “cover me”, “hold there”, “get on the gun”, “let me drive” or “get out”. Recognition runs offline.
+- **Extended Colors** — Updated players see Black and Zombie. Older clients and compact previews show Jet Black and White.
+- **Local Match History** — Enable it under **Settings → Gameplay / HUD** or set `service_record = 1` under `[network]` in `halo3.ini`. Open `service-record/index.html` in a browser and refresh after a match. Signed-in multiplayer games are saved locally, including offline and private games. Back up `service-record/games` to keep your history. The game rebuilds the summary data from those files.
+- **Career stats** — Browse medals, weapons and carnage reports by map and game type. Custom Games count towards Social unless you clear **Count Custom Games as Social**. Online rank, skill and EXP are on [Service records](https://haloreloaded.net/records).
+
+</details>
+
+## Help
+
+- **Game won’t start?** Update your graphics driver and check the system requirements above. If setup can’t find the disc, select a complete ISO or the folder containing `default.xex`.
+- **Can’t find a match?** Try a different playlist, check whether you need the Disc 2 maps, or [find players on Discord](https://discord.gg/DdydM9xSZB).
+- **Missing a profile?** Try **Menu → Profiles → Repair profile** in Halo Reloaded. [Profile recovery guide](https://github.com/madebyjordan/halo-reloaded-launcher#recover-a-profile)
+- **Found a bug?** [Open an issue](https://github.com/madebyjordan/halo-3-reloaded/issues/new/choose) with your game version, platform and steps to reproduce it. Keep profile codes and sign-in files private.
+
+<details>
+<summary><strong>Beta · Repair a game or troubleshoot sign-in</strong></summary>
+
+To reopen setup on Mac, hold **Option**. On Linux, pass `--setup`. Where available, **Upgrade to Halo Reloaded** links your copy and keeps your profiles, saves and settings.
 
 Choose **Repair game files** on Windows or **Repair Files** on Linux at the bottom of the launcher if the game won't start or a map won't load. On Windows, hold **Shift** while opening Halo 3 if you normally skip the launcher.
 
@@ -206,35 +229,30 @@ Repair checks the game maps, installed ODST maps, and generated game data. It as
 
 On Windows, **Repair game files** also checks the launcher, updater and setup tools. It can restore the updater and version file offline when they match the launcher's built-in copies. Other damaged program files need a verified download of the same release. Repair checks the selected update channel separately. A failed update check won't stop the game data scan. You choose whether to install an offered update.
 
-If you still need help, select **Repair report** below the version number in the same window. Review the results and choose **Yes** to copy them for support. The report includes the build, update channel, folder permissions, available space and any signs of a second installation or interrupted update. It leaves out personal paths and profile names. Nothing is sent automatically.
+- **Linux** — Reinstall the AppImage if the application itself is damaged.
+- **Windows** — Use **Repair report** to review and copy a summary for support. Setup extracts to `data\disc` beside `Halo3.exe` when possible. The installer can reuse `%LOCALAPPDATA%\halo3\disc`.
+- **Windows sign-in** — Try **Settings → Network → HTTPS Provider (Beta) → OpenSSL** and restart. Select **Windows (Schannel)** and restart to switch back. Include your Windows version, build, provider and relevant `live: HTTPS` lines from `halo3.log` in a report. Remove account details and tokens.
+- **Verification** — Use **Halo Reloaded → Menu → Help → About & verification** to check installed files. To verify against a published release, download `Halo3-Windows-files.sha256` from the matching tag and follow the [verification guide](port/build/container/VERIFICATION.md).
 
-On Linux, reinstall the AppImage or Flatpak if the application itself is damaged.
+</details>
 
-| Problem | What to try |
+<details>
+<summary><strong>Find your saves and settings</strong></summary>
+
+| Standalone copy | Data folder |
 | --- | --- |
-| The game won't start or shows a graphics error | Update your graphics drivers. On Windows, try another renderer in the launcher. Linux requires Vulkan 1.3. |
-| It says the disc is bad or not found | Make sure it's a full Halo 3 `.iso` copied from your own disc, not a partial download. |
-| Matchmaking doesn't find a game | Try a busier playlist, or invite a friend. Some playlists need the ODST extra maps. |
-| Where are my saves? | Zip download: in the `data` folder next to `Halo3.exe`. Installer: `%LOCALAPPDATA%\halo3`. Linux: `~/.local/share/halo3`. |
-| How do I uninstall? | Zip download: delete the folder (this deletes your saves too). Installer: Windows Settings → Apps → "Halo 3 Reloaded". |
+| Windows portable | `data` beside `Halo3.exe` |
+| Windows installer | `%LOCALAPPDATA%\halo3` |
+| Linux | `~/.local/share/halo3` |
+| macOS | `~/Library/Application Support/Halo 3 macOS` |
 
-**Can I play with people on Xbox 360?** No. Halo 3 Online is only for PC players.
+Back up the data folder before removing a portable copy. Deleting its folder also deletes your saves. To uninstall an installed Windows copy, open **Settings → Apps** and choose **Halo 3 Reloaded**.
 
-**Can I play with people on other PC ports of Halo 3?** Yes. They can join Halo 3 Online by changing one setting in their game: see [haloreloaded.net/connect](https://haloreloaded.net/connect).
-
----
-
-## Verify a Windows download
-
-For releases with a verification report, open **Halo Reloaded → Menu → Help → About & verification**
-to check installed Halo 3 files against the local manifest. To compare against the public release,
-download `Halo3-Windows-files.sha256` from the same tag and follow the
-[verification instructions](port/build/container/VERIFICATION.md). The report lists the source
-commit, package hashes, build inventory and checks performed.
+</details>
 
 ## About this project
 
-This is a native 64-bit PC port of retail Halo 3, built from a 100% byte-matching decompilation of the original game (`default.xex`, Title ID `4D5307E6`). It doesn't use any SDKs, MCC files or bundled game assets. Everything comes from this repository plus your own disc.
+Halo 3 Reloaded is a native 64-bit port of the 2007 Xbox 360 game. It uses the byte-matching reconstruction of `default.xex` and reads game assets from your disc.
 
 It began as a fork of [summers-aaron/halo-3](https://github.com/summers-aaron/halo-3) and is now developed on its own, with its own online service.
 
@@ -242,85 +260,64 @@ Meet the [community contributors](CONTRIBUTORS.md) behind the Mac builds, render
 
 ### Features
 
-- **Native 64-bit PC runtime:** pure `x86_64` Windows and Linux (Wayland/X11, `GLIBC 2.31+`) executables with zero function stubs and no third-party DLLs.
-- **Vulkan 1.3 renderer:** ahead-of-time shader compilation (`xenos_spirv` / `shaderpack`), `VK_EXT_graphics_pipeline_library`, persistent pipeline caches, 4K and ultrawide resolutions, 240+ Hz or uncapped frame interpolation, cleanroom HD fonts, shadows up to 2048, draw distance up to 4×, and 16× anisotropic filtering.
-- **PC settings and input:** settings built into the in-game Start Menu (`F1` / Start → Settings), fully rebindable keyboard and mouse with matching on-screen prompts and raw mouse-look, plus 1–4 gamepads with rumble.
-- **Audio and voice:** WASAPI (Windows) and PulseAudio/ALSA (Linux) stereo or 5.1 output, XMA2 decoding, reverb/EQ/limiter DSP, and microphone voice chat.
-- **Bot voice commands (opt-in):** in team games you host, say "follow me", "cover me", "hold there", "get on the gun", "let me drive" or "get out" to direct your team's bots. Look at a bot to talk to just that one, or say "everyone". Recognition runs offline against a fixed list of phrases, with no AI service. Put the Vosk library (`libvosk.dll` / `libvosk.so` / `libvosk.dylib`) and an English Vosk model folder named `voice-model` beside `halo3.ini`, then turn on Start Menu → Settings → Audio → Bot Voice Commands.
-- **Co-op and multiplayer:** 1–4 player split-screen, 4-player Campaign co-op, System Link LAN over UDP, and online matchmaking on **Halo 3 Online** with NAT hole-punching, relay fallback and host migration.
-- **Retail assets and DLC:** unmodified retail `.map` files and STFS DLC packages are converted at load time.
+You can play four-player Campaign co-op, connect over System Link, or use Halo 3 Online for parties, voice chat and matchmaking. PC settings include ultrawide resolutions, uncapped frame rates, adjustable draw distance and remappable controls.
+
+[Contribute](CONTRIBUTING.md) · [Host a server](server/README.md) · [Licence](LICENSE) · [Engine notes](docs/engine/README.md)
+
+<details>
+<summary><strong>Windows, Linux and macOS builds</strong></summary>
 
 ### Building from source
 
 You need an extracted retail Halo 3 disc (`default.xex`, `maps/`, `bink/`). No copyrighted assets, maps, shaders or binaries are stored in this repository.
 
-Build inside the pinned container image (Debian 11 + LLVM 22 + MinGW-w64) using `podman` or `docker`:
+Use Docker or Podman to run the [container build](port/build/container/build.sh) from the repository root.
 
-```bash
+```sh
 HALO3_DISC=/path/to/halo3-disc ./port/build/container/build.sh linux
 HALO3_DISC=/path/to/halo3-disc ./port/build/container/build.sh windows
 HALO3_DISC=/path/to/halo3-disc ./port/build/container/build.sh release
 ```
 
-Individual package targets: `appimage`, `flatpak`, `windows-exe`, `windows-zip`. Pass `CLEAN=1` for a full rebuild.
+To build one package, use `appimage`, `flatpak`, `windows-exe` or `windows-zip`. Set `CLEAN=1` for a full rebuild. For Mac, follow the [macOS build guide](port/build/macos/README-macos.md).
 
-**Running the Linux packages from the command line:**
+</details>
 
-```bash
-# AppImage
-chmod +x Halo3-x86_64.AppImage
-./Halo3-x86_64.AppImage [/path/to/Halo3.iso]
+<details>
+<summary><strong>Launch options</strong></summary>
 
-# Flatpak
-flatpak install --user Halo3-x86_64.flatpak
-flatpak run io.github.summers_aaron.Halo3
-```
+The game saves settings to `halo3.ini`. Run with `--help` for all options.
 
-### Launch options
-
-Most settings are in-game under **Start Menu → Settings** and saved to `halo3.ini`. Run with `--help` for the full list of flags.
-
-| Flag | What it does |
+| Option | Purpose |
 | --- | --- |
-| `--iso PATH` / `--disc PATH` | Retail `.iso` (XGD2/Redump, XGD3, raw XISO) or extracted disc folder (`HALO3_DISC`) |
-| `--data PATH` | Saves, profiles, `dlc/` and caches (`%LOCALAPPDATA%\halo3` on Windows, `~/.local/share/halo3` on Linux) |
-| `--renderer auto\|vulkan\|d3d12\|d3d11\|d3d10\|opengl` | Renderer (Windows) |
-| `--res WxH`, `--window-mode windowed\|borderless\|fullscreen`, `--fps N` | Display |
-| `--players 1..4`, `--coop-4p` | Local split-screen and 4-player Campaign co-op |
-| `--live URL`, `--lan` | Online server address, or System Link LAN |
+| `--iso PATH` or `--disc PATH` | ISO or extracted disc directory. You can also set `HALO3_DISC`. |
+| `--data PATH` | Location for saves, profiles, DLC and caches |
+| `--renderer NAME` | Windows renderer. Choose `auto`, `vulkan`, `d3d12`, `d3d11`, `d3d10` or `opengl`. |
+| `--res WxH`, `--window-mode MODE`, `--fps N` | Resolution, windowed or fullscreen mode and frame cap |
+| `--players 1..4`, `--coop-4p` | Split-screen and four-player Campaign co-op |
+| `--live URL`, `--lan` | Custom online server or System Link |
 
-### Running your own server
+</details>
 
-The Halo 3 Online server is in [`server/`](server/). It's a single Node.js file with no dependencies and runs on a free cloud VM. See [`server/README.md`](server/README.md) for setup.
+<details>
+<summary><strong>Repository layout</strong></summary>
 
-### Repository layout
+- [`tu/`](tu/) and [`include/`](include/) contain the reconstructed game code and headers. [`metadata/`](metadata/) holds symbol and data tables.
+- [`port/sdk/`](port/sdk/) provides graphics, audio, networking and input. [`port/probe/`](port/probe/) integrates the PC runtime with the game.
+- [`port/data/`](port/data/) handles asset conversion and fonts. [`port/shaders/`](port/shaders/) contains shader sources and the pack loader.
+- [`port/build/`](port/build/), [`port/packaging/`](port/packaging/) and [`port/tools/`](port/tools/) contain build scripts, launchers and asset tools.
+- [`server/`](server/) runs Halo 3 Online, including accounts, matchmaking and relay services.
 
-```text
-halo-3/
-├── tu/               # Decompiled Halo 3 C++ translation units
-├── include/          # Game C++ headers
-├── metadata/         # Link-time symbol and data-owner tables
-├── server/           # Halo 3 Online server (accounts, matchmaking, relay, playlists)
-└── port/
-    ├── build/        # CMake build, toolchains, link scripts, container build
-    ├── probe/        # PC port runtime hooks and UI/input extensions
-    ├── sdk/          # Native PC platform layer (Vulkan 1.3, audio, input, networking, Guide)
-    ├── data/         # Load-time .map byte-swapper, texture converter, cleanroom HD fonts
-    ├── shaders/      # Shader pack loader and HLSL sources
-    ├── packaging/    # Linux/Windows GUI launchers, AppImage, Flatpak, NSIS installer
-    └── tools/        # Build and asset tools (xiso, xex2pe, shaderpack, xenos_spirv, stubgen, datagen)
-```
+</details>
 
-### License
+### Credits and licence
 
-Halo 3 Reloaded builds on [Aaron Summers's Halo 3 port](https://github.com/summers-aaron/halo-3). The upstream code keeps its original amended MIT licence.
+The [Halo 2 source reconstruction](https://github.com/OpenCommunityEdition/halo2) by [@killzone64](https://github.com/killzone64), [@cybersecurity](https://github.com/cybersecurity) and [@bnunu](https://github.com/bnunu) helped identify original engine names. It served as a reference only. No code from it is included here.
 
-Many of the original names for the engine's parts were found with the help of the [Halo 2 source reconstruction](https://github.com/OpenCommunityEdition/halo2) by [@killzone64](https://github.com/killzone64), [@cybersecurity](https://github.com/cybersecurity) and [@bnunu](https://github.com/bnunu). We used it only as a reference; none of its code is included here.
-
-You're welcome to reuse our fixes. If you redistribute all or a substantial part of any Reloaded contribution covered by [LICENSE](LICENSE), keep the applicable notices and include this credit with your distribution.
+The upstream code retains its amended MIT licence. If you redistribute a substantial part of the Reloaded contributions, include the applicable notices from [LICENSE](LICENSE) and the following credit.
 
 > [Halo 3 Reloaded by Jordan (@madebyjordan)](https://github.com/madebyjordan/halo-3-reloaded)
 
-For a source repository, put the credit in the root README, CREDITS or NOTICE file. For a standalone patch, include it in the patch or commit message. For a binary, use the accompanying documentation, licence file or in-app credits.
+Use a root README, CREDITS or NOTICE file for source distributions, the patch or its commit message for patches, and the documentation, licence file or in-app credits for binaries.
 
-This is a fan project and isn't affiliated with or endorsed by Microsoft, Xbox Game Studios, Bungie or 343 Industries. Halo is a trademark of Microsoft.
+This is an independent fan project. Microsoft, Xbox Game Studios, Bungie and 343 Industries do not endorse it. Halo is a trademark of Microsoft.

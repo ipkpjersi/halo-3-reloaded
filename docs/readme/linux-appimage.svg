@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="112" height="46" viewBox="0 0 112 46">
+  <title>Linux · AppImage</title>
+  <path d="M8 .5h103.5V38l-7.5 7.5H.5V8Z" fill="#13263a" stroke="#467296"/>
+  <path d="M1 15V8l7-7h13m70 44h13l7-7v-7" stroke="#75b8e9" stroke-width="1.5" fill="none"/>
+  <g transform="translate(9 13) scale(.83)" fill="#8dc8fc"><path fill-rule="evenodd" d="M12 1.2c-2.6 0-4.2 2-4.2 4.6 0 1.6-.4 2.7-1.5 4.2C4.9 11.9 3.8 14.2 3.8 16.7c0 2.4 1.2 4 3 4.6h10.4c1.8-.6 3-2.2 3-4.6 0-2.5-1.1-4.8-2.5-6.7-1.1-1.5-1.5-2.6-1.5-4.2 0-2.6-1.6-4.6-4.2-4.6zM12 10.3c-2.2 0-3.9 2.7-3.9 5.6 0 2.7 1.6 4.5 3.9 4.5s3.9-1.8 3.9-4.5c0-2.9-1.7-5.6-3.9-5.6zM9.7 5.3a.95 1.15 0 1 0 1.9 0 .95 1.15 0 1 0-1.9 0zM12.4 5.3a.95 1.15 0 1 0 1.9 0 .95 1.15 0 1 0-1.9 0z"/></g>
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
+    <text x="36" y="20" font-size="13" font-weight="600" fill="#f1f7ff">Linux</text>
+    <text x="36" y="35" font-size="11.5" fill="#b1cbe2">AppImage</text>
+  </g>
+</svg>

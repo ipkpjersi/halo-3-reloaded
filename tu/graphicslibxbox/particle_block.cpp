@@ -914,7 +914,24 @@ void c_particle_emitter_gpu::frame_advance(float elapsed_time, const s_gpu_const
             element_index = next_index;
         } else {
             element->lifespan = lifetime - elapsed_time;
+#if !defined(_XBOX) || defined(__clang__)
+            // A translated update has 64 lanes. Fill them only from live rows
+            // of this emitter already adjacent in both list and storage order.
+            // Never cross a hole, an expiry or an explicit synchronization.
+            const long first = ((element->row + 1) << 4) - element->used_count;
+            long count = element->used_count;
+            while (!g_particle_gpu_block_until_idle && count && count <= 48) {
+                s_particle_block_element *next = particle_block_element_try_get(element->next_index);
+                if (!next || next->lifespan < 0.0f || next->used_count != 16 || (next->row << 4) != first + count)
+                    break;
+                next->lifespan -= elapsed_time;
+                count += 16;
+                element = next;
+            }
+            c_rasterizer::draw_primitive(c_rasterizer_index_buffer::_primitive_type_point_list, first, count);
+#else
             c_rasterizer::draw_primitive(c_rasterizer_index_buffer::_primitive_type_point_list, ((element->row + 1) << 4) - element->used_count, element->used_count);
+#endif
             if (g_particle_gpu_block_until_idle)
                 c_rasterizer::get_device()->BlockUntilIdle();
             element_index = element->next_index;
@@ -1448,6 +1465,10 @@ static __forceinline const s_geometry_sample *particle_block_get_geometry_sample
     return sample;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" int __cdecl port_draw_particle_strips(D3DDevice *, unsigned first, unsigned width, unsigned strips);
+#endif
+
 // Unindexed device draw; inlined here (the shared c_rasterizer::draw_primitive is out-of-line).
 static __forceinline void draw_primitive_unindexed(c_rasterizer_index_buffer::e_primitive_type type, long start_vertex, long primitive_count)
 {
@@ -1539,9 +1560,18 @@ void c_particle_emitter_gpu::render() const
         const s_particle_block_element *row;
         while ((row = particle_block_element_try_get(row_index)) != 0) {
             if (variant->per_particle_draw) {
-                for (unsigned long index = 0; index < (unsigned long)particle_block_row_used_count(row); index++)
-                    draw_primitive_unindexed(variant->primitive_type,
-                        (particle_block_row_used_start(row) + index) * variant->vertex_count, variant->primitive_count);
+#if !defined(_XBOX) || defined(__clang__)
+                const bool batched = variant->primitive_type == c_rasterizer_index_buffer::_primitive_type_triangle_strip &&
+                    variant->vertex_count >= 3 && variant->primitive_count == variant->vertex_count - 2 &&
+                    port_draw_particle_strips(c_rasterizer::get_device(), particle_block_row_used_start(row),
+                                              variant->vertex_count, particle_block_row_used_count(row));
+                if (!batched)
+#endif
+                {
+                    for (unsigned long index = 0; index < (unsigned long)particle_block_row_used_count(row); index++)
+                        draw_primitive_unindexed(variant->primitive_type,
+                            (particle_block_row_used_start(row) + index) * variant->vertex_count, variant->primitive_count);
+                }
             } else {
                 c_rasterizer::draw_primitive(variant->primitive_type, particle_block_row_used_start(row) * variant->vertex_count,
                     variant->primitive_count *particle_block_row_used_count(row));

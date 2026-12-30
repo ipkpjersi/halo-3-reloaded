@@ -3,6 +3,8 @@
 // library through port/data/data_crt.h; zlib through the port's own z_inflate* (port/sdk/runtime/zlib_shim.cpp).
 #include "shader_pack.h"
 #include "xenos_spirv_abi.h"
+#include "xenos_particle_layout.h"
+#include "xenos_mesh_layout.h"
 
 #include "../data/data_crt.h"
 
@@ -83,6 +85,9 @@ struct s_shader_pack {
     const uint32_t *xenos_streams;
     const s_shader_pack_file_xenos_rect_gs *xenos_rect_gs;
     const s_shader_pack_xenos_module_meta *module_meta;
+    const uint32_t *opaque_modules;
+    const s_shader_pack_dxil_rows *dxil_rows;
+    uint32_t opaque_count;
     const s_shader_pack_xenos_entry_overlay *entry_overlay;
     const uint32_t *image_keys, *sampler_keys;
     uint32_t *xenos_slots; // open addressing over the xenos table: entry index + 1, 0 = empty
@@ -281,6 +286,39 @@ bool validate_v3(s_shader_pack *pack, uint32_t version)
             (i > 0 && pack->xenos_rect_gs[i - 1].locations >= pack->xenos_rect_gs[i].locations))
             return fail("shader pack: bad rectangle-list shader table");
     }
+    if (pack->module_format == SHADER_PACK_MODULE_FORMAT_DXIL && h->module_offset >= header_size + 4 &&
+        !memcmp(pack->data + header_size, "OPA1", 4)) {
+        if (h->module_offset < header_size + 8 || h->module_offset > h->blob_offset)
+            return fail("shader pack: truncated opaque module table");
+        const uint32_t *table = (const uint32_t *)(pack->data + header_size + 4);
+        const uint32_t count = table[0];
+        if (count != (h->module_offset - header_size - 8) / 4 || count != h->tess_vs_module ||
+            pack->root_signature_module >= h->module_count || count >= pack->root_signature_module)
+            return fail("shader pack: bad opaque module table");
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t variant = table[i + 1];
+            if (variant != SHADER_PACK_NOT_FOUND && (variant <= pack->root_signature_module || variant >= h->module_count))
+                return fail("shader pack: bad opaque module index");
+        }
+        pack->opaque_modules = table + 1;
+        pack->opaque_count = count;
+    }
+    // The enclosing tables have already passed range and checksum checks.
+    const uint64_t after_modules = h->module_offset + uint64_t(h->module_count) * sizeof(*pack->modules);
+    if (pack->module_format == SHADER_PACK_MODULE_FORMAT_DXIL && after_modules + 4 <= h->xenos_offset &&
+        !memcmp(pack->data + after_modules, "XCR1", 4)) {
+        static_assert(sizeof(s_shader_pack_dxil_rows) == 44, "DXIL constant rows");
+        if (after_modules + 8 + uint64_t(h->xenos_count) * sizeof(s_shader_pack_dxil_rows) != h->xenos_offset ||
+            h->xenos_offset > h->blob_offset || (after_modules & 3))
+            return fail("shader pack: bad DXIL row table size");
+        const uint32_t *count = (const uint32_t *)(pack->data + after_modules + 4);
+        if (*count != h->xenos_count)
+            return fail("shader pack: bad DXIL row count");
+        pack->dxil_rows = (const s_shader_pack_dxil_rows *)(count + 1);
+        for (uint32_t i = 0; i < *count; ++i)
+            if (pack->dxil_rows[i].fetch[2] & 0xffff0000u)
+                return fail("shader pack: out-of-range DXIL fetch rows");
+    }
     pack->mask_grid = k_shader_pack_mask_grid_display;
     for (uint32_t i = 0; i < h->xenos_count; ++i) {
         const s_shader_pack_file_xenos &x = pack->xenos[i];
@@ -292,6 +330,52 @@ bool validate_v3(s_shader_pack *pack, uint32_t version)
             (x.model != k_shader_pack_xenos_vertex && x.model != k_shader_pack_xenos_tess_eval &&
              x.model != k_shader_pack_xenos_fragment && x.model != k_shader_pack_xenos_compute))
             return fail("shader pack: bad xenos entry");
+        if ((x.flags & k_shader_pack_xenos_zero_alpha) &&
+            (pack->module_format != SHADER_PACK_MODULE_FORMAT_DXIL || x.stage != k_shader_pack_stage_pixel ||
+             x.model != k_shader_pack_xenos_fragment || !(x.color_outputs & 1u) ||
+             (x.flags >> 16) <= pack->root_signature_module || (x.flags >> 16) >= h->module_count ||
+             (x.flags >> 16) == x.module_index))
+            return fail("shader pack: invalid zero-alpha specialization");
+        if (x.flags & k_shader_pack_xenos_snapshot_alpha) {
+            const uint32_t variant = x.flags >> 16;
+            if (pack->module_format != SHADER_PACK_MODULE_FORMAT_DXIL || x.stage != k_shader_pack_stage_pixel ||
+                x.model != k_shader_pack_xenos_fragment || x.color_outputs != 1u ||
+                (x.flags & (k_shader_pack_xenos_zero_alpha | k_shader_pack_xenos_kills |
+                            k_shader_pack_xenos_depth | k_shader_pack_xenos_memexport)) ||
+                ((uint64_t)x.hash_hi << 32 | x.hash_lo) != 0xd055afea7d4f0f8cull ||
+                variant <= pack->root_signature_module || variant >= h->module_count || variant == x.module_index)
+                return fail("shader pack: invalid displacement specialization");
+        }
+        if (x.flags & (k_shader_pack_xenos_mesh_layout_v1 | k_shader_pack_xenos_mesh_layout_no_clip)) {
+            if ((x.flags & k_shader_pack_xenos_mesh_layout_v1) && (x.flags & k_shader_pack_xenos_mesh_layout_no_clip))
+                return fail("shader pack: conflicting mesh layout specializations");
+            const uint32_t variant = x.flags >> 16;
+            const auto *layout = xe_mesh_layout::lookup((uint64_t)x.hash_hi << 32 | x.hash_lo);
+            if (pack->module_format != SHADER_PACK_MODULE_FORMAT_DXIL || x.stage != k_shader_pack_stage_vertex ||
+                x.model != k_shader_pack_xenos_vertex || (x.flags & k_shader_pack_xenos_memexport) ||
+                !layout || x.element_count != layout->count || variant <= pack->root_signature_module ||
+                variant >= h->module_count || variant == x.module_index)
+                return fail("shader pack: invalid mesh layout specialization");
+        }
+        if (x.flags & k_shader_pack_xenos_particle_layout_v1) {
+            const uint32_t variant = x.flags >> 16;
+            if (pack->module_format != SHADER_PACK_MODULE_FORMAT_DXIL || x.stage != k_shader_pack_stage_vertex ||
+                x.model != k_shader_pack_xenos_compute || !(x.flags & k_shader_pack_xenos_memexport) ||
+                !(x.flags & k_shader_pack_xenos_bounded_fetch) || x.element_count != xe_particle_layout::fields ||
+                ((uint64_t)x.hash_hi << 32 | x.hash_lo) != xe_particle_layout::update_hash ||
+                variant <= pack->root_signature_module || variant >= h->module_count || variant == x.module_index)
+                return fail("shader pack: invalid particle layout specialization");
+            for (uint32_t d = 0; d < x.def_count; ++d) {
+                const uint32_t reg = pack->xenos_defs[x.first_def + d].reg;
+                if (reg >= 160 && reg <= 180 && !(reg & 1))
+                    return fail("shader pack: literal overrides particle format");
+            }
+        }
+        if (x.module_index < pack->opaque_count && pack->opaque_modules[x.module_index] != SHADER_PACK_NOT_FOUND &&
+            (x.stage != k_shader_pack_stage_pixel || x.model != k_shader_pack_xenos_fragment ||
+             !(x.color_outputs & 1) ||
+             (x.flags & (k_shader_pack_xenos_kills | k_shader_pack_xenos_depth | k_shader_pack_xenos_memexport))))
+            return fail("shader pack: invalid opaque pixel specialization");
         if (x.stage == k_shader_pack_stage_pixel) {
             if (!(x.flags & k_shader_pack_xenos_guest_grid_masks))
                 pack->mask_grid = k_shader_pack_mask_grid_none;
@@ -707,6 +791,13 @@ int shader_pack_inspect_module(s_shader_pack *pack, uint32_t index,
     return 1;
 }
 #endif
+
+int shader_pack_module_matches(const s_shader_pack *pack, uint32_t index, uint32_t size, uint32_t crc)
+{
+    if (index >= shader_pack_module_count(pack)) return 0;
+    const auto &m = pack->modules[index];
+    return m.spirv_size == size && m.spirv_crc32 == crc;
+}
 uint32_t shader_pack_shader_count(const s_shader_pack *pack) { return pack ? pack->header->shader_count : 0; }
 uint32_t shader_pack_explicit_count(const s_shader_pack *pack) { return pack ? pack->header->explicit_count : 0; }
 
@@ -1104,6 +1195,18 @@ uint32_t shader_pack_module_format(const s_shader_pack *pack) { return pack != 0
 uint32_t shader_pack_xenos_point_gs(const s_shader_pack *pack)
 {
     return pack != 0 ? pack->point_gs_module : SHADER_PACK_NOT_FOUND;
+}
+
+uint32_t shader_pack_opaque_pixel_module(const s_shader_pack *pack, uint32_t module)
+{
+    if (pack && module < pack->opaque_count && pack->opaque_modules[module] != SHADER_PACK_NOT_FOUND)
+        return pack->opaque_modules[module];
+    return module;
+}
+
+const s_shader_pack_dxil_rows *shader_pack_dxil_rows(const s_shader_pack *pack, uint32_t index)
+{
+    return pack && pack->dxil_rows && index < pack->xheader->xenos_count ? pack->dxil_rows + index : 0;
 }
 
 uint32_t shader_pack_xenos_root_signature(const s_shader_pack *pack)

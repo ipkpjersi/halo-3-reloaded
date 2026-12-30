@@ -1,6 +1,7 @@
 // port/sdk/d3d: the Vulkan 1.3 backend (see vulkan_backend.h). Host C++: no exceptions, RTTI or dynamic
 // initializers; the C library through gpu_crt.h; Vulkan through vulkan_mini.h and the loader opened at run time.
 #include "vulkan_internal.h"
+#include "../online/lan_host.h"
 #include "../runtime/diagnostics.h"
 #include "../runtime/performance.h"
 
@@ -824,6 +825,14 @@ static VkResult create_device(s_vulkan_backend *backend)
         *(VkBool32 *)((uint8_t *)&enabled.features.features + offset) =
             *(const VkBool32 *)((const uint8_t *)&supported.features.features + offset);
     }
+    int32_t stats = 0;
+    if (getenv("HALO3_PROBE_MAP") && getenv("HALO3_BENCHMARK_PASSES") &&
+        environment_integer("HALO3_VULKAN_PASS_STATS", &stats) && stats == 1) {
+        enabled.features.features.pipelineStatisticsQuery = supported.features.features.pipelineStatisticsQuery;
+        backend->trace_invocations = enabled.features.features.pipelineStatisticsQuery != 0;
+        if (!backend->trace_invocations)
+            vulkan_log(backend, "vulkan: pipeline statistics unsupported, recording timestamps only");
+    }
     enabled.vulkan11.shaderDrawParameters = supported.vulkan11.shaderDrawParameters;
     enabled.vulkan12.scalarBlockLayout = VK_TRUE;
     enabled.vulkan12.uniformBufferStandardLayout = supported.vulkan12.uniformBufferStandardLayout;
@@ -879,6 +888,7 @@ static VkResult create_device(s_vulkan_backend *backend)
     backend->sampler_anisotropy = enabled.features.features.samplerAnisotropy != 0;
     backend->sampler_mirror_clamp_to_edge = enabled.vulkan12.samplerMirrorClampToEdge != 0;
     backend->storage_write_without_format = enabled.features.features.shaderStorageImageWriteWithoutFormat != 0;
+    backend->storage_extended_formats = enabled.features.features.shaderStorageImageExtendedFormats != 0;
     backend->occlusion_precise = enabled.features.features.occlusionQueryPrecise != 0;
 
     const char *extensions[8 + k_promoted_count];
@@ -2324,6 +2334,8 @@ extern "C" void vulkan_backend_destroy(s_vulkan_backend *backend)
                 vk.vkDestroyQueryPool(backend->device, frame.occlusion_pool, 0);
             if (frame.timestamp_pool != VK_NULL_HANDLE)
                 vk.vkDestroyQueryPool(backend->device, frame.timestamp_pool, 0);
+            if (frame.invocation_pool != VK_NULL_HANDLE)
+                vk.vkDestroyQueryPool(backend->device, frame.invocation_pool, 0);
             free(frame.pass_trace_spans);
             frame.pass_trace_spans = 0;
             vk.vkDestroyFence(backend->device, frame.fence, 0);
@@ -5544,6 +5556,28 @@ extern "C" int vulkan_occlusion_result(s_vulkan_backend *backend, uint32_t seria
     return 1; // older than every frame slot: nothing to report
 }
 
+// Statistics can perturb GPU scheduling. Sample only offline probes and
+// read a compact range once, after the same fence as the pass timestamps.
+static VkResult read_invocations(s_vulkan_backend *backend, const s_vulkan_frame &frame)
+{
+    struct Counts { uint64_t vs, ps; };
+    [[clang::uninitialized]] Counts counts[VULKAN_GPU_PASS_TRACE_MAX_SPANS];
+    const VkResult result = backend->vk.vkGetQueryPoolResults(backend->device, frame.invocation_pool, 0,
+        frame.invocation_count, sizeof(Counts) * frame.invocation_count, counts, sizeof(Counts), VK_QUERY_RESULT_64_BIT);
+    if (result != VK_SUCCESS)
+        return result;
+    for (uint32_t i = 0; i < frame.pass_trace_span_count; ++i) {
+        const auto &sp = frame.pass_trace_spans[i];
+        if (!sp.invocation_query)
+            continue;
+        const auto &c = counts[sp.invocation_query - 1u];
+        // vulkan_log formats 32-bit words only. Keep both halves of each counter.
+        vulkan_log(backend, "vk-pass-stats %u %u %u %08x%08x %08x%08x", frame.serial, i, sp.draws,
+                   (uint32_t)(c.vs >> 32), (uint32_t)c.vs, (uint32_t)(c.ps >> 32), (uint32_t)c.ps);
+    }
+    return VK_SUCCESS;
+}
+
 extern "C" VkResult vulkan_frame_begin(s_vulkan_backend *backend)
 {
     if (device_lost(backend))
@@ -5557,7 +5591,9 @@ extern "C" VkResult vulkan_frame_begin(s_vulkan_backend *backend)
     s_vulkan_frame &frame = backend->frames[backend->frame_index];
     port_profile_probe fence_probe = {};
     port_profile_step(&fence_probe, pp_wait_gpu);
+    const auto wait_start = lan_host_microseconds();
     VkResult result = vk.vkWaitForFences(backend->device, 1, &frame.fence, VK_TRUE, ~0ull);
+    backend->slot_wait_us = (uint32_t)(lan_host_microseconds() - wait_start);
     port_profile_step(&fence_probe, pp_none);
     if (result != VK_SUCCESS) {
         vulkan_log(backend, "vulkan: waiting for frame %u failed: %s", backend->frame_index, vulkan_result_string(result));
@@ -5658,6 +5694,15 @@ extern "C" VkResult vulkan_frame_begin(s_vulkan_backend *backend)
                     }
                     if (frame.trace_full && backend->timed_serial == frame.serial)
                         port_profile_gpu(frame.serial, passes, n, frame.trace_overflow);
+                    if (frame.invocation_count && !frame.trace_overflow && backend->timed_serial == frame.serial) {
+                        const VkResult read = read_invocations(backend, frame);
+                        if (read == VK_ERROR_DEVICE_LOST) {
+                            report_device_loss(backend);
+                            return read;
+                        }
+                        if (read != VK_SUCCESS)
+                            vulkan_log(backend, "vulkan: missing pipeline statistics for serial %u", frame.serial);
+                    }
                     if (verbose) {
                         vulkan_log(backend, "gpass: frame %u total=%u.%03ums sum_spans=%u.%03ums spans=%u",
                                    frame.serial, total_us / 1000u, total_us % 1000u, sum_us / 1000u, sum_us % 1000u, n);
@@ -5780,6 +5825,29 @@ extern "C" VkResult vulkan_frame_begin(s_vulkan_backend *backend)
     frame.trace_passes = frame.pass_trace_spans && (frame.trace_full ||
         (backend->pass_trace_period && !(frame.serial % backend->pass_trace_period) &&
          (!g_diag_only_passes || port_diag_enabled())));
+    frame.invocation_count = 0;
+    frame.sample_invocations = backend->trace_invocations && frame.trace_passes && frame.trace_full &&
+                               frame.serial % 30u == 0;
+    if (frame.sample_invocations && !frame.invocation_pool) {
+        VkQueryPoolCreateInfo queries = {};
+        queries.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+        queries.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS;
+        queries.queryCount = VULKAN_GPU_PASS_TRACE_MAX_SPANS;
+        queries.pipelineStatistics = VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT |
+                                     VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT;
+        const VkResult created = vk.vkCreateQueryPool(backend->device, &queries, 0, &frame.invocation_pool);
+        if (created != VK_SUCCESS) {
+            frame.invocation_pool = VK_NULL_HANDLE;
+            backend->trace_invocations = frame.sample_invocations = false;
+            vulkan_log(backend, "vulkan: pipeline statistics pool failed: %s", vulkan_result_string(created));
+            if (created == VK_ERROR_DEVICE_LOST) {
+                report_device_loss(backend);
+                return created;
+            }
+        }
+    }
+    if (frame.sample_invocations)
+        vk.vkCmdResetQueryPool(frame.command_buffer, frame.invocation_pool, 0, VULKAN_GPU_PASS_TRACE_MAX_SPANS);
     if (frame.occlusion_pool != VK_NULL_HANDLE && occ_reset != 0)
         vk.vkCmdResetQueryPool(frame.command_buffer, frame.occlusion_pool, 0, occ_reset);
     if (frame.timestamp_pool != VK_NULL_HANDLE) {
@@ -6162,6 +6230,7 @@ static uint32_t pass_trace_begin(s_vulkan_backend *backend, VkCommandBuffer comm
     sp.h = h;
     sp.fmt = fmt;
     sp.draws = 0;
+    sp.invocation_query = 0;
     sp.q_begin = frame.pass_trace_next_query++;
     sp.q_end = frame.pass_trace_next_query++;
     backend->vk.vkCmdWriteTimestamp(command_buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, frame.timestamp_pool, sp.q_begin);
@@ -6178,6 +6247,16 @@ static void pass_trace_end(s_vulkan_backend *backend, VkCommandBuffer command_bu
         return;
     const s_vulkan_gpu_pass_span &sp = frame.pass_trace_spans[span_handle - 1u];
     backend->vk.vkCmdWriteTimestamp(command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, frame.timestamp_pool, sp.q_end);
+}
+
+static void begin_invocations(s_vulkan_backend *backend, VkCommandBuffer command_buffer)
+{
+    auto &frame = backend->frames[backend->frame_index];
+    if (__builtin_expect(frame.sample_invocations && backend->pass_trace_active_span, 0)) {
+        const uint32_t slot = frame.invocation_count++;
+        frame.pass_trace_spans[backend->pass_trace_active_span - 1u].invocation_query = slot + 1u;
+        backend->vk.vkCmdBeginQuery(command_buffer, frame.invocation_pool, slot, 0);
+    }
 }
 
 extern "C" void vulkan_cmd_begin_rendering(s_vulkan_backend *backend, s_vulkan_render_target *target,
@@ -6258,6 +6337,7 @@ extern "C" void vulkan_cmd_begin_rendering(s_vulkan_backend *backend, s_vulkan_r
                                                        target->height, target->color->desc.format);
     if (!begin_rendering_native(backend, command_buffer, rendering, &target->color, target->depth))
         return;
+    begin_invocations(backend, command_buffer);
     backend->rendering = 1;
     ++backend->rendering_epoch;
     // STORE can write even when there are no draws or clears.
@@ -6283,6 +6363,12 @@ extern "C" void vulkan_cmd_end_rendering(s_vulkan_backend *backend)
     if (command_buffer == 0 || !backend->rendering)
         return;
     occlusion_suspend(backend, command_buffer);
+    if (__builtin_expect(backend->pass_trace_active_span != 0, 0)) {
+        const auto &frame = backend->frames[backend->frame_index];
+        const auto &sp = frame.pass_trace_spans[backend->pass_trace_active_span - 1u];
+        if (sp.invocation_query)
+            backend->vk.vkCmdEndQuery(command_buffer, frame.invocation_pool, sp.invocation_query - 1u);
+    }
     end_rendering_native(backend, command_buffer);
     if (__builtin_expect(backend->pass_trace_active_span != 0, 0)) {
         pass_trace_end(backend, command_buffer, backend->pass_trace_active_span);
@@ -7190,6 +7276,7 @@ extern "C" void vulkan_cmd_begin_rendering_images(s_vulkan_backend *backend, s_v
     }
     if (!begin_rendering_native(backend, command_buffer, rendering, colors, depth_image))
         return;
+    begin_invocations(backend, command_buffer);
     backend->rendering = 1;
     ++backend->rendering_epoch;
     backend->rendering_dirty = 1;
@@ -8017,9 +8104,16 @@ extern "C" uint32_t vulkan_cmd_dispatch_ao_raw(s_vulkan_backend *backend, s_vulk
         { 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT },
         { 2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT },
     };
-    s_vulkan_image_pass &state = backend->image_passes[k_vulkan_image_pass_ao_raw];
-    if (!image_pass_pipeline(backend, "vulkan_cmd_dispatch_ao_raw", &state, k_ao_raw_cs_spirv,
-                             sizeof(k_ao_raw_cs_spirv), bindings, 3u))
+    // The storage format is part of the SPIR-V type. Each variant needs
+    // its own pipeline even though the descriptor layouts are identical.
+    const bool compact = destination->desc.format == VK_FORMAT_R16G16_SFLOAT;
+    if (compact ? !backend->storage_extended_formats : destination->desc.format != VK_FORMAT_R16G16B16A16_SFLOAT)
+        return 0;
+    s_vulkan_image_pass &state = backend->image_passes[compact ? k_vulkan_image_pass_ao_raw_rg16
+                                                              : k_vulkan_image_pass_ao_raw];
+    if (!image_pass_pipeline(backend, "vulkan_cmd_dispatch_ao_raw", &state,
+                             compact ? k_ao_raw_rg16_cs_spirv : k_ao_raw_cs_spirv,
+                             compact ? sizeof(k_ao_raw_rg16_cs_spirv) : sizeof(k_ao_raw_cs_spirv), bindings, 3u))
         return 0;
     const VkImageView src_view =
         scene_depth->sampled_view != VK_NULL_HANDLE ? scene_depth->sampled_view : scene_depth->view;

@@ -3,6 +3,8 @@
 #define TOOL_LIBRARY // a library of the tools that link it (shaderpack): no entry point here
 #include "hlsl.h"
 #include "hlsl_text.h"
+#include "../../shaders/xenos_spirv_abi.h"
+#include "../../shaders/xenos_particle_layout.h"
 
 namespace xenos {
 
@@ -81,7 +83,19 @@ void hl_stage_inputs(H *h) {
     }
 }
 
-void hl_stage_outputs(H *h) {
+// Xenos CompareFunction bits (1 less, 2 equal, 4 greater), 7 = always.
+static void hl_test_alpha(H *h, Str alpha) {
+    Str fn = hl_tmp(h, "uint", "xe_alpha_test.x");
+    Str ref = hl_tmp(h, "float", "asfloat(xe_alpha_test.y)");
+    Str a = hl_tmp(h, "float", alpha);
+    Str lt = hl_tmp(h, "bool", tfmt("(%s < %s) && ((%s & 1u) != 0u)", a, ref, fn));
+    Str eq = hl_tmp(h, "bool", tfmt("(%s == %s) && ((%s & 2u) != 0u)", a, ref, fn));
+    Str gt = hl_tmp(h, "bool", tfmt("(%s > %s) && ((%s & 4u) != 0u)", a, ref, fn));
+    Str pass = hl_tmp(h, "bool", tfmt("((%s || %s) || %s) || (%s == 7u)", lt, eq, gt, fn));
+    hl_line(h, "if (!%s) discard;", pass);
+}
+
+void hl_stage_outputs(H *h, bool alpha_test) {
     switch (h->model) {
     case Model_Vertex: case Model_Tess_Eval: {
         Str pos = hl_tmp(h, "float4", "oPos");
@@ -89,9 +103,11 @@ void hl_stage_outputs(H *h) {
         hl_line(h, "precise float4 xe_position = (%s * xe_ndc_scale) + (xe_ndc_offset * %s);", pos, w);
         hl_line(h, "xe_position.w = %s;", w);
         hl_line(h, "xe_out.position = xe_position;");
-        // user clip planes (as the SPIR-V ClipDistance): a disabled plane is zero, distance 0, never clipped
-        hl_line(h, "xe_out.clip_distance_0 = float4(dot(xe_position, xe_clip_planes[0]), dot(xe_position, xe_clip_planes[1]), dot(xe_position, xe_clip_planes[2]), dot(xe_position, xe_clip_planes[3]));");
-        hl_line(h, "xe_out.clip_distance_1 = float2(dot(xe_position, xe_clip_planes[4]), dot(xe_position, xe_clip_planes[5]));");
+        // Fixed mesh variants are only used for direct draws without user clip planes.
+        if (!h->mesh) {
+            hl_line(h, "xe_out.clip_distance_0 = float4(dot(xe_position, xe_clip_planes[0]), dot(xe_position, xe_clip_planes[1]), dot(xe_position, xe_clip_planes[2]), dot(xe_position, xe_clip_planes[3]));");
+            hl_line(h, "xe_out.clip_distance_1 = float2(dot(xe_position, xe_clip_planes[4]), dot(xe_position, xe_clip_planes[5]));");
+        }
         if (h->meta.point_size) {
             // the host point diameter in host pixels (as PointSize), for the point sprite GS
             Str s = hl_tmp(h, "float", "clamp(oPts.x, xe_point.x, xe_point.y)");
@@ -113,21 +129,25 @@ void hl_stage_outputs(H *h) {
         break;
     }
     case Model_Fragment: {
-        if (h->meta.color_outputs & 1) {
-            // alpha test on oC0.a: Xenos CompareFunction bits (1 less, 2 equal, 4 greater), 7 = always
-            Str fn = hl_tmp(h, "uint", "xe_alpha_test.x");
-            Str ref = hl_tmp(h, "float", "asfloat(xe_alpha_test.y)");
-            Str a = hl_tmp(h, "float", "oC0.w");
-            Str lt = hl_tmp(h, "bool", tfmt("(%s < %s) && ((%s & 1u) != 0u)", a, ref, fn));
-            Str eq = hl_tmp(h, "bool", tfmt("(%s == %s) && ((%s & 2u) != 0u)", a, ref, fn));
-            Str gt = hl_tmp(h, "bool", tfmt("(%s > %s) && ((%s & 4u) != 0u)", a, ref, fn));
-            Str pass = hl_tmp(h, "bool", tfmt("((%s || %s) || %s) || (%s == 7u)", lt, eq, gt, fn));
-            hl_line(h, "if (!%s) discard;", pass);
+        auto &order = h->foliage;
+        order.after_test = 0;
+        if (alpha_test && (h->meta.color_outputs & 1) && !h->tested_alpha) {
+            const bool early = order.after_opacity && !h->meta.depth_output && !h->meta.kills;
+            order.test = h->body.b.len;
+            hl_test_alpha(h, early ? S("r0.w") : S("oC0.w"));
+            if (early) order.after_test = h->body.b.len;
         }
         if (h->meta.color_outputs != 0 || h->meta.depth_output) hl_line(h, "XePSOutput xe_out;");
         for (u32 i = 0; i < 4; i++) {
             if ((h->meta.color_outputs & (1u << i)) == 0) continue;
             hl_line(h, "xe_out.oC%d = oC%d * xe_color_exp_bias.%s;", i, i, XYZW_STR[i]);
+            if (i == 0 && h->zero_alpha)
+                hl_line(h, "xe_out.oC0.w = 0.0;");
+            // The RGB-only displacement pass preserves the unfiltered
+            // destination alpha. Fetch it at the output pixel, before
+            // any displacement, independently of the guest sampler.
+            if (i == 0 && h->snapshot_alpha)
+                hl_line(h, "xe_out.oC0.w = xe_tf1_2d.Load(int3(xe_in.position.xy, 0)).w;");
         }
         // clamped as the SPIR-V FragDepth
         if (h->meta.depth_output) hl_line(h, "xe_out.depth = saturate(oDepth.x);");
@@ -144,6 +164,54 @@ void hl_stage_outputs(H *h) {
 static Str hl_vfetch_declaration_swizzle(H *h, Str val, Str flags);
 static void hl_vfetch_decode_fn(H *h);
 
+// Predict one common declaration from the slot the instruction reads.
+// The semantic names cannot participate in code generation: two containers
+// naming the same slots differently must still share one shader module.
+static u32 mesh_format(int k, u32 *flags) {
+    u32 swizzle = 0x688u, mode = 0, format;
+    switch (k) {
+    case 0: format = 26; break;                            // position, 16_16_16_16
+    case 1: format = 25; swizzle = 0xb08u; break;         // UV, 16_16
+    case 2: case 3: case 4:
+        format = 17; mode = VF_SIGNED; swizzle = 0xa88u;  // normal and tangents, 11_11_10
+        break;
+    case 5: format = 6; mode = VF_INTEGER; break;         // bone indices
+    case 6: format = 6; break;                            // weights
+    case 7: case 8: case 9: format = 6; mode = VF_SIGNED; break;
+    default: return 0;
+    }
+    *flags = mode | VF_HAS_SWIZZLE | (swizzle << VF_SWIZZLE_SHIFT);
+    return format;
+}
+
+// Emit a fixed-width load with the same ABI unpack constants as the runtime.
+// DXC can fold almost all of the decoder, including the declaration swizzle.
+// Truncated or negative fetches still use the generic partial-word rules.
+static Str hl_mesh_fetch(H *h, int k, Str el, Str st, Str stream, Str idx, Str ba, Str endian) {
+    if (h->model != Model_Vertex || h->mesh)
+        return {};
+    u32 flags = 0;
+    const u32 format = mesh_format(k, &flags);
+    if (!format) return {};
+    xe_vertex_unpack un;
+    float den[4];
+    xe_vertex_unpack_fill(format, flags, &un, den);
+    const u32 words = xe_vertex_word_count(&un);
+    Str val = hl_tmp(h, "float4", "0.0");
+    hl_open(h, "[branch] if (%s.z == %du && %s.w == %s && %s == 0u && %s >= 0 && %s.z >= %du && uint(%s) <= %s.z - %du) {",
+            el, format, el, hl_ulit(flags), endian, idx, st, words * 4, ba, st, words * 4);
+    Str at = tfmt("%s.x + (uint(%s) & ~3u)", st, ba);
+    Str raw = words == 2 ? tfmt("uint4(xe_vertex_streams[%s].Load2(%s), 0u, 0u)", stream, at)
+                         : tfmt("uint4(xe_vertex_streams[%s].Load(%s), 0u, 0u, 0u)", stream, at);
+    hl_line(h, "%s = xe_vfetch_decode(%s, uint4(%s, %s, %s, %s), xe_denominator[%d]);",
+            val, raw, hl_ulit(un.layout), hl_ulit(un.widths), hl_ulit(un.mode_flags), hl_ulit(un.exp_scale), k);
+    if (format == 25) hl_line(h, "%s.zw = float2(0.0, 1.0);", val);
+    if (format == 17) hl_line(h, "%s.w = 1.0;", val);
+    hl_close(h);
+    hl_open(h, "else {");
+    return val;
+}
+
 void hl_emit_vfetch(H *h, Instr *in) {
     if (!(h->stage == Stage_Vertex && h->p->vfetch_count > 0)) return;
     Vertex_Fetch *f = &in->vf;
@@ -154,13 +222,30 @@ void hl_emit_vfetch(H *h, Instr *in) {
         if (h->c->vertex_elements[i].address == in->address) k = (int)i;
     if (k < 0) k = 31; // not in the patch list: element 31 (left unbound = zeros unless the device fills it)
     h->meta.vertex_elements = tmax(h->meta.vertex_elements, k + 1);
-    Str el = hl_tmp(h, "uint4", tfmt("xe_element[%d]", k));
+    Str element = tfmt("xe_element[%d]", k);
+    Str unpack = tfmt("xe_unpack[%d]", k);
+    const auto *mesh = h->mesh;
+    const bool fixed = mesh ? (u32)k < mesh->count : h->particle_layout && (u32)k < xe_particle_layout::fields;
+    Str denominator = tfmt("xe_denominator[%d]", k);
+    u32 fixed_stride = 0;
+    if (fixed) {
+        const auto &e = mesh ? mesh->elements[k] : xe_particle_layout::elements[k];
+        fixed_stride = mesh ? mesh->stride[e.stream] : xe_particle_layout::stride_endian[e.stream];
+        xe_vertex_unpack u;
+        float den[4];
+        xe_vertex_unpack_fill(e.format, e.flags, &u, den);
+        denominator = tfmt("float4(%s, %s, %s, %s)", hl_flit(den[0]), hl_flit(den[1]), hl_flit(den[2]), hl_flit(den[3]));
+        u.mode_flags |= xe_vertex_word_count(&u) << XE_VF_DXIL_WORDS_SHIFT;
+        element = tfmt("uint4(%du, %du, %du, %du)", e.stream, e.offset_bytes, e.format, e.flags);
+        unpack = tfmt("uint4(%du, %du, %du, %du)", u.layout, u.widths, u.mode_flags, u.exp_scale);
+    }
+    Str el = hl_tmp(h, "uint4", element);
     Str stream = hl_tmp(h, "uint", tfmt("%s.x & 15u", el));
     Str st = hl_tmp(h, "uint4", tfmt("xe_stream[%s]", stream));
     Str offset = hl_tmp(h, "uint", tfmt("%s.y", el));
     Str flags = hl_tmp(h, "uint", tfmt("%s.w", el));
     Str size = hl_tmp(h, "uint", tfmt("%s.z", st));
-    Str sw = hl_tmp(h, "uint", tfmt("%s.w", st));
+    Str sw = hl_tmp(h, "uint", fixed ? hl_ulit(fixed_stride) : tfmt("%s.w", st));
     Str stride = hl_tmp(h, "uint", tfmt("%s & 0xFFFFu", sw));
     Str endian = hl_tmp(h, "uint", tfmt("(%s >> 16u) & 3u", sw));
     // index from the source register
@@ -169,6 +254,34 @@ void hl_emit_vfetch(H *h, Instr *in) {
     if (full->index_rounded) fi = hl_tmp(h, "float", tfmt("%s + 0.5", fi));
     Str idx = hl_tmp(h, "int", tfmt("int(floor(%s))", fi));
     Str byte_addr = hl_tmp(h, "int", tfmt("(%s * int(%s)) + int(%s)", idx, stride, offset));
+    if (h->dxil) {
+        hl_vfetch_decode_fn(h);
+        Str fast = hl_mesh_fetch(h, k, el, st, stream, idx, byte_addr, endian);
+        Str words = hl_tmp(h, "uint4", tfmt("xe_load_element(%s, %s, %s, %s, %s)", stream, st, idx, byte_addr, unpack));
+        hl_open(h, "[branch] if (%s != 0u) {", endian);
+        hl_line(h, "%s = xe_endian_swap(%s, %s);", words, words, endian);
+        hl_close(h);
+        Str val = hl_tmp(h, "float4", tfmt("xe_vfetch_decode(%s, %s, %s)", words, unpack, denominator));
+        // Identity and the usual float2/float3 defaults need no dynamic component indexing.
+        Str swizzle = hl_tmp(h, "uint", tfmt("(%s >> %du) & 4095u", flags, VF_SWIZZLE_SHIFT));
+        hl_open(h, "[branch] if ((%s & %s) != 0u && %s != 0x688u) {", flags, hl_ulit(VF_HAS_SWIZZLE), swizzle);
+        hl_open(h, "if (%s == 0xa88u || %s == 0xb08u) {", swizzle, swizzle);
+        hl_line(h, "if (%s == 0xb08u) %s.z = 0.0;", swizzle, val);
+        hl_line(h, "%s.w = 1.0;", val);
+        hl_close(h);
+        hl_open(h, "else {");
+        Str mapped = hl_vfetch_declaration_swizzle(h, val, flags);
+        hl_line(h, "%s = %s;", val, mapped);
+        hl_close(h);
+        hl_close(h);
+        if (fast.n) {
+            hl_line(h, "%s = %s;", fast, val);
+            hl_close(h);
+            val = fast;
+        }
+        hl_store_fetch_result(h, f->dst_reg, f->dst_rel, f->dst_swz, val);
+        return;
+    }
     Str nonneg = hl_tmp(h, "bool", tfmt("%s >= 0", idx));
     Str ba = hl_tmp(h, "uint", tfmt("uint(%s)", byte_addr));
     // stream.x: the byte offset of vertex 0 in the stream's raw view (D3D12; the Vulkan address low half)
@@ -195,7 +308,11 @@ static Str hl_vfetch_declaration_swizzle(H *h, Str val, Str flags) {
     for (u32 k = 0; k < 4; k++) {
         Str s = hl_tmp(h, "uint", tfmt("(%s >> %du) & 7u", flags, VF_SWIZZLE_SHIFT + 3 * k));
         // 0-3: that component, 5: one, 4 / 6 / 7: zero
-        Str picked = hl_tmp(h, "float", tfmt("%s[%s & 3u]", val, s));
+        // DXC lowers dynamic vector subscripts to indexed stack arrays.
+        Str picked = hl_tmp(h, "float", h->dxil ?
+            tfmt("select(%s == 0u, %s.x, select(%s == 1u, %s.y, select(%s == 2u, %s.z, %s.w)))",
+                 s, val, s, val, s, val, val) :
+            tfmt("%s[%s & 3u]", val, s));
         Str constant = hl_tmp(h, "float", tfmt("(%s == 5u) ? 1.0 : 0.0", s));
         Str c = hl_tmp(h, "float", tfmt("(%s < 4u) ? %s : %s", s, picked, constant));
         comps[k] = hl_tmp(h, "float", tfmt("%s ? %s : %s", has, c, hl_comp(val, k)));
@@ -210,18 +327,77 @@ static void hl_vfetch_decode_fn(H *h) {
     if (h->fn_vdecode) return;
     h->fn_vdecode = true;
     Buf *s = &h->fns;
+    if (h->dxil) {
+        // The view may contain other allocations. Use the stream's logical end, including
+        // when the last vertex has only a prefix of the requested element left.
+        s->str(R"(uint4 xe_load_element(uint stream, uint4 st, int idx, int offset, uint4 un) {
+    uint words = (un.z >> 8u) & 7u;
+    [branch] if (words == 0u) {
+        if (un.y == 0u) return 0u;
+        // ABI 5 packs also run on hosts predating the optional count. Missing lanes have layout 0.
+        words = 1u + max(max((un.x >> 5u) & 3u, (un.x >> 13u) & 3u),
+                         max((un.x >> 21u) & 3u, (un.x >> 29u) & 3u));
+    }
+    uint ba = uint(offset);
+    uint n = idx < 0 ? 0u : min(words, (st.z - min(st.z, ba)) >> 2u);
+    uint at = st.x + (ba & ~3u);
+)");
+        if (h->mesh || h->particle_layout) {
+            // DXC retains all four widths when the only bound is min().
+            // Check the known width explicitly and try the full read
+            // first. A truncated final element still reads only its prefix.
+            s->str(R"(    [branch] if (words >= 4u && n == 4u) return xe_vertex_streams[stream].Load4(at);
+    [branch] if (words >= 3u && n == 3u) return uint4(xe_vertex_streams[stream].Load3(at), 0u);
+    [branch] if (words >= 2u && n == 2u) return uint4(xe_vertex_streams[stream].Load2(at), 0u, 0u);
+    [branch] if (n == 1u) return uint4(xe_vertex_streams[stream].Load(at), 0u, 0u, 0u);
+)");
+        } else {
+            s->str(R"(    [branch] if (n == 1u) return uint4(xe_vertex_streams[stream].Load(at), 0u, 0u, 0u);
+    [branch] if (n == 2u) return uint4(xe_vertex_streams[stream].Load2(at), 0u, 0u);
+    [branch] if (n == 3u) return uint4(xe_vertex_streams[stream].Load3(at), 0u);
+    [branch] if (n == 4u) return xe_vertex_streams[stream].Load4(at);
+)");
+        }
+        s->str(R"(    return 0u;
+}
+
+)");
+    }
     s->str("float4 xe_vfetch_decode(uint4 wv, uint4 un, float4 den) {\n");
-    s->str("\tuint layout = un.x;\n\tuint widths = un.y;\n\tuint mode_flags = un.z;\n\tuint4 raw;\n\tint4 sx;\n\tuint4 width;\n");
-    for (u32 c = 0; c < 4; c++) {
-        sb_fmt(s, "\t{\n\t\tuint at = (layout >> %du) & 0xFFu;\n\t\tuint bit = at & 31u;\n\t\tuint word = wv[(at >> 5u) & 3u];\n", 8 * c);
-        sb_fmt(s, "\t\twidth.%s = (widths >> %du) & 0xFFu;\n", XYZW_STR[c], 8 * c);
-        sb_fmt(s, "\t\traw.%s = xe_ubfe(word, bit, width.%s);\n", XYZW_STR[c], XYZW_STR[c]);
-        sb_fmt(s, "\t\tsx.%s = xe_sbfe(word, bit, width.%s);\n\t}\n", XYZW_STR[c], XYZW_STR[c]);
+    if (h->dxil) {
+        // Float layouts are consecutive and the load zero-fills absent components.
+        sb_fmt(s, "\tuint mode = (un.z >> %du) & 3u;\n", VF_MODE_SHIFT);
+        sb_fmt(s, "\t[branch] if (mode == %du) return asfloat(wv) * asfloat(un.w);\n", VF_MODE_FLOAT);
+        sb_fmt(s, "\t[branch] if (mode == %du) return f16tof32(uint4(wv.x, wv.x >> 16u, wv.y, wv.y >> 16u)) * asfloat(un.w);\n", VF_MODE_HALF);
+        // xe_vertex_unpack_fill packs all short formats into word zero
+        // except 16_16_16_16. A 32-bit component always owns its word.
+        s->str("\tuint4 packed = select((un.y & 255u) == 32u, wv, select(un.y == 0x10101010u, wv.xxyy, wv.xxxx));\n");
+    }
+    if (h->dxil) {
+        // Both interpretations share the left shift. Keep all shifts in range
+        // even for unused components, which the final width mask clears.
+        s->str(R"(    uint mode_flags = un.z;
+    uint4 lane = uint4(0u, 8u, 16u, 24u);
+    uint4 width = (un.y >> lane) & 255u;
+    uint4 bit = (un.x >> lane) & 31u;
+    uint4 shift = (32u - width) & 31u;
+    uint4 high = packed << ((shift - bit) & 31u);
+    uint4 raw = high >> shift;
+    int4 sx = asint(high) >> shift;
+)");
+    } else {
+        s->str("\tuint layout = un.x;\n\tuint widths = un.y;\n\tuint mode_flags = un.z;\n\tuint4 raw;\n\tint4 sx;\n\tuint4 width;\n");
+        for (u32 c = 0; c < 4; c++) {
+            sb_fmt(s, "\t{\n\t\tuint at = (layout >> %du) & 0xFFu;\n\t\tuint bit = at & 31u;\n\t\tuint word = wv[(at >> 5u) & 3u];\n", 8 * c);
+            sb_fmt(s, "\t\twidth.%s = (widths >> %du) & 0xFFu;\n", XYZW_STR[c], 8 * c);
+            sb_fmt(s, "\t\traw.%s = xe_ubfe(word, bit, width.%s);\n", XYZW_STR[c], XYZW_STR[c]);
+            sb_fmt(s, "\t\tsx.%s = xe_sbfe(word, bit, width.%s);\n\t}\n", XYZW_STR[c], XYZW_STR[c]);
+        }
     }
     sb_fmt(s, "\tbool is_signed = (mode_flags & %s) != 0u;\n", hl_ulit(VF_SIGNED));
     sb_fmt(s, "\tbool integer = (mode_flags & %s) != 0u;\n", hl_ulit(VF_INTEGER));
     sb_fmt(s, "\tbool no_zero = (mode_flags & %s) != 0u;\n", hl_ulit(VF_NO_ZERO));
-    sb_fmt(s, "\tuint mode = (mode_flags >> %du) & 3u;\n", (u32)VF_MODE_SHIFT);
+    if (!h->dxil) sb_fmt(s, "\tuint mode = (mode_flags >> %du) & 3u;\n", (u32)VF_MODE_SHIFT);
     // fixed point
     s->str("\tfloat4 x = is_signed ? float4(sx) : float4(raw);\n");
     s->str("\tfloat4 xn = no_zero ? ((x * 2.0) + 1.0) : x;\n");
@@ -230,6 +406,10 @@ static void hl_vfetch_decode_fn(H *h) {
     s->str("\tq = clamped ? max(q, (float4)-1.0) : q;\n");
     s->str("\tfloat4 fixed_point = integer ? x : q;\n");
     s->str("\tfixed_point = select(width != 0u, fixed_point, (float4)0.0);\n");
+    if (h->dxil) {
+        s->str("\treturn fixed_point * asfloat(un.w);\n}\n\n");
+        return;
+    }
     // floats
     s->str("\tfloat4 halves = float4(f16tof32(raw.x), f16tof32(raw.y), f16tof32(raw.z), f16tof32(raw.w));\n");
     sb_fmt(s, "\tfloat4 val = (mode == %du) ? halves : ((mode == %du) ? asfloat(raw) : fixed_point);\n", (u32)VF_MODE_HALF,
@@ -315,6 +495,28 @@ static Str hl_sample(H *h, Texture_Fetch *f, u32 kind, Str coord) {
                                             phase, samples[2], samples[3], phase, phase));
         }
         if (f->use_reg_lod || bias != 0) return hl_tmp(h, "float4", tfmt("%s.SampleBias(%s, %s, %s)", iv, sv, coord, lod));
+        if (h->foliage_albedo && kind == TEX_2D && !variant && !f->unnormalized && !f->offset_x && !f->offset_y) {
+            if (fc == 0) {
+                h->foliage_sample = hl_tmp(h, "float4", tfmt("%s.Sample(%s, %s)", iv, sv, coord));
+                return h->foliage_sample;
+            }
+            if (fc == 2 && h->foliage_sample.n) {
+                // Draw-uniform test, so the fallback retains implicit derivatives.
+                // Compare both paths of hl_fetch_coords, including the guest size
+                // for old hosts. Keep each fetch's own gamma and exponent after it.
+                Str sample = hl_tmp(h, "float4", h->foliage_sample);
+                const u32 compare_regs[] = {99u, 235u};
+                for (u32 reg : compare_regs)
+                    h->meta.module_meta.direct_float_mask[reg >> 5] |= 1u << (reg & 31);
+                hl_open(h, "[branch] if ((xe_alpha_test.z & %s) == 0u || "
+                           "any(asuint(xe_c[99]) != asuint(xe_c[235])) || "
+                           "any(xe_fetch_derived[0].zw != xe_fetch_derived[2].zw) || xe_f[0].z != xe_f[3].z) {",
+                        hl_ulit(XE_SYS_FLAG_SHARED_SAMPLE_02));
+                hl_line(h, "%s = %s.Sample(%s, %s);", sample, iv, sv, coord);
+                hl_close(h);
+                return sample;
+            }
+        }
         return hl_tmp(h, "float4", tfmt("%s.Sample(%s, %s)", iv, sv, coord));
     }
     if (frag && kind == TEX_CUBE) {
@@ -388,7 +590,7 @@ static Str hl_sample_stacked(H *h, Texture_Fetch *f, HV3 c, Str depth) {
     return hl_tmp(h, "float4", tfmt("%s + ((%s - %s) * %s)", s0, s1, s0, frac));
 }
 
-static Str hl_fetch_gamma(H *h, u32 fc, Str r);
+static Str hl_fetch_gamma(H *h, u32 fc, u32 swizzle, Str r);
 static Str hl_weights(H *h, Texture_Fetch *f, HV3 c, HV3 sizes, int n);
 static HV3 hl_fetch_sizes(H *h, u32 fc, u32 kind);
 static HV3 hl_fetch_coords(H *h, Texture_Fetch *f, HV3 c, HV3 sizes, int n);
@@ -397,6 +599,7 @@ static Str hl_sel(H *h, Str c, Str x, Str y) { return hl_tmp(h, "float", tfmt("%
 
 void hl_emit_tfetch(H *h, Instr *in) {
     Texture_Fetch *f = &in->tf;
+    const isize begin = h->body.b.len;
     Str src = hl_tmp(h, "float4", hl_reg(h, f->src_reg, f->src_rel));
     Str cx = hl_tmp(h, "float", hl_comp(src, f->src_swz & 3));
     Str cy = hl_tmp(h, "float", hl_comp(src, (f->src_swz >> 2) & 3));
@@ -431,6 +634,13 @@ void hl_emit_tfetch(H *h, Instr *in) {
     case 3: dim = 2; break;
     }
     u32 fc = f->const_index;
+    // Both rows touched by this six-dword texture constant, and the
+    // derived scale/gamma row. Adjacent slots may share a row.
+    if (fc < 32) {
+        const u32 rows[] = {fc * 6 / 4, (fc * 6 + 5) / 4, 48 + fc};
+        for (u32 row : rows)
+            h->meta.module_meta.fetch_rows[row >> 5] |= 1u << (row & 31);
+    }
     HV3 coords = {{cx, cy, cz}};
     Str r = {};
     switch (dim) {
@@ -514,11 +724,41 @@ void hl_emit_tfetch(H *h, Instr *in) {
         break;
     }
     }
+    // Both decorator variants export the same alpha from this fetch.
+    // Evaluate just that lane first. Keep the exponent, the Xenos zero
+    // rule, the separate add and the exact scale from the program. The
+    // zero-alpha variant has no subsequent use for the original alpha.
+    if (h->decorator_alpha && h->n_regs >= 3 && !h->reg_array && !fc && !f->predicated && !f->src_rel && !f->dst_rel &&
+        f->op == Fetch_Texture_Fetch && f->dst_reg == 0 && f->dst_swz == 0x688u) {
+        Str a = hl_fetch_gamma(h, 0, 0x7ffu, r);
+        a = hl_tmp(h, "float", tfmt("%s.w * asfloat(xe_fetch_derived[0].y)", a));
+        Str m = hl_tmp(h, "float", tfmt("select(min(abs(%s), abs(r1.w)) == 0.0, 0.0, %s * r1.w)", a, a));
+        hl_test_alpha(h, tfmt("(%s + r2.w) * asfloat(0x3FD55555u)", m));
+        h->tested_alpha = true;
+    }
+    const isize colour = h->body.b.len;
     // GPUSIGN_GAMMA: degammaed here, after the swizzle, as Xenia does (the host image holds the raw codes)
-    r = hl_fetch_gamma(h, fc, r);
+    r = hl_fetch_gamma(h, fc, f->dst_swz, r);
     // the fetch constant's exp_adjust as the scale 2^exp_adjust (XeFetch.derived[n].y)
     r = hl_tmp(h, "float4", tfmt("%s * asfloat(xe_fetch_derived[%d].y)", r, fc));
     hl_store_fetch_result(h, f->dst_reg, f->dst_rel, f->dst_swz, r);
+    // In this exact program the r0.w written by tf2 is exported verbatim
+    // to oC0.w. Only move the contiguous r3 -> r3.xyz and r0 -> r0.w
+    // reads. The albedo read that tf2 can reuse remains before both.
+    if (h->foliage_albedo && h->foliage_sample.n && !h->reg_array && !h->p->has_labels &&
+        !h->p->memexport && h->p->tfetch_count == 3 && !f->predicated && !f->src_rel && !f->dst_rel &&
+        f->op == Fetch_Texture_Fetch && !f->use_reg_lod && !f->use_reg_gradients) {
+        auto &order = h->foliage;
+        if (fc == 0 && f->dst_reg == 2 && f->dst_swz == 0xe88u) {
+            order.colour = colour;
+            order.after_colour = h->body.b.len;
+        } else if (fc == 1 && f->src_reg == 3 && f->dst_reg == 3 && f->dst_swz == 0xe88u) {
+            order.normal = begin;
+            order.opacity = h->body.b.len;
+        } else if (fc == 2 && order.opacity == begin && f->src_reg == 0 && f->dst_reg == 0 && f->dst_swz == 0x7ffu) {
+            order.after_opacity = h->body.b.len;
+        }
+    }
 }
 
 // float4 xe_pwl_gamma_to_linear(float4 gamma): as pwl_gamma_to_linear
@@ -528,6 +768,21 @@ static void hl_pwl_gamma_fn(H *h) {
     Buf *s = &h->fns;
     s->str("float4 xe_pwl_gamma_to_linear(float4 gamma) {\n");
     s->str("\tfloat4 g = saturate(gamma); // NaN to 0\n");
+    if (h->dxil) {
+        // The four linear segments meet at 64, 96 and 192, with increasing
+        // slopes. Their maximum gives the same result without selecting
+        // separate scale/offset pairs. Round to code units first (as in
+        // g * 261120 followed by power-of-two scaling). Below code 96 the
+        // correction truncates to zero even with the third segment's scale.
+        s->str("\tprecise float4 c = g * 255.0;\n"
+               "\tfloat4 lo = max(c, mad(c, 2.0, -64.0));\n"
+               "\tfloat4 hi = max(mad(c, 4.0, -256.0), mad(c, 8.0, -1024.0));\n"
+               "\tfloat4 lin = max(lo, hi);\n"
+               "\tfloat4 scale = select(lin >= 512.0, (float4)(8.0 / 1024.0), (float4)(4.0 / 1024.0));\n"
+               "\tlin = lin + trunc(lin * scale);\n");
+        sb_fmt(s, "\treturn lin * %s;\n}\n\n", hl_flit((float)(1.0 / 1023.0)));
+        return;
+    }
     sb_fmt(s, "\tbool4 ge3 = g >= %s;\n", hl_flit((float)(192.0 / 255.0)));
     sb_fmt(s, "\tfloat4 scale32 = select(ge3, (float4)%s, (float4)%s);\n", hl_flit((float)(8.0 / 1024.0)),
            hl_flit((float)(4.0 / 1024.0)));
@@ -546,9 +801,22 @@ static void hl_pwl_gamma_fn(H *h) {
 }
 
 // GPUSIGN_GAMMA per result component (as fetch_gamma)
-static Str hl_fetch_gamma(H *h, u32 fc, Str r) {
+static Str hl_fetch_gamma(H *h, u32 fc, u32 swizzle, Str r) {
+    // The DXIL branch tests the whole mask. A fetch of just opacity
+    // should not enter the RGB conversion path for a gamma colour map.
+    u32 used = 0;
+    if (h->dxil) {
+        for (u32 k = 0; k < 4; ++k) {
+            const u32 channel = fetch_dst_component(swizzle, k);
+            if (channel < 4) used |= 1u << channel;
+        }
+        if (!used) return r;
+    }
     hl_pwl_gamma_fn(h);
-    Str m = hl_tmp(h, "uint", tfmt("xe_fetch_derived[%d].x", fc));
+    Str m = hl_tmp(h, "uint", h->dxil && used != 15 ? tfmt("xe_fetch_derived[%d].x & %s", fc, hl_ulit(used))
+                                                   : tfmt("xe_fetch_derived[%d].x", fc));
+    if (h->displacement_loop && fc == 1)
+        m = hl_tmp(h, "uint", tfmt("xe_linear_blur ? 0u : %s", m));
     Str mask = hl_tmp(h, "bool4", tfmt("(uint4(%s, %s, %s, %s) & uint4(1u, 2u, 4u, 8u)) != 0u", m, m, m, m));
     return hl_tmp(h, "float4", tfmt("select(%s, xe_pwl_gamma_to_linear(%s), %s)", mask, r, r));
 }
@@ -583,11 +851,37 @@ static HV3 hl_fetch_sizes(H *h, u32 fc, u32 kind) {
 static HV3 hl_fetch_coords(H *h, Texture_Fetch *f, HV3 c, HV3 sizes, int n) {
     HV3 out = c;
     const i32 offs[3] = {f->offset_x, f->offset_y, f->offset_z};
+    Str cached = {};
+    if (h->dxil && n == 2) {
+        const bool plain = !f->unnormalized && !offs[0] && !offs[1];
+        Str scale = hl_tmp(h, "float2", tfmt("asfloat(xe_fetch_derived[%d].zw)", f->const_index));
+        cached = hl_tmp(h, "float2", tfmt("float2(%s, %s)", c.v[0], c.v[1]));
+        if (h->displacement_loop && plain && f->const_index == 1)
+            hl_open(h, "[branch] if (xe_linear_blur || %s.x != 0.0) {", scale);
+        else
+            hl_open(h, "[branch] if (%s.x %s 0.0) {", scale, plain ? "!=" : ">");
+        if (plain) {
+            hl_line(h, "%s += (%s.x > 0.0) ? %s * %s : -%s;", cached, scale, scale, hl_flit(TEXEL_EPSILON), scale);
+        } else {
+            if (f->unnormalized) hl_line(h, "%s *= %s;", cached, scale);
+            Str ox = hl_flit((float)offs[0] * 0.5f + TEXEL_EPSILON);
+            Str oy = hl_flit((float)offs[1] * 0.5f + TEXEL_EPSILON);
+            hl_line(h, "%s += float2(%s, %s) * %s;", cached, ox, oy, scale);
+        }
+        hl_close(h);
+        hl_open(h, "else {"); // old host or an offset that needs exact division
+    }
     for (int k = 0; k < n; k++) {
         if (f->unnormalized) out.v[k] = hl_tmp(h, "float", tfmt("%s / %s", out.v[k], sizes.v[k]));
         float o = (float)offs[k] * 0.5f + TEXEL_EPSILON;
         Str d = hl_tmp(h, "float", tfmt("%s / %s", hl_flit(o), sizes.v[k]));
         out.v[k] = hl_tmp(h, "float", tfmt("%s + %s", out.v[k], d));
+    }
+    if (cached.n) {
+        hl_line(h, "%s = float2(%s, %s);", cached, out.v[0], out.v[1]);
+        hl_close(h);
+        out.v[0] = hl_comp(cached, 0);
+        out.v[1] = hl_comp(cached, 1);
     }
     return out;
 }
@@ -634,17 +928,70 @@ static void hl_pack_fixed(Buf *s, const char *name, const char *v, const u32 wid
     }
 }
 
+// Each update writes several fields, with one packing format per field.
+// Choose the scale and rounding once for all four channels. Float fields
+// bypass fixed-point conversion entirely. Leave unselected words intact:
+// the 64/128-bit byte orders can move them into the first word.
+static void hl_dxil_export_words(Buf *s) {
+    s->str(R"hlsl(        uint4 words = bits;
+        [branch] if (format <= 26u) {
+            float4 c = select(isnan(vv), (float4)0.0, vv);
+            float4 umax = format == 6u ? (float4)255.0 :
+                          format == 7u ? float4(1023.0, 1023.0, 1023.0, 3.0) : (float4)65535.0;
+            float4 smax = (umax - 1.0) * 0.5;
+            uint4 q;
+            [branch] if (numfmt == 0u) {
+                q = uint4(clamp(c, 0.0, 1.0) * umax + 0.5);
+            } else if (numfmt == 1u) {
+                float4 sc = clamp(c, -1.0, 1.0) * smax;
+                q = asuint(int4(sc + select(sc >= 0.0, (float4)0.5, (float4)-0.5)));
+            } else if (numfmt == 2u) {
+                q = uint4(clamp(c + 0.5, (float4)0.0, umax));
+            } else {
+                float4 sr = c + select(c >= 0.0, (float4)0.5, (float4)-0.5);
+                q = asuint(int4(clamp(sr, -smax - 1.0, smax)));
+            }
+            q &= uint4(umax);
+            if (format == 6u) {
+                words.x = q.x | (q.y << 8u) | (q.z << 16u) | (q.w << 24u);
+            } else if (format == 7u) {
+                words.x = q.x | (q.y << 10u) | (q.z << 20u) | (q.w << 30u);
+            } else {
+                words.x = q.x | (q.y << 16u);
+                if (format == 26u) words.y = q.z | (q.w << 16u);
+            }
+        } else if (format == 31u || format == 32u) {
+            uint4 halves = f32tof16(vv);
+            words.x = halves.x | (halves.y << 16u);
+            if (format == 32u) words.y = halves.z | (halves.w << 16u);
+        }
+)hlsl");
+}
+
 // void xe_memexport_store(uint4 eA, float4 value, uint element): as memexport_store_fn, writing through the raw UAV
 // of the matched XeSystem.memexport entry (entry e -> u{e} space2 at byte offset entry.z + dwords * 4)
 static void hl_memexport_store_fn(H *h) {
     if (h->fn_mstore) return;
     h->fn_mstore = true;
     Buf *s = &h->fns;
-    s->str("void xe_memexport_write(uint entry, uint address, uint value) {\n");
-    s->str("\t[branch] if (entry == 0u) xe_memexport_buffers[0].Store(address, value);\n");
-    s->str("\telse if (entry == 1u) xe_memexport_buffers[1].Store(address, value);\n");
-    s->str("\telse if (entry == 2u) xe_memexport_buffers[2].Store(address, value);\n");
-    s->str("\telse xe_memexport_buffers[3].Store(address, value);\n}\n\n");
+    const bool vector_store = h->dxil && h->model == Model_Compute;
+    if (vector_store) {
+        // off + elem is checked for the whole record before the call. Keep
+        // the four UAV bindings static even when lanes choose different ones.
+        s->str(R"hlsl(void xe_memexport_write(RWByteAddressBuffer dst, uint address, uint elem, uint4 words) {
+    [branch] if (elem == 4u) dst.Store4(address, words);
+    else if (elem == 2u) dst.Store2(address, words.xy);
+    else dst.Store(address, words.x);
+}
+
+)hlsl");
+    } else {
+        s->str("void xe_memexport_write(uint entry, uint address, uint value) {\n");
+        s->str("\t[branch] if (entry == 0u) xe_memexport_buffers[0].Store(address, value);\n");
+        s->str("\telse if (entry == 1u) xe_memexport_buffers[1].Store(address, value);\n");
+        s->str("\telse if (entry == 2u) xe_memexport_buffers[2].Store(address, value);\n");
+        s->str("\telse xe_memexport_buffers[3].Store(address, value);\n}\n\n");
+    }
     s->str("void xe_memexport_store(uint4 ea, float4 v, uint k) {\n");
     s->str("\tuint base = ea.x & 0x3FFFFFFFu;\n\tuint index = ea.y & 0x7FFFFFu;\n\tuint fw = ea.z;\n\tuint count = ea.w & 0x7FFFFFu;\n");
     // the stream constant's fixed bits
@@ -668,25 +1015,38 @@ static void hl_memexport_store_fn(H *h) {
     for (u32 kf : known_formats) sb_fmt(s, "\tknown = known || (format == %du);\n", kf);
     s->str("\tgo = go && known;\n\t[branch] if (go) {\n");
     s->str("\t\tfloat4 vv = swap_rb ? v.zyxw : v;\n\t\tuint4 bits = asuint(vv);\n");
-    s->str("\t\tuint h01 = f32tof16(vv.x) | (f32tof16(vv.y) << 16u);\n\t\tuint h23 = f32tof16(vv.z) | (f32tof16(vv.w) << 16u);\n");
-    static const u32 w8888[4] = {8, 8, 8, 8}, w2101010[4] = {10, 10, 10, 2}, w1616[4] = {16, 16, 0, 0};
-    hl_pack_fixed(s, "p8888", "vv", w8888);
-    hl_pack_fixed(s, "p2101010", "vv", w2101010);
-    hl_pack_fixed(s, "p1616", "vv", w1616);
-    hl_pack_fixed(s, "p1616b", "vv.zwxy", w1616);
-    s->str("\t\tuint w0 = bits.x;\n");
-    s->str("\t\tw0 = (format == 6u) ? p8888 : w0;\n\t\tw0 = (format == 7u) ? p2101010 : w0;\n");
-    s->str("\t\tw0 = (format == 25u) ? p1616 : w0;\n\t\tw0 = (format == 26u) ? p1616 : w0;\n");
-    s->str("\t\tw0 = (format == 31u) ? h01 : w0;\n\t\tw0 = (format == 32u) ? h01 : w0;\n");
-    s->str("\t\tuint w1 = (format == 26u) ? p1616b : bits.y;\n\t\tw1 = (format == 32u) ? h23 : w1;\n");
-    s->str("\t\tuint4 words = uint4(w0, w1, bits.z, bits.w);\n");
+    if (h->dxil && h->model == Model_Compute) {
+        hl_dxil_export_words(s);
+    } else {
+        s->str("\t\tuint h01 = f32tof16(vv.x) | (f32tof16(vv.y) << 16u);\n\t\tuint h23 = f32tof16(vv.z) | (f32tof16(vv.w) << 16u);\n");
+        static const u32 w8888[4] = {8, 8, 8, 8}, w2101010[4] = {10, 10, 10, 2}, w1616[4] = {16, 16, 0, 0};
+        hl_pack_fixed(s, "p8888", "vv", w8888);
+        hl_pack_fixed(s, "p2101010", "vv", w2101010);
+        hl_pack_fixed(s, "p1616", "vv", w1616);
+        hl_pack_fixed(s, "p1616b", "vv.zwxy", w1616);
+        s->str("\t\tuint w0 = bits.x;\n");
+        s->str("\t\tw0 = (format == 6u) ? p8888 : w0;\n\t\tw0 = (format == 7u) ? p2101010 : w0;\n");
+        s->str("\t\tw0 = (format == 25u) ? p1616 : w0;\n\t\tw0 = (format == 26u) ? p1616 : w0;\n");
+        s->str("\t\tw0 = (format == 31u) ? h01 : w0;\n\t\tw0 = (format == 32u) ? h01 : w0;\n");
+        s->str("\t\tuint w1 = (format == 26u) ? p1616b : bits.y;\n\t\tw1 = (format == 32u) ? h23 : w1;\n");
+        s->str("\t\tuint4 words = uint4(w0, w1, bits.z, bits.w);\n");
+    }
     // Endian128: 0-3 per dword, 4 8in64 (dword pairs swapped), 5 8in128 (dwords reversed)
     s->str("\t\tuint e32 = (endian >= 4u) ? 2u : endian;\n\t\twords = xe_endian_swap(words, e32);\n");
     s->str("\t\tuint4 pair = words.yxwz;\n\t\tuint4 rev = words.wzyx;\n");
     s->str("\t\twords = (endian == 4u) ? pair : words;\n\t\twords = (endian == 5u) ? rev : words;\n");
-    s->str("\t\txe_memexport_write(entry, alo + (off << 2u), words.x);\n");
-    for (u32 j = 1; j < 4; j++)
-        sb_fmt(s, "\t\tif (%du < elem) xe_memexport_write(entry, alo + ((off + %du) << 2u), words.%s);\n", j, j, XYZW_STR[j]);
+    if (vector_store) {
+        s->str(R"hlsl(        uint address = alo + (off << 2u);
+        [branch] if (entry == 0u) xe_memexport_write(xe_memexport_buffers[0], address, elem, words);
+        else if (entry == 1u) xe_memexport_write(xe_memexport_buffers[1], address, elem, words);
+        else if (entry == 2u) xe_memexport_write(xe_memexport_buffers[2], address, elem, words);
+        else xe_memexport_write(xe_memexport_buffers[3], address, elem, words);
+)hlsl");
+    } else {
+        s->str("\t\txe_memexport_write(entry, alo + (off << 2u), words.x);\n");
+        for (u32 j = 1; j < 4; j++)
+            sb_fmt(s, "\t\tif (%du < elem) xe_memexport_write(entry, alo + ((off + %du) << 2u), words.%s);\n", j, j, XYZW_STR[j]);
+    }
     s->str("\t}\n}\n\n");
 }
 
@@ -702,7 +1062,8 @@ Str hl_assemble(H *h) {
     if (h->p->memexport) sb.str(HLSL_MEMEXPORT);
     sb.str(h->decls.view());
     sb.str("\n");
-    sb.str(h->model == Model_Fragment ? HLSL_PS_INPUT : HLSL_INTERFACE);
+    if (h->mesh) sb.str("struct XeInterface {\n" HLSL_INTERFACE_COMMON "};\n\n");
+    else sb.str(h->model == Model_Fragment ? HLSL_PS_INPUT : HLSL_INTERFACE);
     bool ps_outputs = h->model == Model_Fragment && (h->meta.color_outputs != 0 || h->meta.depth_output);
     if (h->model == Model_Tess_Eval) sb.str(HLSL_TESS_TYPES);
     if (ps_outputs) {
@@ -728,7 +1089,26 @@ Str hl_assemble(H *h) {
         sb.str("[numthreads(64, 1, 1)]\nvoid main(uint3 xe_global_id : SV_DispatchThreadID) {\n");
         break;
     }
-    sb.str(h->body.view());
+    const auto &order = h->foliage;
+    const Str body = h->body.view();
+    if (order.after_test) {
+        // DXIL discard keeps helper lanes for the implicit derivatives in
+        // the normal sample. The opaque variant keeps its original order.
+        const auto emit = [&](isize a, isize b) { sb.str(Str{body.p + a, b - a}); };
+        // Only r2.xyz receives the converted albedo. Neither the opacity
+        // fetch nor the normal fetch consumes it. Keep the raw sample
+        // ahead of both, so the opacity check may still use its alpha.
+        const isize colour = order.after_colour == order.normal ? order.colour : order.normal;
+        emit(0, colour);
+        emit(order.opacity, order.after_opacity);
+        emit(order.test, order.after_test);
+        emit(order.normal, order.opacity);
+        emit(colour, order.normal);
+        emit(order.after_opacity, order.test);
+        emit(order.after_test, body.n);
+    } else {
+        sb.str(body);
+    }
     sb.str("}\n");
     return sb.view(); // the caller frees text.p
 }

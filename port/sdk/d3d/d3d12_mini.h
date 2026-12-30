@@ -105,6 +105,7 @@ static const GUID IID_ID3D12CommandAllocator = { 0x6102dee4, 0xaf59, 0x4b09,
 static const GUID IID_ID3D12GraphicsCommandList = { 0x5b160d0f, 0xac1b, 0x4185,
                                                     { 0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55 } };
 static const GUID IID_ID3D12Resource = { 0x696442be, 0xa72e, 0x4059, { 0xbc, 0x79, 0x5b, 0x5c, 0x98, 0x04, 0x0f, 0xad } };
+static const GUID IID_ID3D12Heap = { 0x6b3b2502, 0x6e51, 0x45b3, { 0x90, 0xee, 0x98, 0x84, 0x26, 0x5e, 0x8d, 0xf3 } };
 static const GUID IID_ID3D12DescriptorHeap = { 0x8efb471d, 0x616c, 0x4f49,
                                                { 0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51 } };
 static const GUID IID_ID3D12RootSignature = { 0xc54a6b66, 0x72df, 0x4ee8,
@@ -121,6 +122,7 @@ static const GUID IID_ID3D12InfoQueue = { 0x0742a90b, 0xc387, 0x483f, { 0xb9, 0x
 static const GUID IID_IDXGIFactory4 = { 0x1bc6ea02, 0xef36, 0x464f, { 0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a } };
 static const GUID IID_IDXGIFactory5 = { 0x7632e1f5, 0xee65, 0x4dca, { 0x87, 0xfd, 0x84, 0xcd, 0x75, 0xf8, 0x83, 0x8d } };
 static const GUID IID_IDXGIFactory6 = { 0xc1b6694f, 0xff09, 0x44a9, { 0xb0, 0x3c, 0x77, 0x90, 0x0a, 0x0a, 0x1d, 0x17 } };
+static const GUID IID_IDXGIAdapter3 = { 0x645967a4, 0x1392, 0x4310, { 0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd } };
 static const GUID IID_IDXGIAdapter1 = { 0x29038f61, 0x3839, 0x4626, { 0x91, 0xfd, 0x08, 0x68, 0x79, 0x01, 0x1a, 0x05 } };
 static const GUID IID_IDXGISwapChain1 = { 0x790a45f7, 0x0d42, 0x4876, { 0x98, 0x3a, 0x0a, 0x55, 0xcf, 0xe6, 0xf4, 0xaa } };
 static const GUID IID_IDXGISwapChain3 = { 0x94d99bdb, 0xf1f8, 0x4ab0, { 0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1 } };
@@ -363,6 +365,7 @@ enum D3D12_HEAP_TYPE {
     D3D12_HEAP_TYPE_UPLOAD = 2,
     D3D12_HEAP_TYPE_READBACK = 3,
     D3D12_HEAP_TYPE_CUSTOM = 4,
+    D3D12_HEAP_TYPE_GPU_UPLOAD = 5,
 };
 
 enum D3D12_CPU_PAGE_PROPERTY {
@@ -375,6 +378,8 @@ enum D3D12_MEMORY_POOL {
 
 enum D3D12_HEAP_FLAGS {
     D3D12_HEAP_FLAG_NONE = 0,
+    D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS = 0xc0,
+    D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES = 0x44,
 };
 
 enum D3D12_RESOURCE_DIMENSION {
@@ -628,13 +633,21 @@ enum D3D12_TEXTURE_COPY_TYPE {
 enum D3D12_QUERY_HEAP_TYPE {
     D3D12_QUERY_HEAP_TYPE_OCCLUSION = 0,
     D3D12_QUERY_HEAP_TYPE_TIMESTAMP = 1,
+    D3D12_QUERY_HEAP_TYPE_PIPELINE_STATISTICS = 2,
 };
 
 enum D3D12_QUERY_TYPE {
     D3D12_QUERY_TYPE_OCCLUSION = 0,
     D3D12_QUERY_TYPE_BINARY_OCCLUSION = 1,
     D3D12_QUERY_TYPE_TIMESTAMP = 2,
+    D3D12_QUERY_TYPE_PIPELINE_STATISTICS = 3,
 };
+
+struct D3D12_QUERY_DATA_PIPELINE_STATISTICS {
+    UINT64 IAVertices, IAPrimitives, VSInvocations, GSInvocations, GSPrimitives, CInvocations, CPrimitives;
+    UINT64 PSInvocations, HSInvocations, DSInvocations, CSInvocations;
+};
+static_assert(sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS) == 88, "D3D12 pipeline statistics stride");
 
 enum D3D12_FEATURE {
     D3D12_FEATURE_D3D12_OPTIONS = 0,
@@ -645,6 +658,7 @@ enum D3D12_FEATURE {
     D3D12_FEATURE_ROOT_SIGNATURE = 12,
     D3D12_FEATURE_D3D12_OPTIONS8 = 36,
     D3D12_FEATURE_D3D12_OPTIONS13 = 42,
+    D3D12_FEATURE_D3D12_OPTIONS16 = 45,
 };
 
 enum D3D12_SHADER_MIN_PRECISION_SUPPORT {
@@ -748,6 +762,17 @@ struct D3D12_HEAP_PROPERTIES {
     D3D12_MEMORY_POOL MemoryPoolPreference;
     UINT CreationNodeMask;
     UINT VisibleNodeMask;
+};
+
+struct D3D12_HEAP_DESC {
+    UINT64 SizeInBytes;
+    D3D12_HEAP_PROPERTIES Properties;
+    UINT64 Alignment;
+    D3D12_HEAP_FLAGS Flags;
+};
+
+struct D3D12_RESOURCE_ALLOCATION_INFO {
+    UINT64 SizeInBytes, Alignment;
 };
 
 struct D3D12_RESOURCE_DESC {
@@ -1150,6 +1175,11 @@ struct D3D12_FEATURE_DATA_D3D12_OPTIONS {
     D3D12_RESOURCE_HEAP_TIER ResourceHeapTier;
 };
 
+struct D3D12_FEATURE_DATA_D3D12_OPTIONS16 {
+    BOOL DynamicDepthBiasSupported;
+    BOOL GPUUploadHeapSupported;
+};
+
 struct D3D12_FEATURE_DATA_ARCHITECTURE {
     UINT NodeIndex;
     BOOL TileBasedRenderer;
@@ -1228,6 +1258,7 @@ D3D12_MINI_INTERFACE(ID3D12CommandAllocator)
 D3D12_MINI_INTERFACE(ID3D12CommandList)
 D3D12_MINI_INTERFACE(ID3D12GraphicsCommandList)
 D3D12_MINI_INTERFACE(ID3D12Resource)
+D3D12_MINI_INTERFACE(ID3D12Heap)
 D3D12_MINI_INTERFACE(ID3D12DescriptorHeap)
 D3D12_MINI_INTERFACE(ID3D12RootSignature)
 D3D12_MINI_INTERFACE(ID3D12PipelineState)
@@ -1239,6 +1270,7 @@ D3D12_MINI_INTERFACE(ID3D12Debug1)
 D3D12_MINI_INTERFACE(ID3D12InfoQueue)
 D3D12_MINI_INTERFACE(IDXGIFactory6)
 D3D12_MINI_INTERFACE(IDXGIAdapter1)
+D3D12_MINI_INTERFACE(IDXGIAdapter3)
 D3D12_MINI_INTERFACE(IDXGISwapChain3)
 
 #define D3D12_MINI_IUNKNOWN(self)                                                                                      \
@@ -1259,6 +1291,11 @@ D3D12_MINI_INTERFACE(IDXGISwapChain3)
 
 struct IUnknownVtbl {
     D3D12_MINI_IUNKNOWN(IUnknown)
+};
+
+struct ID3D12HeapVtbl {
+    D3D12_MINI_DEVICE_CHILD(ID3D12Heap)
+    d3d12_unused_method GetDesc;
 };
 
 #define D3D12_MINI_DEVICE_METHODS(self)                                                                                \
@@ -1297,19 +1334,24 @@ struct IUnknownVtbl {
                                                      D3D12_CPU_DESCRIPTOR_HANDLE destination);                         \
     void(D3D12_MINI_STDCALL *CreateSampler)(self * This, const D3D12_SAMPLER_DESC *desc,                               \
                                             D3D12_CPU_DESCRIPTOR_HANDLE destination);                                  \
-    d3d12_unused_method CopyDescriptors;                                                                               \
+    void(D3D12_MINI_STDCALL *CopyDescriptors)(self * This, UINT destination_count,                                    \
+        const D3D12_CPU_DESCRIPTOR_HANDLE *destinations, const UINT *destination_sizes, UINT source_count,             \
+        const D3D12_CPU_DESCRIPTOR_HANDLE *sources, const UINT *source_sizes, D3D12_DESCRIPTOR_HEAP_TYPE type);       \
     void(D3D12_MINI_STDCALL *CopyDescriptorsSimple)(self * This, UINT count, D3D12_CPU_DESCRIPTOR_HANDLE destination,  \
                                                     D3D12_CPU_DESCRIPTOR_HANDLE source,                                \
                                                     D3D12_DESCRIPTOR_HEAP_TYPE type);                                  \
-    d3d12_unused_method GetResourceAllocationInfo; /* returns a structure: an explicit out pointer when used */        \
+    D3D12_RESOURCE_ALLOCATION_INFO *(D3D12_MINI_STDCALL *GetResourceAllocationInfo)(                                  \
+        self * This, D3D12_RESOURCE_ALLOCATION_INFO *out, UINT visible_mask, UINT count, const D3D12_RESOURCE_DESC *); \
     d3d12_unused_method GetCustomHeapProperties;                                                                       \
     HRESULT(D3D12_MINI_STDCALL *CreateCommittedResource)(self * This, const D3D12_HEAP_PROPERTIES *heap,               \
                                                          D3D12_HEAP_FLAGS heap_flags, const D3D12_RESOURCE_DESC *desc, \
                                                          D3D12_RESOURCE_STATES initial_state,                          \
                                                          const D3D12_CLEAR_VALUE *clear, REFIID riid,                  \
                                                          void **resource);                                             \
-    d3d12_unused_method CreateHeap;                                                                                    \
-    d3d12_unused_method CreatePlacedResource;                                                                          \
+    HRESULT(D3D12_MINI_STDCALL *CreateHeap)(self * This, const D3D12_HEAP_DESC *, REFIID, void **);                   \
+    HRESULT(D3D12_MINI_STDCALL *CreatePlacedResource)(self * This, ID3D12Heap *, UINT64, const D3D12_RESOURCE_DESC *,  \
+                                                      D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE *, REFIID,       \
+                                                      void **);                                                        \
     d3d12_unused_method CreateReservedResource;                                                                        \
     d3d12_unused_method CreateSharedHandle;                                                                            \
     d3d12_unused_method OpenSharedHandle;                                                                              \
@@ -1593,6 +1635,27 @@ struct IDXGIAdapter1Vtbl {
     HRESULT(D3D12_MINI_STDCALL *GetDesc1)(IDXGIAdapter1 *This, DXGI_ADAPTER_DESC1 *desc);
 };
 
+enum DXGI_MEMORY_SEGMENT_GROUP {
+    DXGI_MEMORY_SEGMENT_GROUP_LOCAL = 0,
+};
+
+struct DXGI_QUERY_VIDEO_MEMORY_INFO {
+    UINT64 Budget, CurrentUsage, AvailableForReservation, CurrentReservation;
+};
+
+struct IDXGIAdapter3Vtbl {
+    D3D12_MINI_DXGI_OBJECT(IDXGIAdapter3)
+    d3d12_unused_method EnumOutputs;
+    d3d12_unused_method GetDesc;
+    d3d12_unused_method CheckInterfaceSupport;
+    d3d12_unused_method GetDesc1;
+    d3d12_unused_method GetDesc2;
+    d3d12_unused_method RegisterHardwareContentProtectionTeardownStatusEvent;
+    d3d12_unused_method UnregisterHardwareContentProtectionTeardownStatus;
+    HRESULT(D3D12_MINI_STDCALL *QueryVideoMemoryInfo)(IDXGIAdapter3 *This, UINT node, DXGI_MEMORY_SEGMENT_GROUP group,
+                                                      DXGI_QUERY_VIDEO_MEMORY_INFO *info);
+};
+
 struct IDXGISwapChain3Vtbl {
     D3D12_MINI_DXGI_OBJECT(IDXGISwapChain3)
     d3d12_unused_method GetDevice; // IDXGIDeviceSubObject
@@ -1675,7 +1738,13 @@ static_assert(sizeof(D3D12_COMPUTE_PIPELINE_STATE_DESC) == (sizeof(void *) == 8 
               "D3D12_COMPUTE_PIPELINE_STATE_DESC");
 static_assert(sizeof(DXGI_SWAP_CHAIN_DESC1) == 48, "DXGI_SWAP_CHAIN_DESC1");
 static_assert(sizeof(DXGI_ADAPTER_DESC1) == (sizeof(void *) == 8 ? 312 : 296), "DXGI_ADAPTER_DESC1");
-static_assert(offsetof(ID3D12DeviceVtbl, CreateCommittedResource) == 27 * sizeof(void *) &&
+static_assert(sizeof(D3D12_HEAP_DESC) == 48 && offsetof(D3D12_HEAP_DESC, Alignment) == 32 &&
+                  sizeof(D3D12_RESOURCE_ALLOCATION_INFO) == 16, "D3D12 heap layout");
+static_assert(offsetof(ID3D12DeviceVtbl, CopyDescriptors) == 23 * sizeof(void *) &&
+                  offsetof(ID3D12DeviceVtbl, GetResourceAllocationInfo) == 25 * sizeof(void *) &&
+                  offsetof(ID3D12DeviceVtbl, CreateCommittedResource) == 27 * sizeof(void *) &&
+                  offsetof(ID3D12DeviceVtbl, CreateHeap) == 28 * sizeof(void *) &&
+                  offsetof(ID3D12DeviceVtbl, CreatePlacedResource) == 29 * sizeof(void *) &&
                   offsetof(ID3D12DeviceVtbl, GetAdapterLuid) == 43 * sizeof(void *) &&
                   offsetof(ID3D12Device1Vtbl, CreatePipelineLibrary) == 44 * sizeof(void *),
               "ID3D12Device slots");
@@ -1684,6 +1753,9 @@ static_assert(offsetof(ID3D12GraphicsCommandListVtbl, ResourceBarrier) == 26 * s
                   offsetof(ID3D12GraphicsCommandListVtbl, ExecuteIndirect) == 59 * sizeof(void *),
               "ID3D12GraphicsCommandList slots");
 static_assert(offsetof(ID3D12DescriptorHeapVtbl, GetCPUDescriptorHandleForHeapStart) == 9 * sizeof(void *), "heap slots");
+static_assert(sizeof(DXGI_QUERY_VIDEO_MEMORY_INFO) == 32 &&
+                  offsetof(IDXGIAdapter3Vtbl, QueryVideoMemoryInfo) == 14 * sizeof(void *), "IDXGIAdapter3 budget");
+static_assert(sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS16) == 8, "D3D12 options 16");
 static_assert(offsetof(IDXGIFactory6Vtbl, CreateSwapChainForHwnd) == 15 * sizeof(void *) &&
                   offsetof(IDXGIFactory6Vtbl, EnumAdapterByGpuPreference) == 29 * sizeof(void *),
               "IDXGIFactory6 slots");

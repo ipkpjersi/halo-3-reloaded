@@ -69,6 +69,15 @@ int main()
         for (int i = 0; i < 30; ++i)
             jit.observe_async(16000000u, 2500000u);
         CHECK(jit.sleep_ns() >= 12700000u && jit.sleep_ns() <= 13000000u);
+        // Persistent 1 ms frame-slot overhead must not accumulate into a
+        // 50 ms sleep. Still allow a real wait to move the wake-up later.
+        jit.reset();
+        for (int i = 0; i < 1200; ++i)
+            jit.observe_async(10000000u, 4000000u, 1000000u);
+        CHECK(jit.sleep_ns() > 5250000u && jit.sleep_ns() <= 7750000u);
+        for (int i = 0; i < 50; ++i)
+            jit.observe_async(10000000u, 4000000u);
+        CHECK(jit.sleep_ns() == 5250000u);
     }
 
     // A single multi-blank hitch must not switch the pacing source. Repeated

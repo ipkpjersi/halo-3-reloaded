@@ -1,6 +1,6 @@
 // port/sdk/d3d/deferred_ao_shadow.hlsl: pass 2 (full resolution) of the opt-in Ambient Occlusion setting.
 //
-// Upsamples pass 1's half-resolution visibility (deferred_ao_raw.hlsl; t1: visibility, 1, view distance, valid)
+// Upsamples pass 1's half-resolution visibility (deferred_ao_raw.hlsl)
 // against the full-resolution scene depth (t0) and multiplies the lighting already in the LDR and HDR accumulation
 // targets by it. Each of the 5x5 half-resolution taps is weighted by how close it lies to the plane through this
 // pixel (its depth and its depth slope), so the visibility neither bleeds across a silhouette nor breaks up on a
@@ -62,6 +62,10 @@ float view_distance(int2 px)
 
 PsOut plain(float v)
 {
+    // Multiplying by one leaves both colour targets untouched. There are
+    // no depth, alpha or stencil writes in this pass.
+    if (v == 1.0f)
+        discard;
     PsOut o;
     o.ldr = float4(v, v, v, 1.0f);
     o.hdr = float4(v, v, v, 1.0f);
@@ -87,11 +91,20 @@ float plane_error(float z, float2 offset, AoTaps t)
     return abs(z - (t.view_dist + dot(t.slope, offset))) * t.inv_tolerance;
 }
 
+float4 load_ao(int2 tap)
+{
+    float4 s = ao_raw.Load(int3(tap, 0));
+    return float4(abs(s.x), 1.0f, s.y, s.x < 0.0f ? 0.0f : 1.0f);
+}
+
 // x: the taps' weighted visibility, y: their weight, exp(-distance^2 / 18) * exp(-error^2). A tap pass 1 marked as not
 // valid (the sky) holds a view distance beyond every surface: its weight is 0 by itself.
 float2 weighted_taps(AoTaps t, bool at_edge)
 {
     float2 sums = 0.0f;
+    // In each 2x2 host block, only the phase within the block varies.
+    // Reuse each row and column's integer distance across five taps.
+    const float2 phase = float2(t.px - 2 * t.base_half);
     [unroll]
     for (int ty = -2; ty <= 2; ++ty)
     {
@@ -101,11 +114,12 @@ float2 weighted_taps(AoTaps t, bool at_edge)
             const int2 tap = t.base_half + int2(tx, ty);
             if (at_edge && outside(tap, t))
                 continue;
-            const float4 s = ao_raw.Load(int3(tap, 0));
+            const float4 s = load_ao(tap);
             // half-resolution texel `tap` was traced at host pixel 2 * tap
-            const float2 offset = float2(tap * 2 - t.px);
+            const float2 offset = float2(2 * tx, 2 * ty) - phase;
             const float error = plane_error(s.z, offset, t);
-            const float w = exp2(-1.44269504f * (error * error + dot(offset, offset) * (1.0f / 18.0f)));
+            const float distance2 = offset.x * offset.x + offset.y * offset.y;
+            const float w = exp2(-1.44269504f * (error * error + distance2 * (1.0f / 18.0f)));
             sums += float2(s.x, 1.0f) * w;
         }
     }
@@ -117,21 +131,25 @@ float nearest_tap(AoTaps t)
 {
     float nearest = 1.0f;
     float nearest_error = 1e30f;
-    [loop]
+    // A single thin edge can put the whole wave on this fallback. Keep
+    // the 25 depth reads independent and retain row order for equal errors.
+    const float2 phase = float2(t.px - 2 * t.base_half);
+    [unroll]
     for (int i = 0; i < 25; ++i)
     {
         const int2 tap = t.base_half + int2(i % 5 - 2, i / 5 - 2);
-        if (outside(tap, t))
-            continue;
-        const float4 s = ao_raw.Load(int3(tap, 0));
-        if (s.w < 0.5f)
-            continue;
-        const float error = plane_error(s.z, float2(tap * 2 - t.px), t);
-        if (error < nearest_error)
-        {
-            nearest_error = error;
-            nearest = s.x;
-        }
+        // Keep the original tap for the window test even when its
+        // address has to be clamped for a legal Vulkan fetch.
+#ifdef __spirv__
+        const float4 s = load_ao(clamp(tap, int2(0, 0), int2(target_bounds.zw) - 1));
+#else
+        const float4 s = load_ao(tap);
+#endif
+        const float2 offset = float2(2 * (i % 5 - 2), 2 * (i / 5 - 2)) - phase;
+        const float error = plane_error(s.z, offset, t);
+        const bool take = !outside(tap, t) & (s.w >= 0.5f) & (error < nearest_error);
+        nearest_error = select(take, error, nearest_error);
+        nearest = select(take, s.x, nearest);
     }
     return (nearest_error < 8.0f) ? nearest : 1.0f;
 }
@@ -141,21 +159,28 @@ PsOut ps_main(float4 sv_pos : SV_Position)
 {
     const int2 lo = int2(window_host.xy);
     const int2 hi = int2(window_host.zw);
-    const int2 px = int2(sv_pos.xy);
+    // A 2x2 pixel quad already holds one neighbour on each axis. Take
+    // the signed depth differences before any lane can leave. Clamping
+    // the centre load replicates the window edge even for helper lanes.
+    const int2 px = int2(floor(sv_pos.xy));
+    const float view_dist = view_distance(clamp(px, lo, hi));
+    const float2 inner = float2(ddx_fine(view_dist), ddy_fine(view_dist));
+    const float2 parity = float2(px & 1) * 2.0f - 1.0f;
+    const bool2 second = parity * float2(ddx_fine(parity.x), ddy_fine(parity.y)) > 0.0f;
     if (px.x < lo.x || px.x > hi.x || px.y < lo.y || px.y > hi.y)
         return plain(1.0f);
-    const float view_dist = view_distance(px);
     const float near_fade = smoothstep(k_first_person_near, k_first_person_far, view_dist);
     if (near_fade <= 0.001f)
         return plain(1.0f); // sky, or the weapon in hand
 
     // The depth slope per host pixel, on each axis from the neighbour nearer in depth (as pass 1's normal).
-    const float dl = view_distance(int2(max(px.x - 1, lo.x), px.y));
-    const float dr = view_distance(int2(min(px.x + 1, hi.x), px.y));
-    const float du = view_distance(int2(px.x, max(px.y - 1, lo.y)));
-    const float dd = view_distance(int2(px.x, min(px.y + 1, hi.y)));
-    float2 slope = float2((abs(dl - view_dist) < abs(dr - view_dist)) ? (view_dist - dl) : (dr - view_dist),
-                          (abs(du - view_dist) < abs(dd - view_dist)) ? (view_dist - du) : (dd - view_dist));
+    const int2 other = clamp(px + select(second, int2(1, 1), int2(-1, -1)), lo, hi);
+    const float2 outer_depth = float2(view_distance(int2(other.x, px.y)), view_distance(int2(px.x, other.y)));
+    const float2 outer_delta = outer_depth - view_dist;
+    const float2 before = select(second, inner, -outer_delta);
+    const float2 after = select(second, outer_delta, inner);
+    // Keep right/down on ties, including the two sides of a silhouette.
+    float2 slope = select(abs(before) < abs(after), before, after);
     // a slope steeper than this is a silhouette on both sides, not a surface
     const float max_slope = view_dist * 0.05f;
     slope = clamp(slope, -max_slope, max_slope);
