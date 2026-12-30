@@ -54,6 +54,47 @@ class MetalTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.run(env)
 
+    def test_precompiled_library_follows_the_exact_shader_archive(self):
+        shaders = self.test / "data/shaders"
+        shaders.mkdir(parents=True)
+        archive = shaders / "halo3_xenos.msl.pack"
+        archive.write_bytes(b"first")
+        (shaders / "halo3_shaders_metal.pack").touch()
+        (self.test / "cache").mkdir()
+        env = runner.environment()
+        self.assertNotIn("HALO3_METAL_PRECOMPILED", env)
+        self.assertNotIn("HALO3_METAL_SEED", env)
+        self.assertEqual(env["HALO3_METAL_ASYNC_PIPELINES"], "0")
+        self.assertEqual(env["HALO3_METAL_EARLY_SUBMIT"], "1")
+        self.assertEqual(env["HALO3_METAL_PIPELINE_THREADS"], "1")
+        def compile_shaders(cmd, **kwargs):
+            self.assertEqual(cmd[cmd.index("-j") + 1], "1")
+            Path(cmd[cmd.index("--msl-archive") + 1]).write_bytes(b"first")
+            out = Path(cmd[cmd.index("--library-dir") + 1])
+            out.mkdir()
+            (out / "000000.metallib").write_bytes(b"compiled")
+        with patch("metal_test.subprocess.run", side_effect=compile_shaders):
+            runner.precompile(env)
+            self.assertEqual(runner.environment()["HALO3_METAL_SEED"], "1")
+            library = Path(runner.environment()["HALO3_METAL_PRECOMPILED"])
+            self.assertEqual((library / "000000.metallib").read_bytes(), b"compiled")
+            archive.write_bytes(b"second")
+            self.assertNotIn("HALO3_METAL_SEED", runner.environment())
+            self.assertNotIn("HALO3_METAL_PRECOMPILED", runner.environment())
+            with self.assertRaises(ValueError):
+                runner.precompile(env)
+            self.assertNotIn("HALO3_METAL_PRECOMPILED", runner.environment())
+
+    @patch("metal_test.sys.platform", "darwin")
+    @patch("metal_test.platform.machine", return_value="arm64")
+    @patch("metal_test.sys.argv", ["metal_test.py", "precompile"])
+    @patch("metal_test.precompile")
+    @patch("metal_test.run")
+    def test_precompile_cli_never_launches(self, launch, prepare_library, _arch):
+        runner.main()
+        launch.assert_not_called()
+        prepare_library.assert_called_once()
+
     def test_frame_evidence(self):
         log = self.test.with_suffix(".log")
         frames = self.test.with_suffix(".csv")

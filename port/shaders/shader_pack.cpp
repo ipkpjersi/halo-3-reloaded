@@ -688,6 +688,24 @@ uint64_t shader_pack_module_hash(const s_shader_pack *pack, uint32_t index)
     const auto &module = pack->modules[index];
     return (uint64_t(module.hash_hi) << 32) | module.hash_lo;
 }
+
+int shader_pack_inspect_module(s_shader_pack *pack, uint32_t index,
+                               void (*visit)(const uint32_t *, size_t, void *), void *context)
+{
+    if (index >= shader_pack_module_count(pack) || !visit)
+        return 0;
+    const bool resident = pack->module_code[index] != NULL;
+    size_t bytes = 0;
+    const uint32_t *code = shader_pack_module_code(pack, index, &bytes);
+    if (!code)
+        return 0;
+    visit(code, bytes, context);
+    if (!resident) {
+        free(pack->module_code[index]);
+        pack->module_code[index] = NULL;
+    }
+    return 1;
+}
 #endif
 uint32_t shader_pack_shader_count(const s_shader_pack *pack) { return pack ? pack->header->shader_count : 0; }
 uint32_t shader_pack_explicit_count(const s_shader_pack *pack) { return pack ? pack->header->explicit_count : 0; }

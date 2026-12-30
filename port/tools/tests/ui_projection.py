@@ -59,9 +59,25 @@ int main() {
         u != .5f || std::fabs(v - 384.5f / 768) > .00001f)
         return 1;
 
+    // Original in a Retina window is scaled by the compositor even when the Metal drawable
+    // matches the source. Exclude its side bars. A pixel-for-pixel client has no bars.
+    if (port_pointer_in_frame(13, 640, 2304, 1280, 1152, 640, &u, &v) ||
+        !port_pointer_in_frame(14, 640, 2304, 1280, 1152, 640, &u, &v) ||
+        !port_pointer_in_frame(0, 320, 1152, 640, 1152, 640, &u, &v))
+        return 1;
+    // The full panel has 131 rows on either side of a 3024x1701 image (one extra below).
+    for (point2d target : {point2d{1280,720}, {1920,1080}, {2304,1280}}) {
+        if (port_pointer_in_frame(1512, 130, 3024, 1964, target.x, target.y, &u, &v) ||
+            !port_pointer_in_frame(1512, 131, 3024, 1964, target.x, target.y, &u, &v) ||
+            !port_pointer_in_frame(1512, 1831, 3024, 1964, target.x, target.y, &u, &v) ||
+            port_pointer_in_frame(1512, 1832, 3024, 1964, target.x, target.y, &u, &v))
+            return 1;
+    }
+
     // Exercise the scale cache across changes, including a return to native.
     for (point2d size : {point2d{1152,640}, {640,480}, {1024,768}, {1280,800},
-                         {1920,1080}, {3440,1440}, {1365,767}, {2559,1079}, {1152,640}}) {
+                         {1280,720}, {1920,1080}, {1728,1080}, {3024,1964},
+                         {3440,1440}, {1365,767}, {2559,1079}, {1152,640}}) {
         c_rasterizer::render_globals = {size.x, size.y};
         const float fit = std::min(size.x / 1152.f, size.y / 640.f);
         const rectangle2d viewport = {0, size.x, 0, size.y};

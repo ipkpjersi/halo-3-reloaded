@@ -35,6 +35,7 @@ extern "C" {
 #if defined(__APPLE__)
 #include <pthread.h>
 #include <pthread/qos.h>
+#include <unistd.h>
 #endif
 
 // The SDK's performance counter (port/sdk/kernel/time_*.c): frame timing only (HALO3_FRAME_STATS).
@@ -586,6 +587,7 @@ bool xenos_startup();
 void xenos_shutdown();
 // pipeline libraries and their prewarm (shader pack version 3)
 void prewarm_start();
+void xe_queue_portable_seed();
 void prewarm_stop();
 void prewarm_frame();
 void xe_memory_trim();
@@ -2461,7 +2463,14 @@ void clear_pass_attachments()
 static unsigned g_diag_pass_start, g_diag_pass_flags, g_diag_pass_index, g_diag_pass_frame;
 void end_pass()
 {
+#if defined(HALO3_NATIVE_METAL)
+    // Every memexport ends the previous render pass. When only a compute encoder is open, keep
+    // it for the next dispatch. The explicit memory barriers still order dependent exports.
+    if (g_gpu->caps.kind != k_gpu_backend_metal || gpu_rendering(g_gpu, 0, 0))
+        gpu_cmd_end_rendering(g_gpu);
+#else
     gpu_cmd_end_rendering(g_gpu);
+#endif
     if (g_diag_pass_start) {
         PD_EVENT(PD_PASS, g_diag_pass_frame, g_diag_pass_index, g_diag_pass_flags,
                  port_diag_timer() - g_diag_pass_start);
@@ -4496,7 +4505,8 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
     const bool volume = desc.dimension == k_xenos_dimension_3d && !as_array;
     // A texture without its base level (MinMipLevel 1: the high-resolution level is not loaded) keeps its level
     // numbers, as Xenia's texture cache does: the converted levels start at image level 1, image level 0 is never
-    // sampled (sampler_state_of clamps minLod to 1), so explicit LODs (sampleCUBElod of the dynamic environment maps)
+    // sampled with minLod clamped to 1. Metal also initializes level 0 for explicit-LOD fetches, which ignore
+    // that clamp. Explicit LODs (sampleCUBElod of the dynamic environment maps)
     // address the levels the Xenos would.
     const uint32_t first_level = texture->source.base == 0 && !as_array ? 1u : 0u;
     const uint32_t levels = as_array ? 1u : info.levels;
@@ -4634,12 +4644,14 @@ uint32_t sampler_desc_hash(const s_gpu_sampler_desc &desc)
     return hash != 0 ? hash : 1u;
 }
 
-gpu_sampler sampler_of_desc(const s_port_vk_sampler_state &state, bool compare, uint32_t *entry_index);
+gpu_sampler sampler_of_desc(const s_port_vk_sampler_state &state, bool compare, bool no_aniso, uint32_t *entry_index);
 
 // `compare`: a sampler the shader depth-compares through (shader_compares_through): compareEnable with LESS_OR_EQUAL,
 // the Xbox's own test (shadow_generate.fx's 2007 PCF: step(reference, stored depth), lit where reference <= depth;
-// D3D11 SampleCmp and the host APIs compare reference OP texel alike).
-gpu_sampler sampler_for(const s_port_vk_sampler_state &state, bool compare = false, uint32_t *entry_index = 0)
+// D3D11 SampleCmp and the host APIs compare reference OP texel alike). `no_aniso`: shader fetch explicitly disables
+// anisotropy (XE_SAMPLER_NO_ANISO), so g_anisotropy_override must not re-enable it.
+gpu_sampler sampler_for(const s_port_vk_sampler_state &state, bool compare = false, uint32_t *entry_index = 0,
+                        bool no_aniso = false)
 {
     static_assert(sizeof(s_port_vk_sampler_state) % 4u == 0, "whole words");
     // the words weighted by distinct odd constants (independent multiplies), mixed once: an entry's index only (the
@@ -4651,7 +4663,7 @@ gpu_sampler sampler_for(const s_port_vk_sampler_state &state, bool compare = fal
     static_assert(sizeof(k_weights) == sizeof(s_port_vk_sampler_state), "a weight a word");
     uint32_t words[k_sampler_state_words];
     memcpy(words, &state, sizeof(words));
-    const uint32_t flag = compare ? 1u : 0u;
+    const uint32_t flag = (compare ? 1u : 0u) | (no_aniso ? 2u : 0u);
     uint32_t state_hash = flag;
     for (uint32_t i = 0; i < k_sampler_state_words; i++)
         state_hash += words[i] * k_weights[i];
@@ -4665,7 +4677,7 @@ gpu_sampler sampler_for(const s_port_vk_sampler_state &state, bool compare = fal
         return memo.sampler;
     }
     uint32_t index = 0;
-    const gpu_sampler sampler = sampler_of_desc(state, compare, &index);
+    const gpu_sampler sampler = sampler_of_desc(state, compare, no_aniso, &index);
     if (entry_index)
         *entry_index = index;
     if (sampler != g_default_sampler) { // not a failure's fallback: asked again next time
@@ -4678,7 +4690,7 @@ gpu_sampler sampler_for(const s_port_vk_sampler_state &state, bool compare = fal
 }
 
 // sampler_for without its memo: the device sampler for the state (made once per description).
-gpu_sampler sampler_of_desc(const s_port_vk_sampler_state &state, bool compare, uint32_t *entry_index)
+gpu_sampler sampler_of_desc(const s_port_vk_sampler_state &state, bool compare, bool no_aniso, uint32_t *entry_index)
 {
     *entry_index = 0;
     s_gpu_sampler_desc desc = {};
@@ -4703,8 +4715,10 @@ gpu_sampler sampler_of_desc(const s_port_vk_sampler_state &state, bool compare, 
         }
     }
     desc.mip_lod_bias = state.lod_bias;
-    float aniso = (state.min_filter == 4 || state.mag_filter == 4) ? (float)(state.max_anisotropy ? state.max_anisotropy : 1u) : 1.0f;
-    if (g_anisotropy_override > 1u && !compare &&
+    float aniso = (!no_aniso && (state.min_filter == 4 || state.mag_filter == 4))
+                      ? (float)(state.max_anisotropy ? state.max_anisotropy : 1u)
+                      : 1.0f;
+    if (g_anisotropy_override > 1u && !compare && !no_aniso &&
         state.min_filter != 0 && state.mag_filter != 0 && state.mip_filter != 2) {
         if ((float)g_anisotropy_override > aniso)
             aniso = (float)g_anisotropy_override;
@@ -6931,12 +6945,21 @@ void PORT_MS_ABI port_ui_atlas_write(unsigned x, unsigned y, unsigned width, uns
     write(coverage);
 }
 
+static bool using_native_metal()
+{
+#if defined(HALO3_NATIVE_METAL)
+    return g_gpu->caps.kind == k_gpu_backend_metal;
+#else
+    return false;
+#endif
+}
+
 // The settings that would do nothing with the renderer the game started with: their rows in the menu say so.
 static void report_unavailable_settings()
 {
     const bool vulkan = g_gpu->caps.kind == k_gpu_backend_vulkan;
     const char *const other = vulkan ? "This graphics driver cannot do it." : "Needs Vulkan, chosen in the launcher.";
-    port_config_set_unavailable(PORT_SETTING_ANTIALIASING, g_vk != 0 ? 0 : other); // (port_vk_apply_antialiasing)
+    port_config_set_unavailable(PORT_SETTING_ANTIALIASING, g_vk || using_native_metal() ? 0 : other); // (port_vk_apply_antialiasing)
     port_config_set_unavailable(PORT_SETTING_REFLECTIONS, vulkan && g_xenos ? 0 : other); // (reflections.h)
     const char *const effects = g_gpu->caps.scene_effects ? 0 : "Needs Vulkan or Direct3D 12, chosen in the launcher.";
     port_config_set_unavailable(PORT_SETTING_AMBIENT_OCCLUSION, effects);
@@ -8079,8 +8102,10 @@ void PORT_MS_ABI port_vk_resize_back_buffer(unsigned int width, unsigned int hei
     __atomic_store_n(&g_res_scale, res_scale, __ATOMIC_RELAXED);
     g_back_buffer = gpu_render_target_create(g_gpu, width * g_res_scale, height * g_res_scale,
                                              k_gpu_format_b8g8r8a8_unorm, 0);
+    // Metal fits its drawable to the render size. A live resolution change can leave the window
+    // revision unchanged, so refresh the fit here too. HALO3_RES still pins the output size.
     if (g_window && !g_window_closed && !g_window_explicit_res &&
-        port_window_system() == PORT_WINDOW_SYSTEM_WAYLAND)
+        (using_native_metal() || port_window_system() == PORT_WINDOW_SYSTEM_WAYLAND))
         create_swapchain();
     pass_format_changed();
 }
@@ -12993,6 +13018,85 @@ void xe_scan_module_rows(const uint32_t *code, size_t words, s_xe_rows rows[k_xe
     free(ids);
 }
 
+#if defined(HALO3_NATIVE_METAL)
+// Even with a ready Metal PSO, first use of a shader used to inflate its entire SPIR-V module on the
+// render thread just to find the live constant rows. Scan once per pack. Only retain the bit sets.
+struct s_metal_row_mask {
+    uint32_t bits[k_xe_block_count][k_xe_block_rows / 32u];
+};
+
+void xe_metal_scan_rows(const uint32_t *code, size_t bytes, void *context)
+{
+    s_xe_rows rows[k_xe_block_count];
+    xe_scan_module_rows(code, bytes / sizeof(uint32_t), rows);
+    auto *mask = (s_metal_row_mask *)context;
+    for (uint32_t b = 0; b < k_xe_block_count; ++b)
+        memcpy(mask->bits[b], rows[b].bits, sizeof(rows[b].bits));
+}
+
+void xe_metal_prewarm_rows()
+{
+    const char *dir = getenv("HALO3_METAL_CACHE_DIR");
+    const uint32_t count = shader_pack_module_count(g_pack);
+    if (!dir || !*dir || !count || count > 65536 || g_xe_abi6 || g_xe_module_rows.count ||
+        shader_pack_module_format(g_pack) != SHADER_PACK_MODULE_FORMAT_SPIRV)
+        return;
+    const long long start = frame_stats_now();
+    char path[PORT_STORAGE_PATH];
+    const int n = snprintf(path, sizeof(path), "%s/metal3-constant-rows-v1.bin", dir);
+    if (n <= 0 || (size_t)n >= sizeof(path))
+        return;
+    const uint32_t bytes = count * sizeof(s_metal_row_mask);
+    auto *masks = (s_metal_row_mask *)malloc(bytes);
+    if (!masks)
+        return;
+    // Version, module ordering and content (pack table covers hashes and CRCs), length and payload checksum.
+    uint32_t header[] = { 1u, shader_pack_table_crc(g_pack), count, bytes, 0u };
+    bool cached = false;
+    if (FILE *file = fopen(path, "rb")) {
+        uint32_t saved[5];
+        cached = fread(saved, sizeof(saved), 1, file) == 1 && !memcmp(saved, header, sizeof(header) - 4u) &&
+                 fread(masks, bytes, 1, file) == 1 && fgetc(file) == EOF &&
+                 saved[4] == gpu_hash_bytes(2166136261u, masks, bytes);
+        fclose(file);
+    }
+    if (!cached) {
+        for (uint32_t i = 0; i < count; ++i) {
+            if (!shader_pack_inspect_module(g_pack, i, xe_metal_scan_rows, masks + i)) {
+                free(masks);
+                return; // leave the usual on-demand path intact
+            }
+        }
+        header[4] = gpu_hash_bytes(2166136261u, masks, bytes);
+        char tmp[sizeof(path) + 16];
+        snprintf(tmp, sizeof(tmp), "%s.XXXXXX", path);
+        const int fd = mkstemp(tmp);
+        if (fd >= 0) {
+            FILE *file = fdopen(fd, "wb");
+            bool ok = file && fwrite(header, sizeof(header), 1, file) == 1 && fwrite(masks, bytes, 1, file) == 1;
+            if (file ? fclose(file) != 0 : close(fd) != 0)
+                ok = false;
+            if (!ok || rename(tmp, path) != 0)
+                remove(tmp);
+        }
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        auto *entry = g_xe_module_rows.push();
+        if (!entry)
+            break;
+        entry->module = i;
+        for (uint32_t b = 0; b < k_xe_block_count; ++b)
+            memcpy(entry->rows[b].bits, masks[i].bits[b], sizeof(entry->rows[b].bits));
+        map_set(&g_xe_module_rows_index, i + 1u, g_xe_module_rows.count - 1u);
+    }
+    free(masks);
+    char text[128];
+    snprintf(text, sizeof(text), "Metal %s constant rows for %u modules in %.1f ms\n",
+             cached ? "loaded" : "scanned", g_xe_module_rows.count, frame_stats_ms(start, frame_stats_now()));
+    log_text(text);
+}
+#endif
+
 // xe_scan_module_rows for a DXBC module.
 void xe_scan_dxbc_rows(const void *code, size_t size, s_xe_rows rows[k_xe_block_count])
 {
@@ -13272,6 +13376,10 @@ bool xenos_startup()
     }
     if (g_xe_rect_tess)
         log_text("rectangle lists are drawn through the tessellator (shader pack built with --rect-tess)\n");
+#if defined(HALO3_NATIVE_METAL)
+    else if (caps.kind == k_gpu_backend_metal && !caps.geometry)
+        log_text("expanding non-indexed rectangle lists into quads on the CPU\n");
+#endif
     else if (!caps.geometry)
         log_text("no geometry shaders: rectangle lists are skipped with the Xenos shader pack\n");
     if (!caps.tessellation)
@@ -15109,6 +15217,7 @@ inline bool xe_same_sampler_state(const s_port_vk_sampler_state &a, const s_port
 
 gpu_sampler xe_sampler_from_state(s_port_vk_sampler_state state, uint32_t variant, uint32_t *entry_index)
 {
+    bool no_aniso = false;
     switch (variant) {
     case XE_SAMPLER_POINT: state.mag_filter = state.min_filter = 0; break;
     case XE_SAMPLER_POINT_MIP_POINT:
@@ -15125,10 +15234,13 @@ gpu_sampler xe_sampler_from_state(s_port_vk_sampler_state state, uint32_t varian
     case XE_SAMPLER_NO_ANISO:
         state.mag_filter = state.mag_filter == 4 ? 1u : state.mag_filter;
         state.min_filter = state.min_filter == 4 ? 1u : state.min_filter;
+#if defined(HALO3_NATIVE_METAL)
+        no_aniso = g_gpu->caps.kind == k_gpu_backend_metal;
+#endif
         break;
     default: break;
     }
-    return sampler_for(state, false, entry_index);
+    return sampler_for(state, false, entry_index, no_aniso);
 }
 
 // Each token belongs to one native view and descriptor binding. The slot cache holds the
@@ -16524,9 +16636,13 @@ void prewarm_start()
     if (prewarm != 0 && strcmp(prewarm, "0") == 0)
         return;
 #if defined(HALO3_NATIVE_METAL)
-    // The prewarm replays Vulkan pipeline keys on worker threads; Metal builds its pipelines on first use instead.
+    // Metal owns its key list and starts its workers in op_xenos_layout.
     if (g_gpu->caps.kind == k_gpu_backend_metal) {
-        log_text("pipeline prewarm is off on Metal (pipelines are built on first use)\n");
+        const char *seed = getenv("HALO3_METAL_SEED");
+        if (seed && !strcmp(seed, "1")) {
+            xe_queue_portable_seed();
+            xe_metal_prewarm_rows();
+        }
         return;
     }
 #endif
@@ -17111,13 +17227,20 @@ void xe_queue_portable_seed()
     if (counts[0] > k_xe_key_capacity || counts[1] > counts[0] ||
         sizeof(seed) != sizeof(counts) + counts[0] * sizeof(s_entry) + counts[1] * sizeof(s_gpu_graphics_state))
         return;
+#if defined(HALO3_NATIVE_METAL)
+    // The Metal key omits dynamic cull, depth and stencil state. Both kinds of portable record can seed it.
+    const bool native_metal = g_gpu->caps.kind == k_gpu_backend_metal;
+    uint32_t seeded = 0;
+#else
+    constexpr bool native_metal = false;
+#endif
     const uint8_t *entries = seed + sizeof(counts);
     const uint8_t *states = entries + counts[0] * sizeof(s_entry);
     for (uint32_t i = 0; i < counts[0] && g_xe_replay.count < k_xe_key_capacity; ++i) {
         s_entry e;
         memcpy(&e, entries + i * sizeof(e), sizeof(e));
         const bool monolithic = (e.kind & k_xe_key_monolithic) != 0;
-        if ((!g_xe_libraries_on && !monolithic && !xe_keys_without_state()) || e.state >= counts[1])
+        if ((!native_metal && !g_xe_libraries_on && !monolithic && !xe_keys_without_state()) || e.state >= counts[1])
             continue;
         s_xe_pipeline_key key = {};
         key.kind = e.kind & ~k_xe_key_monolithic;
@@ -17135,8 +17258,25 @@ void xe_queue_portable_seed()
             key.extra = key.kind == k_xe_pipeline_rectangles ? shader_pack_xenos_rect_gs(g_pack, vs.vs_outputs)
                                                              : shader_pack_xenos_point_gs(g_pack);
         memcpy(&key.state, states + e.state * sizeof(key.state), sizeof(key.state));
+#if defined(HALO3_NATIVE_METAL)
+        if (native_metal) {
+            s_shader_pack_xenos ps = {};
+            if (xe_key_resolve_formats(key.state) && xe_replay_shaders(key, &vs, &ps)) {
+                const uint64_t pixel = key.pixel == SHADER_PACK_NOT_FOUND ? 0 : shader_pack_module_hash(g_pack, ps.module_index);
+                seeded += metal_seed_pipeline(g_gpu, shader_pack_module_hash(g_pack, vs.module_index), pixel, &key.state);
+            }
+            continue;
+        }
+#endif
         xe_queue_replay(key, monolithic);
     }
+#if defined(HALO3_NATIVE_METAL)
+    if (native_metal) {
+        char text[96];
+        snprintf(text, sizeof(text), "Metal queued %u additional portable pipelines\n", seeded);
+        log_text(text);
+    }
+#endif
 }
 
 // Chains the replay jobs by vertex and pixel shader (xe_replay_promote). Built in reverse so each chain runs in file
@@ -18159,16 +18299,27 @@ void xenos_memexport_draw(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     if (!g_xe_abi6 && !xe_texture_set(draw.packet, metas, 1, &textures, &linear_gamma_mask))
         return;
     end_pass();
-    if (!g_vk)
+#if defined(HALO3_NATIVE_METAL)
+    const bool metal_exports = g_gpu->caps.kind == k_gpu_backend_metal && g_xe_device_addresses;
+#else
+    constexpr bool metal_exports = false;
+#endif
+    if (!g_vk && !metal_exports)
         gpu_cmd_memory_barrier(g_gpu);
     if (!xe_bind(pipeline, draw.packet, &sys, &cs, 0, vf_ptr, g_vk ? 0 : stream_views, textures, *live, vf_gen, 0,
                  linear_gamma_mask, nullptr, sys.memexport))
         return;
-    if (g_vk) {
+    if (g_vk || metal_exports) {
         const uint32_t read_slots = export_slots & live->rows[k_xe_block_vertex_fetch].bits[0];
         [[clang::uninitialized]] s_xe_memexport_sync sync;
         sync.count = 0;
         xe_memexport_sync_ranges(cs, (uint64_t)cs_entry->hash_hi << 32 | cs_entry->hash_lo, sys, *vf_ptr, read_slots, sync);
+#if defined(HALO3_NATIVE_METAL)
+        if (metal_exports) {
+            metal_dispatch_memexport(g_gpu, (count + 63u) / 64u, sync.ranges, sync.count);
+            return;
+        }
+#endif
         gpu_fp_dispatch_memexport(g_vk, (count + 63u) / 64u, sync.ranges, sync.count);
     } else {
         if (g_gpu->caps.kind == k_gpu_backend_vulkan || g_gpu->caps.kind == k_gpu_backend_d3d10)
@@ -19050,7 +19201,7 @@ void PORT_MS_ABI port_vk_apply_antialiasing(int x0, int y0, int x1, int y1)
     }
     if (g_started <= 0 || g_gpu == 0 || !g_frame_open)
         return;
-    const bool run_aa = aa_mode != 0u && g_vk != 0;
+    const bool run_aa = aa_mode != 0u && (g_vk || using_native_metal());
     const bool run_cas = cas_mode != 0u;
     if (!run_aa && !run_cas)
         return;
@@ -19123,6 +19274,12 @@ void PORT_MS_ABI port_vk_apply_antialiasing(int x0, int y0, int x1, int y1)
             params[2] = rw;
             params[3] = rh;
             bool ok = false;
+#if defined(HALO3_NATIVE_METAL)
+            if (using_native_metal()) {
+                ok = metal_cmd_antialias(g_gpu, target->image, dst, edges, weights, ring_buffer(), params_offset,
+                                         (uint32_t)rw, (uint32_t)rh);
+            } else
+#endif
             if (aa_mode == 1u) {
                 ok = gpu_fp_fxaa(g_vk, target->image, dst, ring_buffer(), params_offset, (uint32_t)rw, (uint32_t)rh);
             } else if (aa_mode == 2u) {

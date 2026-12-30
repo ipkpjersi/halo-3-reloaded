@@ -104,6 +104,7 @@ void metal_end_encoders(MetalBackend &b)
         b.render_encoder = nil;
     }
     if (b.compute_encoder != nil) {
+        metal_commands_finish_exports(b);
         [b.compute_encoder endEncoding];
         b.compute_encoder = nil;
     }
@@ -348,6 +349,7 @@ static float average(float avg, float value) { return avg <= 0.0f ? value : avg 
 struct MetalFrameRecord {
     uint64_t serial = 0;
     float interval_ms = -1.0f;      // frame_begin of this frame .. frame_begin of the next (the frame period)
+    float pipeline_wait_ms = 0.0f;
     float record_ms = -1.0f;        // frame_begin .. frame_end
     float wait_ms = -1.0f;          // frame_begin's wait for the slot
     float acquire_ms = -1.0f;       // swapchain_acquire's nextDrawable
@@ -385,7 +387,7 @@ static MetalFrameHistory *history_create(MetalBackend &b, bool log)
         if (h->csv == nullptr)
             metal_log(b, "metal: HALO3_METAL_STATS_FILE %s cannot be opened", path);
         else
-            fprintf(h->csv, "frame,cpu_ms,gpu_ms,present_interval_ms,record_ms,wait_ms,acquire_ms,presented\n");
+            fprintf(h->csv, "frame,cpu_ms,gpu_ms,present_interval_ms,record_ms,wait_ms,acquire_ms,presented,pipeline_wait_ms\n");
     }
     return h;
 }
@@ -417,9 +419,10 @@ static void history_finalize(MetalFrameHistory &h, uint64_t last)
         }
         h.present_interval[s % MetalFrameHistory::k_size] = interval;
         if (h.csv != nullptr)
-            fprintf(h.csv, "%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d\n", (unsigned long long)s, r.interval_ms,
+            fprintf(h.csv, "%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%.3f\n", (unsigned long long)s, r.interval_ms,
                     r.gpu_ms.load(std::memory_order_relaxed), interval, r.record_ms, r.wait_ms, r.acquire_ms,
-                    !r.has_drawable ? -1 : presented > 0.0 ? 1 : presented == 0.0 ? 0 : -1);
+                    !r.has_drawable ? -1 : presented > 0.0 ? 1 : presented == 0.0 ? 0 : -1,
+                    r.pipeline_wait_ms);
     }
     if (last > h.emitted)
         h.emitted = last;
@@ -662,13 +665,25 @@ uint32_t op_pipelines_created(const s_gpu_backend *gpu) { return metal(gpu).pipe
 uint32_t op_frame_index(const s_gpu_backend *gpu) { return metal(gpu).frame_index; }
 uint32_t op_view_epoch(const s_gpu_backend *gpu) { return metal(gpu).view_epoch.load(); }
 
-// gpu_frame_ms: the last finished frame's GPU time (GPUEndTime - GPUStartTime of its upload and frame command
-// buffers); the CPU side is in metal_gpu_frame_timings.
+// port_perf_present records this submission after consuming a previous GPU
+// result. Even if this frame finished immediately, report an earlier sample.
 void op_get_stats(const s_gpu_backend *gpu, s_gpu_stats *out)
 {
     const MetalBackend &b = metal(gpu);
     *out = b.stats;
-    out->gpu_frame_ms = b.timings.gpu_frames != 0 ? b.timings.gpu_frame_ms : -1.0f;
+    out->frame_serial = (uint32_t)b.frame_serial;
+    out->timed_serial = 0;
+    out->gpu_frame_ms = -1.0f;
+    uint32_t best_age = b.frame_count + 1;
+    for (uint32_t i = 0; i < b.frame_count; ++i) {
+        const MetalGpuSample sample = b.frames[i].sample.load(std::memory_order_relaxed);
+        const uint32_t age = out->frame_serial - sample.serial;
+        if (age > 0 && age < best_age && sample.serial && sample.ms >= 0.0f) {
+            out->timed_serial = sample.serial;
+            out->gpu_frame_ms = sample.ms;
+            best_age = age;
+        }
+    }
 }
 
 int op_rendering(const s_gpu_backend *gpu, uint32_t *out_width, uint32_t *out_height)
@@ -726,6 +741,7 @@ gpu_result op_frame_begin(s_gpu_backend *gpu)
     }
     b.command_buffer.label = @"halo3 frame";
     frame.serial = ++b.frame_serial;
+    b.pipeline_wait_ns = 0;
     frame.failed.store(0, std::memory_order_relaxed);
     b.drawable_presented = 0;
     b.recording = 1;
@@ -790,29 +806,39 @@ gpu_result op_frame_end(s_gpu_backend *gpu, uint32_t wait)
     b.upload_encoder = nil;
     b.upload_command_buffer = nil;
     id<MTLCommandBuffer> commands = b.command_buffer;
+    id<MTLCommandBuffer> scene = b.scene, scene_uploads = b.scene_uploads;
+    b.scene = b.scene_uploads = nil;
     metal_schedule_present(b, commands); // when present was not called inside the frame (the frontend's order)
     const uint64_t serial = frame->serial;
     [commands encodeSignalEvent:b.frame_event value:serial];
     MetalBackend *backend = &b;
     MetalFrameHistory *history = b.history;
     [commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
-        double ms = (done.GPUEndTime - done.GPUStartTime) * 1000.0;
-        bool failed = done.status == MTLCommandBufferStatusError;
-        if (uploads != nil) {
-            if (uploads.status == MTLCommandBufferStatusCompleted)
-                ms += (uploads.GPUEndTime - uploads.GPUStartTime) * 1000.0;
-            failed = failed || uploads.status == MTLCommandBufferStatusError;
+        // The GPU can overlap adjacent command buffers. Count the union of their time spans,
+        // excluding both the CPU wait for a drawable and any double-counted overlap.
+        double ms = 0.0, until = 0.0;
+        bool failed = false;
+        for (id<MTLCommandBuffer> part : { scene_uploads, scene, uploads, done }) {
+            if (part == nil)
+                continue;
+            failed = failed || part.status == MTLCommandBufferStatusError;
+            const double start = std::max(until, part.GPUStartTime);
+            const double end = part.GPUEndTime;
+            if (end > start)
+                ms += (end - start) * 1000.0;
+            until = std::max(until, end);
         }
         if (failed) {
             frame->failed.store(1, std::memory_order_release);
-            NSError *error = done.error != nil ? done.error : uploads.error;
+            NSError *error = done.error ?: uploads.error ?: scene.error ?: scene_uploads.error;
             metal_log(*backend, "metal: frame %llu failed: %s", (unsigned long long)serial,
                       error != nil ? error.localizedDescription.UTF8String : "unknown error");
             if (backend->frame_event.signaledValue < serial)
                 backend->frame_event.signaledValue = serial; // the GPU may not reach its signal: release waiters
         }
         const float gpu_ms = ms > 0.0 ? (float)ms : -1.0f;
-        frame->gpu_ms.store(gpu_ms, std::memory_order_relaxed);
+        if (!failed)
+            frame->sample.store({(uint32_t)serial, gpu_ms}, std::memory_order_relaxed);
         if (gpu_ms >= 0.0f) {
             s_metal_frame_timings &t = backend->timings;
             t.gpu_frame_ms = gpu_ms;
@@ -842,6 +868,7 @@ gpu_result op_frame_end(s_gpu_backend *gpu, uint32_t wait)
     if (MetalFrameHistory *h = b.history) {
         MetalFrameRecord &r = h->at(serial);
         r.record_ms = t.cpu_record_ms;
+        r.pipeline_wait_ms = (float)((double)b.pipeline_wait_ns * 1e-6);
         if (h->acquire_pending >= 0.0f) {
             r.acquire_ms = h->acquire_pending;
             h->acquire_pending = -1.0f;
@@ -918,7 +945,26 @@ gpu_result op_swapchain_acquire(s_gpu_backend *gpu, uint32_t *index)
     MetalBackend &b = state(gpu);
     if (!b.layer)
         return k_gpu_surface_lost;
-    // the frontend acquires after recording the frame, right before the blit: the latest point (no wait before it)
+    // The frontend has recorded the whole scene, including the display gamma pass. Let the GPU
+    // execute it while nextDrawable waits. The final blit reads a tracked texture on the same queue.
+    // Only the last command buffer signals frame completion and releases the slot's resources.
+    if (b.early_submit && b.recording && b.scene == nil && b.command_buffer != nil && b.drawable == nil) {
+        id<MTLCommandBuffer> tail = [b.queue commandBufferWithDescriptor:b.command_buffer_descriptor];
+        if (tail != nil) {
+            metal_commands_finish_scene(b);
+            if (b.upload_encoder != nil) {
+                [b.upload_encoder endEncoding];
+                b.scene_uploads = b.upload_command_buffer;
+                [b.scene_uploads commit];
+                b.upload_encoder = nil;
+                b.upload_command_buffer = nil;
+            }
+            b.scene = b.command_buffer;
+            [b.scene commit];
+            b.command_buffer = tail;
+            tail.label = @"halo3 scanout";
+        }
+    }
     metal_present_fit_drawable(b); // a window resize put the backing pixels back: the render size again
     const uint64_t asked = b.history != nullptr ? metal_now_ns() : 0;
     b.drawable = [b.layer nextDrawable];
@@ -1099,6 +1145,8 @@ extern "C" gpu_result metal_gpu_backend_create(const s_gpu_backend_create_info *
     b.stats_log = stats != nullptr && stats[0] != '\0' && stats[0] != '0' ? 1u : 0u;
     b.history = history_create(b, b.stats_log != 0);
     b.pacing = 1;
+    const char *early = getenv("HALO3_METAL_EARLY_SUBMIT");
+    b.early_submit = early && !strcmp(early, "1");
     b.display_hz = 60;
     b.display_sync = -1;
 

@@ -326,6 +326,9 @@ uint32_t shader_pack_module_count(const s_shader_pack *pack);
 #if defined(HALO3_NATIVE_METAL)
 /* Key used by the Metal source archive, independent of module ordering. */
 uint64_t shader_pack_module_hash(const s_shader_pack *pack, uint32_t index);
+/* Exclusive pack access during setup. Code passed to visit is valid only until it returns. */
+int shader_pack_inspect_module(s_shader_pack *pack, uint32_t index,
+                               void (*visit)(const uint32_t *, size_t, void *), void *context);
 #endif
 uint32_t shader_pack_shader_count(const s_shader_pack *pack);
 uint32_t shader_pack_explicit_count(const s_shader_pack *pack);

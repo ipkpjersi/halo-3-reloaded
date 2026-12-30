@@ -1,6 +1,7 @@
 """Check, prepare or explicitly run a local Apple silicon Metal test."""
 import argparse
 import csv
+import hashlib
 import os
 from pathlib import Path
 import platform
@@ -29,12 +30,53 @@ def disc_path(requested):
     raise ValueError("Supply the extracted disc folder after 'prepare' or set HALO3_DISC.")
 
 
+def library_path(archive):
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    return TEST / "cache" / f"xenos-safe-{digest}"
+
+
+def precompile(env):
+    """Optional local build with the Xcode Metal toolchain. Keep the MSL path for variants."""
+    shaders = TEST / "data/shaders"
+    archive = shaders / "halo3_xenos.msl.pack"
+    pack = shaders / "halo3_shaders_metal.pack"
+    if not archive.is_file() or not pack.is_file():
+        raise ValueError("Run 'prepare' before precompiling Metal shaders.")
+    target = library_path(archive)
+    if (target / "000000.metallib").is_file():
+        print("Matching Metal libraries already present.")
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        check_archive = Path(tmp) / "check.msl.pack"
+        output = Path(tmp) / "libraries"
+        subprocess.run([sys.executable, ROOT / "port/tools/metal/shaders.py", "--pack", pack,
+                        "--msl-archive", check_archive, "--library-dir", output,
+                        "--cache", BUILD / "tools/metal-cache", "--progress", "-j", "1"],
+                       check=True, cwd=ROOT, env=env)
+        if library_path(check_archive) != target:
+            raise ValueError("Shader sources differ from the prepared archive. Run 'prepare' again.")
+        os.replace(output, target)
+    print("Prepared local Metal libraries.", flush=True)
+
+
 def environment():
     # Ignore launch overrides, including any pack, renderer or profile from another build.
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("HALO3_") and k not in ("CLEAN", "OUT_DIR", "FORCE")}
     env.update(HALO3_DATA=str(TEST / "data"), HALO3_CONFIG=str(TEST / "data/halo3.ini"),
                HALO3_METAL_CACHE_DIR=str(TEST / "cache"), HALO3_RENDERER_FALLBACK="0")
+    # Replay known keys ahead of time. A timing run must include every draw, even on a cache miss.
+    env.update(HALO3_SKIP_INTRO="1", HALO3_LIVE_SERVER="", HALO3_LAN="0",
+               HALO3_METAL_PIPELINE_THREADS="1", HALO3_METAL_KEY_PREWARM="1",
+               HALO3_METAL_ASYNC_PIPELINES="0", HALO3_METAL_WARM_CACHE="0",
+               HALO3_METAL_EARLY_SUBMIT="1")
+    archive = TEST / "data/shaders/halo3_xenos.msl.pack"
+    if archive.is_file():
+        library = library_path(archive)
+        if (library / "000000.metallib").is_file():
+            env["HALO3_METAL_PRECOMPILED"] = str(library)
+            env["HALO3_METAL_SEED"] = "1"
     if os.environ.get("HALO3_DLC"):
         env["HALO3_DLC"] = str(Path(os.environ["HALO3_DLC"]).expanduser().resolve())
     return env
@@ -104,7 +146,7 @@ def run(env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("check", "prepare", "run"))
+    parser.add_argument("action", choices=("check", "prepare", "precompile", "run"))
     parser.add_argument("disc", nargs="?", help="extracted Halo 3 disc directory for prepare")
     args = parser.parse_args()
     if args.disc and args.action != "prepare":
@@ -116,7 +158,9 @@ def main():
         check(env)
     elif args.action == "prepare":
         prepare(env, args.disc)
-    else:
+    elif args.action == "precompile":
+        precompile(env)
+    elif args.action == "run":
         run(env)
 
 

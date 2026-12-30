@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Translate a Xenos SPIR-V shader pack (H3SP v3, ABI 5) to Metal Shading Language and, optionally, a metallib.
 
-Outputs (pick one):
+Outputs:
   --msl-archive FILE   H3MS archive of per-module MSL source (what first-run setup produces; the game compiles
                        functions lazily with -[MTLDevice newLibraryWithSource:]). The macOS launcher writes the
                        same format natively (port/packaging/macos/launcher_macos.m); keep both in sync.
   --output FILE        offline metallib (developer/CI path; needs the Xcode Metal toolchain: xcrun metal).
+  --library-dir DIR    separate small metallibs for local tests (needs the Xcode Metal toolchain).
   --msl-only DIR       loose <function>.metal files for inspection.
 Every module function is named h3_module_<16 hex digits> = (hash_hi << 32 | hash_lo) of its pack record, which is
 what port/sdk/d3d/metal_*.mm look up.
@@ -61,7 +62,7 @@ HELPERS = ("depth_gather", "depth_pack", "display_gamma", "edram_7e3", "edram_de
 # Keep identical to kSpirvCrossFlags in port/packaging/macos/launcher_macos.m.
 SPIRV_CROSS_FLAGS = ("--msl", "--msl-version", "30000", "--msl-argument-buffers", "--msl-argument-buffer-tier", "1",
                      "--msl-decoration-binding", "--msl-force-active-argument-buffer-resources")
-METAL_FLAGS = ("-std=metal3.0", "-mmacosx-version-min=13.0", "-fpreserve-invariance")
+METAL_FLAGS = ("-std=metal3.0", "-mmacosx-version-min=13.0", "-fpreserve-invariance", "-fno-fast-math")
 CACHE_TAG = "msl3"  # bump when flags or post-processing change
 # Archive content revision (header reserved[0]): 3 = the tessellation-evaluation modules are included. The launcher
 # re-translates an older archive before launching (launcher_macos.m kMslArchiveRevision).
@@ -154,7 +155,7 @@ def translate(args, job, work):
 
 
 def compile_air(args, src, work):
-    obj = (args.cache or work) / (src.stem + ".air")
+    obj = (args.cache or work) / (src.stem + ".safe.air")
     if obj.is_file() and obj.stat().st_mtime >= src.stat().st_mtime:
         return obj, None
     tmp = work / (src.stem + ".air.tmp")
@@ -261,6 +262,17 @@ def build(args, work):
                 else:
                     air[name] = obj
                 progress("Compiling Metal shaders")
+        if args.library_dir and not failures:
+            # Linking the entire campaign at once can exhaust unified memory on Apple silicon.
+            # Each entry point is self-contained, so bound the linker's working set.
+            parts = work / "parts"
+            parts.mkdir()
+            objects = [str(air[name]) for name in sorted(air)]
+            for start in range(0, len(objects), 64):
+                out = parts / f"{start:06d}.metallib"
+                subprocess.run(["xcrun", "-sdk", "macosx", "metallib", *objects[start:start + 64],
+                                "-o", str(out)], check=True)
+            os.replace(parts, args.library_dir)
         if args.output:
             archive = work / "halo3.metalar"
             objs = [str(air[name]) for name, _ in dict(sources).items() if name in air]
@@ -306,6 +318,7 @@ def build(args, work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--output", type=Path, help="write a metallib (needs xcrun metal)")
+    parser.add_argument("--library-dir", type=Path, help="link small libraries into a new directory")
     parser.add_argument("--msl-archive", type=Path, help="write an H3MS archive of MSL sources")
     parser.add_argument("--msl-only", type=Path, help="write loose .metal sources into a directory")
     parser.add_argument("--validate", action="store_true", help="compile every module with xcrun metal (no metallib)")
@@ -322,10 +335,14 @@ def main():
     args = parser.parse_args()
     if args.module and not args.pack:
         parser.error("--module requires --pack")
-    target = args.output or args.msl_archive or args.msl_only
+    if args.library_dir:
+        if args.output or args.library_dir.exists():
+            parser.error("--library-dir requires a new directory and cannot be combined with --output")
+        args.validate = True
+    target = args.output or args.library_dir or args.msl_archive or args.msl_only
     if not target:
-        parser.error("one of --output, --msl-archive or --msl-only is required")
-    for name in ("output", "msl_archive", "msl_only", "cache", "failures_report"):
+        parser.error("one of --output, --library-dir, --msl-archive or --msl-only is required")
+    for name in ("output", "library_dir", "msl_archive", "msl_only", "cache", "failures_report"):
         if getattr(args, name):
             setattr(args, name, getattr(args, name).resolve())
     if args.cache:
@@ -334,7 +351,7 @@ def main():
     if not args.failures_report and (args.output or args.msl_archive):
         args.failures_report = (args.output or args.msl_archive).with_name(
             (args.output or args.msl_archive).name + ".failures.txt")
-    scratch = (args.output or args.msl_archive or args.msl_only).parent
+    scratch = target.resolve().parent
     scratch.mkdir(parents=True, exist_ok=True)
     args.jobs = max(1, args.jobs)
     spirv_cross = shutil.which(args.spirv_cross)

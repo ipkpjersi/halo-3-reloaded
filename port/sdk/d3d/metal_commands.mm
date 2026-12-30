@@ -10,6 +10,7 @@
 #import <Metal/Metal.h>
 #import <Foundation/Foundation.h>
 #include "metal_bind.h"
+#include "gpu_fastpath.h"
 #include "../../shaders/xenos_spirv_abi.h"
 #include <atomic>
 #include <new>
@@ -142,6 +143,9 @@ struct MetalCommandState {
     MTLIndexType index_type = MTLIndexTypeUInt16;
     RenderCache render;
     ComputeCache computing;
+    bool exporting = false;
+    uint32_t range_count = 0, export_batches = 0, export_barriers = 0;
+    s_gpu_fp_memexport_range ranges[256];
     BlitBatch blit;
     uint32_t encoder_serial = 0;
     MTLRenderPassDescriptor *pass;
@@ -312,8 +316,19 @@ void fence_wait_render(MetalCommandState &c, id<MTLRenderCommandEncoder> encoder
 }
 
 // The frame's compute encoder (a new one waits for the fence).
-id<MTLComputeCommandEncoder> compute_encoder(MetalBackend &b, MetalCommandState &c)
+id<MTLComputeCommandEncoder> compute_encoder(MetalBackend &b, MetalCommandState &c, bool exporting = false)
 {
+    if (b.compute_encoder != nil && c.exporting != exporting)
+        metal_end_encoders(b);
+    if (exporting && b.compute_encoder == nil) {
+        metal_end_encoders(b);
+        b.compute_encoder = [b.command_buffer computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+        if (b.compute_encoder == nil)
+            return nil;
+        c.exporting = true;
+        c.export_batches++;
+        c.computing = ComputeCache{};
+    }
     id<MTLComputeCommandEncoder> encoder = metal_compute_encoder(b);
     if (encoder != nil && encoder != c.computing.encoder) {
         c.computing = ComputeCache{};
@@ -1081,7 +1096,10 @@ bool copy_draw(MetalBackend &b, MetalCommandState &c, MetalImage *source, int32_
     [encoder setRenderPipelineState:pso];
     [encoder setViewport:MTLViewport{ 0, 0, lw, lh, 0, 1 }];
     [encoder setVertexBytes:&params length:sizeof(params) atIndex:0];
-    [encoder setFragmentTexture:source->sampled_texture != nil ? source->sampled_texture : source->texture atIndex:0];
+    // h3_util_copy_depth_fs (key.kind == 2) declares depth2d<float>, which requires the unswizzled depth texture.
+    id<MTLTexture> tex = key.kind == 2u ? source->texture
+                                        : (source->sampled_texture != nil ? source->sampled_texture : source->texture);
+    [encoder setFragmentTexture:tex atIndex:0];
     [encoder setFragmentSamplerState:c.point_sampler atIndex:0];
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
     [encoder endEncoding];
@@ -1690,7 +1708,8 @@ void op_cmd_draw_indexed(s_gpu_backend *gpu, uint32_t index_count, uint32_t inst
                      instanceCount:instance_count baseVertex:vertex_offset baseInstance:first_instance];
 }
 
-void op_cmd_dispatch(s_gpu_backend *gpu, uint32_t groups_x, uint32_t groups_y, uint32_t groups_z)
+void dispatch_groups(s_gpu_backend *gpu, uint32_t groups_x, uint32_t groups_y, uint32_t groups_z,
+                     const s_gpu_fp_memexport_range *ranges, uint32_t count)
 {
     MetalBackend &b = metal(gpu);
     MetalCommandState &c = cstate(b);
@@ -1699,9 +1718,32 @@ void op_cmd_dispatch(s_gpu_backend *gpu, uint32_t groups_x, uint32_t groups_y, u
         return;
     if (b.render_encoder != nil || c.pass_pending)
         op_cmd_end_rendering(gpu);
-    id<MTLComputeCommandEncoder> encoder = compute_encoder(b, c);
+    const bool exporting = ranges && count && count <= 256;
+    id<MTLComputeCommandEncoder> encoder = compute_encoder(b, c, exporting);
     if (encoder == nil)
         return;
+    if (exporting) {
+        // Reuse the frontend's proven export and vertex-fetch byte ranges. The same particle
+        // buffer holds many independent systems. Only overlapping reads/writes need a barrier.
+        bool hazard = c.range_count + count > 256;
+        for (uint32_t i = 0; i < count && !hazard; ++i) {
+            const auto &r = ranges[i];
+            for (uint32_t j = 0; j < c.range_count; ++j) {
+                const auto &pending = c.ranges[j];
+                if ((r.write || pending.write) && r.base < pending.end && pending.base < r.end) {
+                    hazard = true;
+                    break;
+                }
+            }
+        }
+        if (hazard) {
+            [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            c.range_count = 0;
+            c.export_barriers++;
+        }
+        memcpy(c.ranges + c.range_count, ranges, sizeof(*ranges) * count);
+        c.range_count += count;
+    }
     ComputeCache &cc = c.computing;
     if (cc.pso != p->compute) {
         [encoder setComputePipelineState:p->compute];
@@ -1727,9 +1769,16 @@ void op_cmd_dispatch(s_gpu_backend *gpu, uint32_t groups_x, uint32_t groups_y, u
     c.dispatches++;
     [encoder dispatchThreadgroups:MTLSizeMake(groups_x, groups_y, groups_z)
             threadsPerThreadgroup:MTLSizeMake(p->threads, 1, 1)];
-    // memexport writes by address: later encoders wait for them
-    [encoder updateFence:c.fence];
-    c.fence_pending = 1;
+    // An export batch publishes one fence when the encoder closes.
+    if (!exporting) {
+        [encoder updateFence:c.fence];
+        c.fence_pending = 1;
+    }
+}
+
+void op_cmd_dispatch(s_gpu_backend *gpu, uint32_t groups_x, uint32_t groups_y, uint32_t groups_z)
+{
+    dispatch_groups(gpu, groups_x, groups_y, groups_z, nullptr, 0);
 }
 
 // ---- occlusion queries (visibility results) ----
@@ -1894,6 +1943,44 @@ static void capture_frame(MetalBackend &b, MetalCommandState &c)
     (void)c;
 }
 
+extern "C" void metal_dispatch_memexport(s_gpu_backend *gpu, uint32_t groups,
+                                          const s_gpu_fp_memexport_range *ranges, uint32_t count)
+{
+    if (!count || count > 256) {
+        // Unknown spans are isolated from both neighbours.
+        metal_end_encoders(metal(gpu));
+        op_cmd_dispatch(gpu, groups, 1, 1);
+        metal_end_encoders(metal(gpu));
+        return;
+    }
+    dispatch_groups(gpu, groups, 1, 1, ranges, count);
+}
+
+void metal_commands_finish_exports(MetalBackend &b)
+{
+    if (b.command_state == nullptr)
+        return;
+    MetalCommandState &c = cstate(b);
+    if (c.exporting) {
+        [b.compute_encoder updateFence:c.fence];
+        c.fence_pending = 1;
+        c.range_count = 0;
+        c.exporting = false;
+        c.computing = ComputeCache{};
+    }
+}
+
+// End the scene before an optional second command buffer for scanout and readbacks.
+// Buffers read through GPU addresses must be resident by the first commit.
+void metal_commands_finish_scene(MetalBackend &b)
+{
+    MetalCommandState &c = cstate(b);
+    op_cmd_end_rendering(&b.base);
+    c.computing = ComputeCache{};
+    c.blit = BlitBatch{};
+    residency_commit(b, c);
+}
+
 void metal_commands_frame_end(MetalBackend &b, uint32_t)
 {
     MetalCommandState &c = cstate(b);
@@ -1905,6 +1992,9 @@ void metal_commands_frame_end(MetalBackend &b, uint32_t)
     if (b.stats_log && (b.timings.frames + 1) % 120 == 0 && c.tess_draws != 0)
         metal_log(b, "metal: frame %llu: %u tessellated draws, %u patches, %u passes resumed for their factors",
                   (unsigned long long)b.timings.frames + 1, c.tess_draws, c.tess_patches, c.tess_resumed);
+    if (b.stats_log && (b.timings.frames + 1) % 120 == 0)
+        metal_log(b, "metal: %u export batches, %u intra-batch barriers", c.export_batches, c.export_barriers);
+    c.export_batches = c.export_barriers = 0;
     c.passes = c.passes_skipped = c.draws = c.draws_skipped = c.dispatches = c.blits = 0;
     c.tess_draws = c.tess_patches = c.tess_resumed = 0;
     capture_frame(b, c);
@@ -1913,6 +2003,16 @@ void metal_commands_frame_end(MetalBackend &b, uint32_t)
         occlusion_suspend(b, c);
     b.occlusion_active = 0;
     residency_commit(b, c);
+}
+
+id<MTLComputeCommandEncoder> metal_commands_helper_compute_encoder(MetalBackend &b)
+{
+    MetalCommandState &c = cstate(b);
+    end_rendering_for_transfer(b, c);
+    id<MTLComputeCommandEncoder> encoder = compute_encoder(b, c);
+    if (encoder != nil)
+        c.computing.pso = nil; // helper passes bind their own pipeline; force cmd_dispatch to rebind
+    return encoder;
 }
 
 void metal_commands_shutdown(MetalBackend &b)

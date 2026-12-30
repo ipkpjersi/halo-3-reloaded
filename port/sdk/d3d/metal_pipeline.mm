@@ -3,7 +3,7 @@
 // universal Xenos layout, render / compute pipeline states from s_gpu_graphics_state (cached by what Metal bakes into
 // them), the argument buffer layout of every function (metal_bind.h) and an MTLBinaryArchive pipeline cache.
 //
-// Performance: pipelines are built on first use (the frontend's prewarm is off on Metal); a render pipeline
+// Performance: Metal prewarms recorded keys and optional portable seeds. Unseen keys build on demand. A render pipeline
 // state is shared by every s_gpu_graphics_state that differs only in what an encoder sets (depth / stencil / cull /
 // bias / stencil reference / blend constants).
 //   - No compile on the draw thread: MSL libraries, function specializations and render pipeline states are built by
@@ -99,7 +99,7 @@ struct ArchiveFile {
     const char *name = nullptr;
     NSURL *url;
     id<MTLBinaryArchive> lookup, record;
-    NSMutableArray *added;              // the descriptors added this run (re-added when the record is rebuilt)
+    NSMutableArray *added;              // the descriptors added this run (re-added when the record is rebuilt, including hits)
     uint32_t recorded = 0, serialized = 0, dropped = 0, rebuilt = 0;
 };
 
@@ -148,6 +148,7 @@ struct MetalPipelineState {
     // prebuilt libraries: HALO3_METAL_LIBRARY first (explicit), then the others after the source archive
     uint32_t libraries_searched = 0;
     id<MTLLibrary> explicit_library;
+    NSMutableDictionary<NSString *, id<MTLLibrary>> *compiled;
     NSSet<NSString *> *explicit_names;
     NSMutableArray<id<MTLLibrary>> *libraries;
     NSMutableArray<NSSet<NSString *> *> *library_names;
@@ -386,6 +387,25 @@ void find_libraries(MetalBackend &b, MetalPipelineState &s)
         return;
     s.libraries_searched = 1;
     add_library(b, s, env_path("HALO3_METAL_LIBRARY"), true);
+    // The test runner validates these libraries against the exact MSL archive. Use the archive for
+    // stage metadata and variant source so initial registration can stay lazy.
+    if (NSString *dir = env_path("HALO3_METAL_PRECOMPILED")) {
+        s.compiled = [NSMutableDictionary dictionary];
+        for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
+            if (![file.pathExtension isEqualToString:@"metallib"])
+                continue;
+            NSURL *url = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:file]];
+            NSError *error = nil;
+            id<MTLLibrary> library = [b.device newLibraryWithURL:url error:&error];
+            if (library == nil) {
+                metal_log_error(b, file.UTF8String, error);
+                continue;
+            }
+            for (NSString *name in library.functionNames)
+                s.compiled[name] = library;
+        }
+        metal_log(b, "metal: %lu precompiled Xenos functions", (unsigned long)s.compiled.count);
+    }
     add_library(b, s, [data_dir() stringByAppendingPathComponent:@"shaders/halo3_xenos.metallib"], false);
     NSString *resources = NSBundle.mainBundle.resourcePath;
     if (resources != nil)
@@ -403,7 +423,7 @@ id<MTLLibrary> library_for(MetalBackend &b, uint64_t hash, NSString **out_source
     find_libraries(b, s);
     find_sources(b, s);
     auto cached = s.source_libraries.find(hash);
-    id<MTLLibrary> library = cached != s.source_libraries.end() ? cached->second : nil;
+    id<MTLLibrary> library = cached != s.source_libraries.end() ? cached->second : s.compiled[name];
     id<MTLLibrary> explicit_library = [s.explicit_names containsObject:name] ? s.explicit_library : nil;
     NSString *source = explicit_library == nil && library == nil ? archive_source(b, s, hash) : nil;
     id<MTLLibrary> prebuilt = nil;
@@ -869,7 +889,7 @@ void archive_flush(MetalBackend &b, uint32_t min_new)
 
 // A new pipeline's descriptor into an archive (queue: compiles from the system cache; serialized every 64 additions,
 // when the draws' pipelines are done and at shutdown).
-void archive_add(MetalBackend &b, uint32_t which, id descriptor)
+void archive_add(MetalBackend &b, uint32_t which, id descriptor, bool hit)
 {
     MetalPipelineState &s = pstate(b);
     if (s.queue == nullptr || s.archives[which].url == nil)
@@ -881,6 +901,12 @@ void archive_add(MetalBackend &b, uint32_t which, id descriptor)
         @autoreleasepool {
             MetalPipelineState &q = *backend->pipeline_state;
             ArchiveFile &a = q.archives[which];
+            // Remember hits only for recovery if Metal refuses to serialize a grown archive.
+            // Re-recording every known pipeline makes a warm launch rewrite the entire file repeatedly.
+            if (hit) {
+                [a.added addObject:copy];
+                return;
+            }
             if (a.record == nil || !archive_add_one(a.record, copy, nil))
                 return;
             [a.added addObject:copy];
@@ -1423,12 +1449,19 @@ id<MTLRenderPipelineState> build_render(MetalBackend &b, PsoJob &job)
         os_unfair_lock_unlock(&s.lock);
         NSError *error = nil;
         MTLAutoreleasedRenderPipelineReflection reflection = nil;
-        id<MTLRenderPipelineState> pso =
-            reflect ? [b.device newRenderPipelineStateWithDescriptor:d
-                                                             options:MTLPipelineOptionBindingInfo |
-                                                                     MTLPipelineOptionBufferTypeInfo
-                                                          reflection:&reflection error:&error]
-                    : [b.device newRenderPipelineStateWithDescriptor:d error:&error];
+        const MTLPipelineOption options = reflect ? MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo
+                                                  : MTLPipelineOptionNone;
+        // Only a successful fail-on-miss lookup is a hit. On any error retry the regular creation path,
+        // including normal interface-variant recovery and reflection.
+        id<MTLRenderPipelineState> pso = nil;
+        if (s.lookups != nil)
+            pso = [b.device newRenderPipelineStateWithDescriptor:d
+                                                         options:options | MTLPipelineOptionFailOnBinaryArchiveMiss
+                                                      reflection:reflect ? &reflection : nullptr error:nil];
+        const bool hit = pso != nil;
+        if (!hit)
+            pso = [b.device newRenderPipelineStateWithDescriptor:d options:options
+                                                      reflection:reflect ? &reflection : nullptr error:&error];
         if (pso != nil) {
             if (reflect) {
                 os_unfair_lock_lock(&s.lock);
@@ -1440,7 +1473,7 @@ id<MTLRenderPipelineState> build_render(MetalBackend &b, PsoJob &job)
             }
             // pipelines without a color-writing fragment stage go to their own archive: Metal may refuse to pack
             // them ("expecting 'fragment' stage"), which must not cost the other archive its pipelines
-            archive_add(b, pipeline_writes_color(key) ? 0u : 1u, d);
+            archive_add(b, pipeline_writes_color(key) ? 0u : 1u, d, hit);
             return pso;
         }
         const uint32_t missing = mismatched_locations(error);
@@ -1470,12 +1503,17 @@ id<MTLComputePipelineState> build_compute(MetalBackend &b, PsoJob &job)
     os_unfair_lock_unlock(&s.lock);
     NSError *error = nil;
     MTLAutoreleasedComputePipelineReflection reflection = nil;
-    id<MTLComputePipelineState> state =
-        [b.device newComputePipelineStateWithDescriptor:d
-                                                options:reflect ? MTLPipelineOptionBindingInfo |
-                                                                      MTLPipelineOptionBufferTypeInfo
-                                                                : MTLPipelineOptionNone
-                                             reflection:reflect ? &reflection : nullptr error:&error];
+    const MTLPipelineOption options = reflect ? MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo
+                                              : MTLPipelineOptionNone;
+    id<MTLComputePipelineState> state = nil;
+    if (s.lookups != nil)
+        state = [b.device newComputePipelineStateWithDescriptor:d
+                                                       options:options | MTLPipelineOptionFailOnBinaryArchiveMiss
+                                                    reflection:reflect ? &reflection : nullptr error:nil];
+    const bool hit = state != nil;
+    if (!hit)
+        state = [b.device newComputePipelineStateWithDescriptor:d options:options
+                                                    reflection:reflect ? &reflection : nullptr error:&error];
     if (state == nil) {
         metal_log(b, "metal: compute pipeline %016llx: %s", (unsigned long long)cs->hash,
                   error != nil ? error.localizedDescription.UTF8String : "unknown error");
@@ -1487,7 +1525,7 @@ id<MTLComputePipelineState> build_compute(MetalBackend &b, PsoJob &job)
             fill_layouts(*cs, reflection.bindings);
         os_unfair_lock_unlock(&s.lock);
     }
-    archive_add(b, 0, d);
+    archive_add(b, 0, d, hit);
     return state;
 }
 
@@ -1675,12 +1713,24 @@ void job_finish_here(MetalBackend &b, MetalPipelineState &s, PsoJob *job)
         dispatch_group_wait(job->done, DISPATCH_TIME_FOREVER);
 }
 
+bool queue_prewarm(MetalBackend &b, MetalPipelineState &s, const PsoKey &key, MetalShaderModule *vs, MetalShaderModule *ps)
+{
+    os_unfair_lock_lock(&s.lock);
+    const bool fresh = s.jobs.find(key) == s.jobs.end();
+    if (fresh) {
+        job_for(b, s, key, vs, ps, false, true);
+        s.prewarm_queued++;
+    }
+    os_unfair_lock_unlock(&s.lock);
+    return fresh;
+}
+
 // The background work queued at start (behind every draw's request; HALO3_METAL_KEY_PREWARM=0: none): the compute
 // pipelines of the archive's kernels (a dispatch always waits for its pipeline), the pipelines of the key list (the
 // last runs' pipelines), then the libraries of the archive's vertex modules (shared by many pipelines).
 void prewarm_start(MetalBackend &b, MetalPipelineState &s)
 {
-    if (!s.key_prewarm || s.queue == nullptr)
+    if (s.queue == nullptr)
         return;
     std::vector<PsoKey> keys = keys_read(s);
     if (!keys.empty()) {
@@ -1693,6 +1743,9 @@ void prewarm_start(MetalBackend &b, MetalPipelineState &s)
             delete listed;
         });
     }
+    // The appender must also know old keys when prewarming is disabled.
+    if (!s.key_prewarm)
+        return;
     std::vector<uint64_t> kernels, vertex;
     os_unfair_lock_lock(&s.lock);
     for (uint32_t i = 0; i < s.archive_count; i++) {
@@ -1706,22 +1759,12 @@ void prewarm_start(MetalBackend &b, MetalPipelineState &s)
     os_unfair_lock_unlock(&s.lock);
     s.prewarm_started_ns = metal_now_ns();
     uint32_t queued = 0, modules = 0;
-    auto queue = [&](const PsoKey &key, MetalShaderModule *vs, MetalShaderModule *ps) {
-        os_unfair_lock_lock(&s.lock);
-        const bool fresh = s.jobs.find(key) == s.jobs.end();
-        if (fresh) {
-            job_for(b, s, key, vs, ps, false, true);
-            s.prewarm_queued++;
-        }
-        os_unfair_lock_unlock(&s.lock);
-        return fresh;
-    };
     for (uint64_t hash : kernels) {
         if (MetalShaderModule *cs = module_for_hash(b, hash)) {
             PsoKey key = {};
             key.vertex = hash;
             key.topology_class = k_compute_key;
-            queued += queue(key, cs, nullptr) ? 1u : 0u;
+            queued += queue_prewarm(b, s, key, cs, nullptr) ? 1u : 0u;
         }
     }
     for (const PsoKey &key : keys) {
@@ -1731,14 +1774,14 @@ void prewarm_start(MetalBackend &b, MetalPipelineState &s)
         MetalShaderModule *ps = key.fragment != 0 ? module_for_hash(b, key.fragment) : nullptr;
         if (vs == nullptr || (key.fragment != 0 && ps == nullptr))
             continue;
-        queued += queue(key, vs, ps) ? 1u : 0u;
+        queued += queue_prewarm(b, s, key, vs, ps) ? 1u : 0u;
     }
     for (uint64_t hash : vertex) {
         if (MetalShaderModule *vs = module_for_hash(b, hash)) {
             PsoKey key = {};
             key.vertex = hash;
             key.topology_class = k_module_key;
-            modules += queue(key, vs, nullptr) ? 1u : 0u;
+            modules += queue_prewarm(b, s, key, vs, nullptr) ? 1u : 0u;
         }
     }
     metal_log(b, "metal: prewarming %u pipelines (%zu listed in %s, %zu kernels) and %u vertex libraries in the "
@@ -1813,6 +1856,7 @@ bool job_wait(MetalBackend &b, MetalPipelineState &s, PsoJob *job)
     }
     const uint64_t waited = metal_now_ns() - started;
     s.budget_used_ns += waited; // the draw thread's own
+    b.pipeline_wait_ns += waited;
     const bool done = job->state.load(std::memory_order_acquire) >= k_job_ready;
     os_unfair_lock_lock(&s.lock);
     s.waited++;
@@ -1910,7 +1954,10 @@ gpu_pipeline_handle op_compute_pipeline_create_handle(s_gpu_backend *gpu, gpu_sh
     os_unfair_lock_lock(&s.lock);
     PsoJob *job = job_for(b, s, key, cs, nullptr, true, false);
     os_unfair_lock_unlock(&s.lock);
+    const uint64_t started = b.history ? metal_now_ns() : 0;
     job_finish_here(b, s, job);
+    if (started)
+        b.pipeline_wait_ns += metal_now_ns() - started;
     if (job->state.load(std::memory_order_acquire) != k_job_ready)
         return GPU_NULL_HANDLE;
     MetalPipelineHandle *h = new (std::nothrow) MetalPipelineHandle{};
@@ -2032,6 +2079,28 @@ void op_graphics_state_static_key(const s_gpu_backend *, const s_gpu_graphics_st
 }
 
 } // namespace
+
+// Portable records have already been resolved against this shader pack and the device's attachment formats.
+// Only share fully matching render states with runtime draws. Missing records still use the usual demand path.
+extern "C" int metal_seed_pipeline(s_gpu_backend *gpu, uint64_t vertex, uint64_t fragment,
+                                   const s_gpu_graphics_state *state)
+{
+    MetalBackend &b = metal(gpu);
+    MetalPipelineState &s = pstate(b);
+    if (!s.key_prewarm || s.queue == nullptr)
+        return 0;
+    MetalShaderModule *vs = module_for_hash(b, vertex);
+    MetalShaderModule *ps = fragment ? module_for_hash(b, fragment) : nullptr;
+    if (!vs || vs->type != MTLFunctionTypeVertex || (fragment && (!ps || ps->type != MTLFunctionTypeFragment)))
+        return 0;
+    PsoKey key = {};
+    key.vertex = vertex;
+    key.fragment = fragment;
+    key.alpha_test = ps && state->fragcoord_offset[0] != 0;
+    pso_key(b, *state, key);
+    return queue_prewarm(b, s, key, vs, ps);
+}
+
 
 void metal_pipeline_fill_ops(s_gpu_backend_ops &o)
 {

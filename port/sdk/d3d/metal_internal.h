@@ -217,7 +217,7 @@ struct MetalViewEntry {
 // One entry of the gpu_sampler table.
 struct MetalSamplerEntry {
     id<MTLSamplerState> sampler; // created with supportArgumentBuffers = YES (sampler.gpuResourceID is valid)
-    float mip_lod_bias;          // s_gpu_sampler_desc.mip_lod_bias: Metal samplers have none; shaders may apply it
+    float mip_lod_bias;          // s_gpu_sampler_desc.mip_lod_bias: applied by the sampler on macOS 26+
 };
 
 // s_gpu_image.
@@ -227,13 +227,14 @@ struct MetalImage {
     MetalFormatInfo format;     // metal_format_info(desc.format)
     gpu_view view;              // image_view: own type, desc.swizzle (+ swap_rb)
     id<MTLTexture> view_texture;
-    gpu_view sampled_view;      // image_sampled_view: == view, except depth images: the depth aspect (no swizzle)
+    gpu_view sampled_view;      // image_sampled_view: == view, except depth images: depth aspect with RRRR swizzle
     id<MTLTexture> sampled_texture;
     gpu_view array_view;        // image_array_view: a 2D array view of a 2D image (made on first use)
     id<MTLTexture> array_texture;
     gpu_view swizzled_view;     // image_swizzled_view: the one other swizzle allowed (made on first use)
     uint32_t swizzled_swizzle;  // its GPU_SWIZZLE
     id<MTLTexture> swizzled_texture;
+    uint32_t mip0_uploaded;     // nonzero once mip level 0 has been uploaded directly (not synthesized from mip 1)
 };
 
 // s_gpu_render_target.
@@ -299,6 +300,13 @@ struct MetalRing {
     size_t used = 0;                    // bytes handed out since the reset (statistics)
 };
 
+// A slot can be reused before its completion handler runs. Publish the original
+// serial and duration together so an old completion cannot time the new frame.
+struct MetalGpuSample {
+    uint32_t serial;
+    float ms;
+};
+
 // One frame slot of the ring.
 struct MetalFrame {
     id<MTLCommandBuffer> submitted;     // the last frame command buffer committed from this slot (nil: none)
@@ -307,7 +315,7 @@ struct MetalFrame {
     std::atomic<uint32_t> failed{0};    // the slot's command buffer ended in error (completion handler)
     MetalRing upload;                   // metal_upload_alloc
     MetalRing staging;                  // metal_staging_alloc (in-frame image uploads)
-    std::atomic<float> gpu_ms{-1.0f};   // GPU time of the slot's last frame (uploads + frame), < 0 unknown
+    std::atomic<MetalGpuSample> sample{MetalGpuSample{0, -1.0f}};
 };
 
 // Per-frame timings (CPU from clock_gettime_nsec_np(CLOCK_UPTIME_RAW), GPU from GPUStartTime / GPUEndTime).
@@ -355,6 +363,8 @@ struct MetalBackend {
     MTLCommandBufferDescriptor *command_buffer_descriptor; // retainedReferences NO (reused for every frame)
     void *autorelease_pool;             // objc_autoreleasePoolPush of the frame being recorded
     id<MTLCommandBuffer> command_buffer;// the frame being recorded (nil outside a frame)
+    id<MTLCommandBuffer> scene, scene_uploads; // submitted before waiting on the compositor
+    bool early_submit = false;
     id<MTLCommandBuffer> upload_command_buffer; // the frame's uploads, committed before command_buffer (lazily made)
     id<MTLBlitCommandEncoder> upload_encoder;   // its one blit encoder (metal_upload_blit_encoder)
     // encoders of command_buffer: at most one open (metal_end_encoders closes it)
@@ -374,6 +384,7 @@ struct MetalBackend {
     s_metal_frame_timings timings;      // metal_gpu_frame_timings (gpu fields written by completion handlers)
     uint64_t frame_begun_ns;            // CPU time of the last frame_begin (after its wait)
     uint64_t previous_begin_ns;         // CPU time of the frame_begin before it
+    uint64_t pipeline_wait_ns = 0;     // recording thread only, reset at frame begin
     uint32_t stats_log;                 // HALO3_METAL_STATS: log the timings every 120 frames
     MetalFrameHistory *history;         // frame-time distribution / CSV (HALO3_METAL_STATS, _STATS_FILE; else NULL)
     std::atomic<uint32_t> pipelines_created{0}; // gpu_pipelines_created (metal_pipeline.mm increments)
@@ -491,8 +502,14 @@ id<MTLLibrary> metal_fallback_library(MetalBackend &b);
 void metal_commands_fill_ops(s_gpu_backend_ops &ops);
 void metal_commands_frame_begin(MetalBackend &b, uint32_t slot); // after the slot's wait + retire,
                                                                  // before its command buffer is made (pools, queries)
+void metal_commands_finish_exports(MetalBackend &b);
+void metal_commands_finish_scene(MetalBackend &b);
 void metal_commands_frame_end(MetalBackend &b, uint32_t slot);   // before encoders end and commit
 void metal_commands_shutdown(MetalBackend &b);               // free command_state (destroy)
+// For metal_present.mm's helper compute passes: ends any open / pending render pass via cmd_end_rendering,
+// returns the frame's compute encoder (waiting on any pending memexport fence), and invalidates the cached
+// Xenos compute PSO so the next cmd_dispatch rebinds its pipeline.
+id<MTLComputeCommandEncoder> metal_commands_helper_compute_encoder(MetalBackend &b);
 
 // metal_present.mm. Fills: cmd_reinterpret_7e3, cmd_convert_pwl, cmd_downscale_image, cmd_pack_depth_stencil,
 // cmd_apply_display_gamma, cmd_scale_image_rect, cmd_blit_to_swapchain; may override surface_create,

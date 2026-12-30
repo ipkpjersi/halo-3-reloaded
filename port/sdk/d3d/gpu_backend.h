@@ -883,6 +883,13 @@ gpu_result gpu_backend_create(uint32_t kind, const struct s_gpu_backend_create_i
 /* The backends' own creators (gpu_backend.cpp's registry). */
 #if defined(HALO3_NATIVE_METAL)
 int metal_shader_archive_matches(uint32_t table_crc);
+struct s_gpu_fp_memexport_range;
+void metal_dispatch_memexport(s_gpu_backend *gpu, uint32_t groups,
+                              const struct s_gpu_fp_memexport_range *ranges, uint32_t count);
+uint32_t metal_cmd_antialias(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination,
+                              s_gpu_image *edges, s_gpu_image *weights, s_gpu_buffer *params,
+                              uint32_t offset, uint32_t width, uint32_t height);
+int metal_seed_pipeline(s_gpu_backend *gpu, uint64_t vertex, uint64_t fragment, const struct s_gpu_graphics_state *state);
 gpu_result metal_gpu_backend_create(const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
 #endif
 gpu_result vulkan_gpu_backend_create(const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);

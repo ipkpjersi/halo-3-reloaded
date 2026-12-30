@@ -2,6 +2,7 @@
 // their views, samplers, offscreen render targets, format_storage / format_blendable_filterable.
 #import <Metal/Metal.h>
 #import <Foundation/Foundation.h>
+#include <objc/message.h>
 #include "metal_internal.h"
 #include <new>
 #include <stdlib.h>
@@ -130,7 +131,7 @@ template <class Key> struct BytesEqual {
 
 struct MetalStateCaches {
     os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
-    // s_gpu_sampler_desc with mip_lod_bias 0 (and compare_op 0 when compare is off): 4-byte fields, no padding
+    // normalized s_gpu_sampler_desc matching the effective MTLSamplerDescriptor: 4-byte fields, no padding
     std::unordered_map<s_gpu_sampler_desc, id<MTLSamplerState>, BytesHash<s_gpu_sampler_desc>,
                        BytesEqual<s_gpu_sampler_desc>> samplers;
     std::unordered_map<DepthStencilKey, id<MTLDepthStencilState>, BytesHash<DepthStencilKey>,
@@ -292,7 +293,7 @@ void audit_upload(uint64_t bytes)
     os_unfair_lock_unlock(&a.lock);
 }
 
-void audit_sampler(MetalBackend &b, const s_gpu_sampler_desc &d, MTLSamplerDescriptor *made)
+void audit_sampler(MetalBackend &b, const s_gpu_sampler_desc &d, MTLSamplerDescriptor *made, float effective_bias)
 {
     if (!audit_enabled())
         return;
@@ -304,11 +305,12 @@ void audit_sampler(MetalBackend &b, const s_gpu_sampler_desc &d, MTLSamplerDescr
     os_unfair_lock_unlock(&a.lock);
     if (made != nil)
         metal_log(b,
-                  "metal audit: sampler mag %u min %u mip %u addr %u/%u/%u aniso %.1f -> %lu lod %.2f..%.2f -> "
-                  "%.2f..%.2f bias %.2f compare %u/%u border %u",
-                  d.mag_filter, d.min_filter, d.mipmap_mode, d.address_u, d.address_v, d.address_w, d.max_anisotropy,
-                  (unsigned long)made.maxAnisotropy, d.min_lod, d.max_lod, made.lodMinClamp, made.lodMaxClamp,
-                  d.mip_lod_bias, d.compare_enable, d.compare_op, d.border_color);
+                  "metal audit: sampler mag %u min %u mip %u -> %lu addr %u/%u/%u aniso %.1f -> %lu lod %.2f..%.2f -> "
+                  "%.2f..%.2f bias %.2f -> %.2f compare %u/%u border %u",
+                  d.mag_filter, d.min_filter, d.mipmap_mode, (unsigned long)made.mipFilter, d.address_u, d.address_v,
+                  d.address_w, d.max_anisotropy, (unsigned long)made.maxAnisotropy, d.min_lod, d.max_lod,
+                  made.lodMinClamp, made.lodMaxClamp, d.mip_lod_bias, effective_bias, d.compare_enable, d.compare_op,
+                  d.border_color);
 }
 
 } // namespace
@@ -613,10 +615,21 @@ MetalImage *image_create(MetalBackend &b, const s_gpu_image_desc &in)
                                 : make_view(*image, texture.textureType, all_slices(texture),
                                             metal_swizzle(desc.swizzle, format.flags));
     image->view = add_view(b, image->view_texture, image);
-    // a depth / stencil image is sampled as its depth (depth2d reads Depth32Float_Stencil8's depth)
-    image->sampled_texture = image->view_texture;
-    image->sampled_view = image->view;
-    if (image->view == GPU_NULL_HANDLE) {
+    // Depth / stencil resolves are sampled by Xenos shaders through texture2d<float> (which returns R001 without a
+    // swizzle); Xenos k_24_8 / k_24_8_FLOAT replicate depth across RGBA (matching Vulkan / D3D12 / GL's RRRR view).
+    if (depth && (desc.usage & k_gpu_image_sampled) != 0) {
+        const MTLTextureSwizzleChannels depth_swizzle = MTLTextureSwizzleChannelsMake(
+            MTLTextureSwizzleRed, MTLTextureSwizzleRed, MTLTextureSwizzleRed, MTLTextureSwizzleRed);
+        id<MTLTexture> sampled = make_view(*image, texture.textureType, all_slices(texture), depth_swizzle);
+        image->sampled_texture = sampled != nil ? sampled : image->view_texture;
+        image->sampled_view = image->sampled_texture != image->view_texture
+                                  ? add_view(b, image->sampled_texture, image)
+                                  : image->view;
+    } else {
+        image->sampled_texture = image->view_texture;
+        image->sampled_view = image->view;
+    }
+    if (image->view == GPU_NULL_HANDLE || image->sampled_view == GPU_NULL_HANDLE) {
         metal_log(b, "metal: no view of a %s image", gpu_format_name(desc.format));
         image_delete(b, image);
         return nullptr;
@@ -669,8 +682,14 @@ gpu_view op_image_array_view(s_gpu_backend *gpu, s_gpu_image *handle)
     if (image.texture.textureType != MTLTextureType2D)
         return image.view; // already an array (or a 3D / cube image: its own view)
     if (image.array_view == GPU_NULL_HANDLE) {
-        image.array_texture = make_view(image, MTLTextureType2DArray, NSMakeRange(0, 1),
-                                        metal_swizzle(image.desc.swizzle, image.format.flags));
+        const bool depth = (image.format.flags & k_metal_format_depth) != 0;
+        const MTLTextureSwizzleChannels swizzle =
+            depth ? MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed, MTLTextureSwizzleRed,
+                                                  MTLTextureSwizzleRed, MTLTextureSwizzleRed)
+                  : metal_swizzle(image.desc.swizzle, image.format.flags);
+        image.array_texture = make_view(image, MTLTextureType2DArray, NSMakeRange(0, 1), swizzle);
+        if (image.array_texture == nil && depth)
+            image.array_texture = make_view(image, MTLTextureType2DArray, NSMakeRange(0, 1), metal_swizzle(0, 0));
         image.array_view = add_view(b, image.array_texture, &image);
     }
     return image.array_view;
@@ -690,7 +709,7 @@ gpu_view op_image_swizzled_view(s_gpu_backend *gpu, s_gpu_image *handle, uint32_
         return GPU_NULL_HANDLE;
     }
     if ((image.format.flags & k_metal_format_depth) != 0)
-        return image.view;
+        return image.sampled_view;
     // same pixel format, another swizzle: no PixelFormatView needed
     image.swizzled_texture = make_view(image, image.texture.textureType, all_slices(image.texture),
                                        metal_swizzle(swizzle, image.format.flags));
@@ -701,19 +720,153 @@ gpu_view op_image_swizzled_view(s_gpu_backend *gpu, s_gpu_image *handle, uint32_
 
 // One copy of image_upload: a level and slice (a layer or cube face; 3D: the whole depth) of the image.
 struct UploadJob {
-    const uint8_t *source;     // the bytes in data
+    const uint8_t *source;     // the bytes in data (for synthesized mip 0: mip 1's source bytes)
     uint32_t source_row;       // bytes between rows of blocks in data
     uint32_t source_image;     // bytes between depth slices in data
     uint32_t row, image;       // the same in the staging copy (rgb32: expanded to 16-byte texels)
     size_t bytes;              // of the staging copy
     uint32_t blocks_w, blocks_h;
     uint32_t level, slice;
-    uint32_t width, height, depth; // texels
+    uint32_t width, height, depth; // texels (destination)
+    uint32_t src_width, src_height, src_depth; // nonzero when synthesized by exact 2x upsampling from mip 1
 };
 
-// Copies a job's bytes into staging memory (expanding 12-byte texels to 16 with alpha 1 when asked).
-void write_job(const UploadJob &j, uint8_t *out, bool expand, uint32_t one)
+bool can_upsample_mip(const MetalFormatInfo &f)
 {
+    if (f.block_width == 1 && f.block_height == 1)
+        return f.source_bytes != 0 && f.bytes_per_block != 0;
+    if (f.block_width != 4 || f.block_height != 4)
+        return false;
+    switch (f.pixel) {
+    case MTLPixelFormatBC1_RGBA:
+    case MTLPixelFormatBC1_RGBA_sRGB:
+    case MTLPixelFormatBC2_RGBA:
+    case MTLPixelFormatBC2_RGBA_sRGB:
+    case MTLPixelFormatBC3_RGBA:
+    case MTLPixelFormatBC3_RGBA_sRGB:
+    case MTLPixelFormatBC4_RUnorm:
+    case MTLPixelFormatBC5_RGUnorm:
+    case MTLPixelFormatBC5_RGSnorm:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Duplicate each pair of indices to a 4x2 rectangle, using the bit widths of BC color (2),
+// interpolated alpha (3) or explicit alpha (4). The endpoints need no conversion.
+template <unsigned N> static inline uint64_t expand_pair(uint64_t value)
+{
+    constexpr unsigned mask = (1u << N) - 1u;
+    const uint64_t spaced = (value & mask) | ((value & (mask << N)) << N);
+    return spaced * ((1u << N) + 1u) * ((1u << (4 * N)) + 1u);
+}
+
+template <unsigned N> static inline void expand_quadrant(const uint8_t *src, uint8_t *dst, unsigned x, unsigned y, bool edge_x, bool edge_y)
+{
+    constexpr unsigned shift = 64 - 16 * N;
+    uint64_t bits;
+    memcpy(&bits, src, sizeof(bits));
+    const uint64_t endpoints = bits & ((1ull << shift) - 1ull);
+    bits >>= shift + (4 * y + x) * N;
+    uint64_t lower = edge_y ? bits : bits >> (4 * N);
+    if (edge_x) {
+        constexpr uint64_t mask = (1u << N) - 1u;
+        bits = (bits & mask) * ((1u << N) + 1u);
+        lower = (lower & mask) * ((1u << N) + 1u);
+    }
+    const uint64_t expanded = expand_pair<N>(bits) | (expand_pair<N>(lower) << (8 * N));
+    const uint64_t encoded = endpoints | (expanded << shift);
+    memcpy(dst, &encoded, sizeof(encoded));
+}
+
+// Each 4x4 destination block needs one 2x2 quadrant of a single compressed block. Clamp the
+// final pair on an odd edge. The same mapping works for a 1x1 source and for a volume's slices.
+template <unsigned First, unsigned Second = 0>
+void expand_blocks(const UploadJob &j, uint8_t *out)
+{
+    constexpr size_t bytes = Second ? 16 : 8;
+    for (uint32_t z = 0; z < j.depth; ++z) {
+        const unsigned sz = z / 2 < j.src_depth ? z / 2 : j.src_depth - 1;
+        for (uint32_t by = 0; by < j.blocks_h; ++by) {
+            const unsigned y = by * 2 < j.src_height ? by * 2 : j.src_height - 1;
+            const bool edge_y = y + 1 >= j.src_height;
+            const uint8_t *src = j.source + (size_t)sz * j.source_image + (size_t)(y / 4) * j.source_row;
+            uint8_t *dst = out + (size_t)z * j.image + (size_t)by * j.row;
+            for (uint32_t bx = 0; bx < j.blocks_w; ++bx) {
+                const unsigned x = bx * 2 < j.src_width ? bx * 2 : j.src_width - 1;
+                const bool edge_x = x + 1 >= j.src_width;
+                const uint8_t *block = src + (x / 4) * bytes;
+                expand_quadrant<First>(block, dst, x & 3, y & 3, edge_x, edge_y);
+                if constexpr (Second)
+                    expand_quadrant<Second>(block + 8, dst + 8, x & 3, y & 3, edge_x, edge_y);
+                dst += bytes;
+            }
+        }
+    }
+}
+
+template <unsigned Bytes> void expand_texels(const UploadJob &j, uint8_t *out)
+{
+    for (uint32_t y = 0; y < j.src_height; ++y) {
+        const uint8_t *src = j.source + (size_t)y * j.source_row;
+        uint8_t *dst = out + (size_t)y * 2 * j.row;
+        for (uint32_t x = 0; x < j.src_width; ++x) {
+            uint8_t pair[2 * Bytes];
+            memcpy(pair, src, Bytes);
+            memcpy(pair + Bytes, src, Bytes);
+            memcpy(dst, pair, sizeof(pair));
+            memcpy(dst + j.row, pair, sizeof(pair));
+            src += Bytes;
+            dst += sizeof(pair);
+        }
+    }
+}
+
+// Copies a job's bytes into write-combined staging memory (expanding 12-byte texels to 16 with alpha 1, or
+// synthesizing mip 0 by 2x upsampling from mip 1 when j.src_width != 0).
+void write_job(const UploadJob &j, uint8_t *out, const MetalFormatInfo &f, bool expand, uint32_t one)
+{
+    if (j.src_width != 0) {
+        if (f.block_width == 1 && f.block_height == 1) {
+            if (!expand && j.depth == 1 && j.width == j.src_width * 2 && j.height == j.src_height * 2) {
+                switch (f.source_bytes) {
+                case 1: return expand_texels<1>(j, out);
+                case 2: return expand_texels<2>(j, out);
+                case 4: return expand_texels<4>(j, out);
+                case 8: return expand_texels<8>(j, out);
+                case 16: return expand_texels<16>(j, out);
+                }
+            }
+            for (uint32_t z = 0; z < j.depth; z++) {
+                const uint32_t sz = (z >> 1) < j.src_depth ? (z >> 1) : j.src_depth - 1u;
+                for (uint32_t y = 0; y < j.height; y++) {
+                    const uint32_t sy = (y >> 1) < j.src_height ? (y >> 1) : j.src_height - 1u;
+                    const uint8_t *src = j.source + (size_t)sz * j.source_image + (size_t)sy * j.source_row;
+                    uint8_t *dst = out + (size_t)z * j.image + (size_t)y * j.row;
+                    for (uint32_t x = 0; x < j.width; x++) {
+                        const uint32_t sx = (x >> 1) < j.src_width ? (x >> 1) : j.src_width - 1u;
+                        memcpy(dst + (size_t)x * f.bytes_per_block, src + (size_t)sx * f.source_bytes, f.source_bytes);
+                        if (expand)
+                            memcpy(dst + (size_t)x * 16u + 12u, &one, 4);
+                    }
+                }
+            }
+            return;
+        }
+        switch (f.pixel) {
+        case MTLPixelFormatBC1_RGBA:
+        case MTLPixelFormatBC1_RGBA_sRGB: return expand_blocks<2>(j, out);
+        case MTLPixelFormatBC2_RGBA:
+        case MTLPixelFormatBC2_RGBA_sRGB: return expand_blocks<4, 2>(j, out);
+        case MTLPixelFormatBC3_RGBA:
+        case MTLPixelFormatBC3_RGBA_sRGB: return expand_blocks<3, 2>(j, out);
+        case MTLPixelFormatBC4_RUnorm: return expand_blocks<3>(j, out);
+        case MTLPixelFormatBC5_RGUnorm:
+        case MTLPixelFormatBC5_RGSnorm: return expand_blocks<3, 3>(j, out);
+        default: return; // excluded by can_upsample_mip
+        }
+    }
     if (!expand) {
         memcpy(out, j.source, j.bytes);
         return;
@@ -756,6 +909,7 @@ gpu_result op_image_upload(s_gpu_backend *gpu, s_gpu_image *handle, const s_gpu_
     // reused across calls (no allocation once grown); one recording thread uploads at a time
     static thread_local std::vector<UploadJob> job_list;
     job_list.clear();
+    bool has_mip0 = false;
     for (uint32_t r = 0; r < region_count; r++) {
         const s_gpu_image_region &g = regions[r];
         const uint32_t width = g.width, height = g.height, depth = is3d ? (g.depth ? g.depth : 1) : 1;
@@ -788,7 +942,45 @@ gpu_result op_image_upload(s_gpu_backend *gpu, s_gpu_image *handle, const s_gpu_
             j.width = width;
             j.height = height;
             j.depth = depth;
+            if (g.mip_level == 0)
+                has_mip0 = true;
             job_list.push_back(j);
+        }
+    }
+    // Metal ignores MTLSamplerDescriptor.lodMinClamp for texture sample variants with an explicit level() (e.g.
+    // Xenos cubemaps and TEX_FETCH explicit-LOD reads). Split textures uploaded starting at mip 1 (first_level == 1)
+    // would otherwise sample uninitialized private VRAM from mip 0: synthesize mip 0 by exact 2x upsampling from mip 1.
+    if (!has_mip0 && !image.mip0_uploaded && image.desc.mip_levels > 1 && can_upsample_mip(f)) {
+        const size_t base_count = job_list.size();
+        const uint32_t dst_w = image.desc.width, dst_h = image.desc.height;
+        const uint32_t dst_d = is3d ? image.desc.depth : 1u;
+        const uint32_t dst_bw = (dst_w + f.block_width - 1u) / f.block_width;
+        const uint32_t dst_bh = (dst_h + f.block_height - 1u) / f.block_height;
+        const uint32_t dst_row = dst_bw * f.bytes_per_block;
+        const uint32_t dst_img = dst_row * dst_bh;
+        const size_t dst_bytes = (size_t)dst_img * dst_d;
+        for (size_t i = 0; i < base_count; i++) {
+            if (job_list[i].level != 1)
+                continue;
+            const UploadJob src_job = job_list[i]; // copy by value before push_back may reallocate
+            UploadJob synth = {};
+            synth.source = src_job.source;
+            synth.source_row = src_job.source_row;
+            synth.source_image = src_job.source_image;
+            synth.row = dst_row;
+            synth.image = dst_img;
+            synth.bytes = dst_bytes;
+            synth.blocks_w = dst_bw;
+            synth.blocks_h = dst_bh;
+            synth.level = 0;
+            synth.slice = src_job.slice;
+            synth.width = dst_w;
+            synth.height = dst_h;
+            synth.depth = dst_d;
+            synth.src_width = src_job.width;
+            synth.src_height = src_job.height;
+            synth.src_depth = src_job.depth;
+            job_list.push_back(synth);
         }
     }
     const UploadJob *jobs = job_list.data();
@@ -810,9 +1002,11 @@ gpu_result op_image_upload(s_gpu_backend *gpu, s_gpu_image *handle, const s_gpu_
             MetalUploadAllocation staging;
             if (!metal_staging_alloc(b, jobs[i].bytes, 256, &staging))
                 return k_gpu_out_of_memory;
-            write_job(jobs[i], (uint8_t *)staging.cpu, expand, one);
+            write_job(jobs[i], (uint8_t *)staging.cpu, f, expand, one);
             encode_job(blit, staging.buffer, staging.offset, jobs[i], texture);
         }
+        if (has_mip0)
+            image.mip0_uploaded = 1;
         return k_gpu_ok;
     }
     size_t total = 0;
@@ -824,11 +1018,11 @@ gpu_result op_image_upload(s_gpu_backend *gpu, s_gpu_image *handle, const s_gpu_
         return k_gpu_out_of_memory;
     size_t at = 0;
     for (size_t i = 0; i < count; i++) {
-        write_job(jobs[i], (uint8_t *)staging.contents + at, expand, one);
+        write_job(jobs[i], (uint8_t *)staging.contents + at, f, expand, one);
         at = (at + jobs[i].bytes + 255) & ~(size_t)255;
     }
     const UploadJob *list = jobs;
-    return metal_submit_immediate(b, ^(id<MTLCommandBuffer> commands) {
+    const gpu_result result = metal_submit_immediate(b, ^(id<MTLCommandBuffer> commands) {
         id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
         size_t offset = 0;
         for (size_t i = 0; i < count; i++) {
@@ -837,6 +1031,9 @@ gpu_result op_image_upload(s_gpu_backend *gpu, s_gpu_image *handle, const s_gpu_
         }
         [blit endEncoding];
     });
+    if (result == k_gpu_ok && has_mip0)
+        image.mip0_uploaded = 1;
+    return result;
 }
 
 // ---- samplers ----
@@ -861,18 +1058,64 @@ MTLSamplerBorderColor border_color(uint32_t color)
     }
 }
 
-// MTLSamplerDescriptor has no LOD bias: the state is shared by every bias (the key leaves it out) and the bias is kept
-// in the handle's entry (MetalSamplerEntry::mip_lod_bias) for shaders that apply it with bias(); a constant bias
-// cannot be folded into lodMinClamp / lodMaxClamp (they clamp, not shift).
+float canonical_zero(float v) { return v == 0.0f ? 0.0f : v; }
+
+float clamp_sampler_lod_bias(float v)
+{
+    if (!(v == v))
+        return 0.0f;
+    if (v < -16.0f)
+        return -16.0f;
+    if (v > 15.999f)
+        return 15.999f;
+    return canonical_zero(v);
+}
+
+bool sampler_supports_lod_bias()
+{
+    static const bool supported = [MTLSamplerDescriptor instancesRespondToSelector:@selector(setLodBias:)] != NO;
+    return supported;
+}
+
+// Sampler states are cached by their normalized effective descriptor. macOS 26+ supports MTLSamplerDescriptor.lodBias
+// ([-16, 15.999], S4.6); on older macOS the bias is kept in MetalSamplerEntry::mip_lod_bias only. When anisotropy is
+// active across multiple mips, promote nearest mip filtering to linear (matching D3D11 / D3D12 / GL and preventing
+// discrete mip snapping on anisotropic bilinear textures).
 gpu_sampler op_sampler_create(s_gpu_backend *gpu, const s_gpu_sampler_desc *desc)
 {
+    static_assert(sizeof(s_gpu_sampler_desc) == 13u * 4u, "no padding bytes in sampler cache key");
     MetalBackend &b = metal(gpu);
-    s_gpu_sampler_desc key = *desc;
-    key.mip_lod_bias = 0.0f;
-    if (!key.compare_enable)
-        key.compare_op = 0;
-    if (key.max_anisotropy <= 1.0f)
-        key.max_anisotropy = 1.0f;
+    const bool has_lod_bias = sampler_supports_lod_bias();
+    const float aniso_in = desc->max_anisotropy;
+    const uint32_t max_aniso = !(aniso_in > 1.0f) ? 1u
+                               : aniso_in >= 16.0f ? 16u
+                                                   : (uint32_t)(aniso_in + 0.5f);
+    const float lod_min = desc->min_lod > 0.0f ? desc->min_lod : 0.0f;
+    const float lod_max = (!(desc->max_lod == desc->max_lod) || desc->max_lod >= 1000.0f)
+                              ? FLT_MAX
+                              : (desc->max_lod > lod_min ? desc->max_lod : lod_min);
+    const uint32_t mip_mode = (desc->mipmap_mode == k_gpu_filter_linear || (max_aniso > 1u && lod_max > lod_min))
+                                  ? (uint32_t)k_gpu_filter_linear
+                                  : (uint32_t)k_gpu_filter_nearest;
+    const float lod_bias = has_lod_bias ? clamp_sampler_lod_bias(desc->mip_lod_bias) : 0.0f;
+
+    s_gpu_sampler_desc key = {};
+    key.mag_filter = desc->mag_filter == k_gpu_filter_linear ? (uint32_t)k_gpu_filter_linear
+                                                             : (uint32_t)k_gpu_filter_nearest;
+    key.min_filter = desc->min_filter == k_gpu_filter_linear ? (uint32_t)k_gpu_filter_linear
+                                                             : (uint32_t)k_gpu_filter_nearest;
+    key.mipmap_mode = mip_mode;
+    key.address_u = (uint32_t)address_mode(desc->address_u);
+    key.address_v = (uint32_t)address_mode(desc->address_v);
+    key.address_w = (uint32_t)address_mode(desc->address_w);
+    key.mip_lod_bias = lod_bias;
+    key.max_anisotropy = (float)max_aniso;
+    key.compare_enable = desc->compare_enable != 0 ? 1u : 0u;
+    key.compare_op = key.compare_enable ? (desc->compare_op <= 7u ? desc->compare_op : 7u) : 0u;
+    key.min_lod = lod_min;
+    key.max_lod = lod_max;
+    key.border_color = (uint32_t)border_color(desc->border_color);
+
     MetalStateCaches &caches = *b.state_caches;
     os_unfair_lock_lock(&caches.lock);
     auto found = caches.samplers.find(key);
@@ -880,23 +1123,22 @@ gpu_sampler op_sampler_create(s_gpu_backend *gpu, const s_gpu_sampler_desc *desc
     os_unfair_lock_unlock(&caches.lock);
     if (state == nil) {
         MTLSamplerDescriptor *d = [MTLSamplerDescriptor new];
-        d.magFilter = desc->mag_filter == k_gpu_filter_linear ? MTLSamplerMinMagFilterLinear
-                                                               : MTLSamplerMinMagFilterNearest;
-        d.minFilter = desc->min_filter == k_gpu_filter_linear ? MTLSamplerMinMagFilterLinear
-                                                               : MTLSamplerMinMagFilterNearest;
-        d.mipFilter = desc->mipmap_mode == k_gpu_filter_linear ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNearest;
-        d.sAddressMode = address_mode(desc->address_u);
-        d.tAddressMode = address_mode(desc->address_v);
-        d.rAddressMode = address_mode(desc->address_w);
-        d.borderColor = border_color(desc->border_color);
-        const float aniso = desc->max_anisotropy;
-        d.maxAnisotropy = aniso <= 1.0f ? 1 : aniso >= 16.0f ? 16 : (NSUInteger)aniso;
-        d.lodMinClamp = desc->min_lod > 0.0f ? desc->min_lod : 0.0f;
-        d.lodMaxClamp = desc->max_lod >= 1000.0f ? FLT_MAX : (desc->max_lod > d.lodMinClamp ? desc->max_lod
-                                                                                             : d.lodMinClamp);
+        d.magFilter = key.mag_filter == k_gpu_filter_linear ? MTLSamplerMinMagFilterLinear
+                                                            : MTLSamplerMinMagFilterNearest;
+        d.minFilter = key.min_filter == k_gpu_filter_linear ? MTLSamplerMinMagFilterLinear
+                                                            : MTLSamplerMinMagFilterNearest;
+        d.mipFilter = key.mipmap_mode == k_gpu_filter_linear ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNearest;
+        d.sAddressMode = (MTLSamplerAddressMode)key.address_u;
+        d.tAddressMode = (MTLSamplerAddressMode)key.address_v;
+        d.rAddressMode = (MTLSamplerAddressMode)key.address_w;
+        d.borderColor = (MTLSamplerBorderColor)key.border_color;
+        d.maxAnisotropy = (NSUInteger)max_aniso;
+        d.lodMinClamp = lod_min;
+        d.lodMaxClamp = lod_max;
+        if (has_lod_bias && lod_bias != 0.0f)
+            ((void (*)(id, SEL, float))objc_msgSend)(d, @selector(setLodBias:), lod_bias);
         // e_gpu_compare_op and MTLCompareFunction share the order never .. always
-        d.compareFunction = desc->compare_enable ? (MTLCompareFunction)(desc->compare_op <= 7 ? desc->compare_op : 7)
-                                                 : MTLCompareFunctionNever;
+        d.compareFunction = key.compare_enable ? (MTLCompareFunction)key.compare_op : MTLCompareFunctionNever;
         d.normalizedCoordinates = YES;
         d.supportArgumentBuffers = YES;
         state = [b.device newSamplerStateWithDescriptor:d];
@@ -904,13 +1146,13 @@ gpu_sampler op_sampler_create(s_gpu_backend *gpu, const s_gpu_sampler_desc *desc
             metal_log(b, "metal: a sampler state could not be made");
             return GPU_NULL_HANDLE;
         }
-        audit_sampler(b, *desc, d);
-    } else {
-        audit_sampler(b, *desc, nil);
         os_unfair_lock_lock(&caches.lock);
         auto inserted = caches.samplers.emplace(key, state);
         state = inserted.first->second; // a racing creator's state wins
         os_unfair_lock_unlock(&caches.lock);
+        audit_sampler(b, *desc, inserted.second ? d : nil, lod_bias);
+    } else {
+        audit_sampler(b, *desc, nil, lod_bias);
     }
     return (gpu_sampler)(uintptr_t)b.samplers.insert(MetalSamplerEntry{state, desc->mip_lod_bias});
 }

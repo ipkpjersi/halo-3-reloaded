@@ -3,7 +3,7 @@
 // cmd_scale_image_rect, cmd_blit_to_swapchain, and the surface / swapchain creation that replaces the core's defaults.
 //
 // The helpers are hand ports of the HLSL compute shaders (edram_7e3.hlsl, pwl_convert.hlsl + pwl_curve.hlsli,
-// resolve_downscale.hlsl, depth_pack.hlsl, display_gamma.hlsl, resolve_scale.hlsl) to MSL: no dxc / SPIR-V on macOS.
+// resolve_downscale.hlsl, depth_pack.hlsl, display_gamma.hlsl, resolve_scale.hlsl, aa_post.hlsl) to MSL: no dxc / SPIR-V on macOS.
 // The source below is compiled once per backend with newLibraryWithSource: on a background queue, started when the
 // surface is made (the frontend's start-up); the first helper op waits for it if it has not finished. Fast math is off
 // so the float arithmetic (7e3 / 20e4 rounding, PWL truncation) is the HLSL's IEEE arithmetic.
@@ -282,6 +282,387 @@ kernel void h3_resolve_scale(texture2d<float, access::read> source [[texture(0)]
     destination.write(p.scale.y != 0.0f ? clamp(v, p.scale.z, p.scale.w) : v, uint2(at));
 }
 
+// Pre-HUD FXAA and SMAA, ported from this project's aa_post.hlsl (Summer's port).
+// Clamp reads to the local player viewport. Preserve the scene's alpha and HDR range.
+static float perceptual_luma(float3 rgb)
+{
+    float3 c = max(rgb, 0.0f);
+    // Gentle shoulder above 1.0 so bright HDR highlights don't blow out edge contrast
+    c = c / (1.0f + c * 0.25f);
+    float l = dot(c, float3(0.299f, 0.587f, 0.114f));
+    return sqrt(max(l, 0.0f));
+}
+
+static int2 clamp_rect(int2 p, int4 r)
+{
+    return clamp(p, r.xy, r.xy + r.zw - int2(1, 1));
+}
+
+
+static float4 fetch_clamped(texture2d<float, access::read> source, int4 rect, int2 p)
+{
+    return source.read(uint2(clamp_rect(p, rect)));
+}
+
+static float luma_at(texture2d<float, access::read> source, int4 rect, int2 p)
+{
+    return perceptual_luma(fetch_clamped(source, rect, p).rgb);
+}
+
+static float4 weight_at(texture2d<float, access::read> weights, int4 rect, int2 p)
+{
+    if (any(p < rect.xy) || any(p >= rect.xy + rect.zw))
+        return float4(0.0f);
+    return weights.read(uint2(p));
+}
+
+static float2 edge_at(texture2d<float, access::read> edges, int4 rect, int2 p)
+{
+    return weight_at(edges, rect, p).rg;
+}
+
+static float4 sample_bilinear_clamped(texture2d<float, access::read> source, int4 rect, float2 p)
+{
+    float2 f = floor(p);
+    float2 w = p - f;
+    int2 p0 = int2(f);
+    float4 c00 = fetch_clamped(source, rect, p0);
+    float4 c10 = fetch_clamped(source, rect, p0 + int2(1, 0));
+    float4 c01 = fetch_clamped(source, rect, p0 + int2(0, 1));
+    float4 c11 = fetch_clamped(source, rect, p0 + int2(1, 1));
+    return mix(mix(c00, c10, w.x), mix(c01, c11, w.x), w.y);
+}
+
+kernel void h3_fxaa(texture2d<float, access::read> source [[texture(0)]],
+                          texture2d<float, access::write> destination [[texture(1)]],
+                          constant int4 &rect [[buffer(0)]], uint2 id [[thread_position_in_grid]])
+{
+    if (id.x >= (uint)rect.z || id.y >= (uint)rect.w)
+        return;
+
+    const int2 at = rect.xy + int2(id.xy);
+    const float4 rgbaM = fetch_clamped(source, rect, at);
+    const float lumaM = perceptual_luma(rgbaM.rgb);
+    const float lumaN = perceptual_luma(fetch_clamped(source, rect, at + int2(0, -1)).rgb);
+    const float lumaS = perceptual_luma(fetch_clamped(source, rect, at + int2(0, 1)).rgb);
+    const float lumaW = perceptual_luma(fetch_clamped(source, rect, at + int2(-1, 0)).rgb);
+    const float lumaE = perceptual_luma(fetch_clamped(source, rect, at + int2(1, 0)).rgb);
+
+    const float rangeMin = min(lumaM, min(min(lumaN, lumaS), min(lumaW, lumaE)));
+    const float rangeMax = max(lumaM, max(max(lumaN, lumaS), max(lumaW, lumaE)));
+    const float range = rangeMax - rangeMin;
+
+    if (range < max(0.0312f, rangeMax * 0.125f))
+    {
+        destination.write(rgbaM, uint2(at));
+        return;
+    }
+
+    const float lumaNW = perceptual_luma(fetch_clamped(source, rect, at + int2(-1, -1)).rgb);
+    const float lumaNE = perceptual_luma(fetch_clamped(source, rect, at + int2(1, -1)).rgb);
+    const float lumaSW = perceptual_luma(fetch_clamped(source, rect, at + int2(-1, 1)).rgb);
+    const float lumaSE = perceptual_luma(fetch_clamped(source, rect, at + int2(1, 1)).rgb);
+
+    const float lumaNS = lumaN + lumaS;
+    const float lumaWE = lumaW + lumaE;
+    const float lumaCornersN = lumaNW + lumaNE;
+    const float lumaCornersS = lumaSW + lumaSE;
+    const float lumaCornersW = lumaNW + lumaSW;
+    const float lumaCornersE = lumaNE + lumaSE;
+
+    const float edgeHorz =
+        abs(-2.0f * lumaW + lumaCornersW) +
+        abs(-2.0f * lumaM + lumaNS) * 2.0f +
+        abs(-2.0f * lumaE + lumaCornersE);
+    const float edgeVert =
+        abs(-2.0f * lumaN + lumaCornersN) +
+        abs(-2.0f * lumaM + lumaWE) * 2.0f +
+        abs(-2.0f * lumaS + lumaCornersS);
+    const bool isHorz = (edgeHorz >= edgeVert);
+
+    float luma1 = isHorz ? lumaN : lumaW;
+    float luma2 = isHorz ? lumaS : lumaE;
+    const float grad1 = abs(luma1 - lumaM);
+    const float grad2 = abs(luma2 - lumaM);
+    const bool is1Steepest = (grad1 >= grad2);
+    const float gradScaled = 0.25f * max(grad1, grad2);
+
+    float stepLength = is1Steepest ? -1.0f : 1.0f;
+    float lumaLocalAvg = 0.5f * ((is1Steepest ? luma1 : luma2) + lumaM);
+
+    float2 currentPos = float2(at);
+    if (isHorz)
+        currentPos.y += stepLength * 0.5f;
+    else
+        currentPos.x += stepLength * 0.5f;
+
+    const float2 offset = isHorz ? float2(1.0f, 0.0f) : float2(0.0f, 1.0f);
+    float2 pos1 = currentPos - offset;
+    float2 pos2 = currentPos + offset;
+
+    float lumaEnd1 = perceptual_luma(sample_bilinear_clamped(source, rect, pos1).rgb) - lumaLocalAvg;
+    float lumaEnd2 = perceptual_luma(sample_bilinear_clamped(source, rect, pos2).rgb) - lumaLocalAvg;
+    bool reached1 = abs(lumaEnd1) >= gradScaled;
+    bool reached2 = abs(lumaEnd2) >= gradScaled;
+    bool reachedBoth = reached1 && reached2;
+
+    if (!reached1) pos1 -= offset;
+    if (!reached2) pos2 += offset;
+
+    const float k_steps[10] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.5f, 2.0f, 2.0f, 2.0f, 2.0f, 4.0f };
+    if (!reachedBoth)
+    {
+        for (int i = 0; i < 10; i++)
+        {
+            if (!reached1)
+                lumaEnd1 = perceptual_luma(sample_bilinear_clamped(source, rect, pos1).rgb) - lumaLocalAvg;
+            if (!reached2)
+                lumaEnd2 = perceptual_luma(sample_bilinear_clamped(source, rect, pos2).rgb) - lumaLocalAvg;
+            reached1 = abs(lumaEnd1) >= gradScaled;
+            reached2 = abs(lumaEnd2) >= gradScaled;
+            reachedBoth = reached1 && reached2;
+            if (!reached1) pos1 -= offset * k_steps[i];
+            if (!reached2) pos2 += offset * k_steps[i];
+            if (reachedBoth) break;
+        }
+    }
+
+    const float dist1 = isHorz ? (float(at.x) - pos1.x) : (float(at.y) - pos1.y);
+    const float dist2 = isHorz ? (pos2.x - float(at.x)) : (pos2.y - float(at.y));
+    const bool isDir1 = dist1 < dist2;
+    const float distMin = min(dist1, dist2);
+    const float edgeThickness = dist1 + dist2;
+    const float pixelOffset = -distMin / max(edgeThickness, 1e-4f) + 0.5f;
+
+    const bool isLumaMSmaller = lumaM < lumaLocalAvg;
+    const bool correctVariation = ((isDir1 ? lumaEnd1 : lumaEnd2) < 0.0f) != isLumaMSmaller;
+    float finalOffset = correctVariation ? pixelOffset : 0.0f;
+
+    // Subpixel aliasing (moderate 0.75 cap to keep texture crispness)
+    const float lumaAvg = (1.0f / 12.0f) * (2.0f * (lumaNS + lumaWE) + lumaCornersW + lumaCornersE);
+    const float subpix1 = saturate(abs(lumaAvg - lumaM) / range);
+    const float subpix2 = (-2.0f * subpix1 + 3.0f) * subpix1 * subpix1;
+    const float subpixOffset = subpix2 * subpix2 * 0.75f;
+    finalOffset = max(finalOffset, subpixOffset);
+
+    float2 finalPos = float2(at);
+    if (isHorz)
+        finalPos.y += finalOffset * stepLength;
+    else
+        finalPos.x += finalOffset * stepLength;
+
+    float4 result = sample_bilinear_clamped(source, rect, finalPos);
+    destination.write(float4(result.rgb, rgbaM.a), uint2(at));
+}
+
+kernel void h3_smaa_edge(texture2d<float, access::read> source [[texture(0)]],
+                          texture2d<float, access::write> destination [[texture(1)]],
+                          constant int4 &rect [[buffer(0)]], uint2 id [[thread_position_in_grid]])
+{
+    if (id.x >= (uint)rect.z || id.y >= (uint)rect.w)
+        return;
+
+    const int2 at = rect.xy + int2(id.xy);
+    const float k_threshold = 0.08f; // SMAA High preset threshold
+    const float k_local_contrast_adaptation = 2.0f;
+
+    const float L = luma_at(source, rect, at);
+    const float Lleft = luma_at(source, rect, at + int2(-1, 0));
+    const float Ltop = luma_at(source, rect, at + int2(0, -1));
+
+    float2 delta;
+    delta.x = abs(L - Lleft); // vertical edge on left border
+    delta.y = abs(L - Ltop);  // horizontal edge on top border
+
+    float2 edges = step(float2(k_threshold, k_threshold), delta);
+    if (dot(edges, float2(1.0f, 1.0f)) == 0.0f)
+    {
+        destination.write(float4(0.0f, 0.0f, 0.0f, 0.0f), uint2(at));
+        return;
+    }
+
+    const float Lright = luma_at(source, rect, at + int2(1, 0));
+    const float Lbottom = luma_at(source, rect, at + int2(0, 1));
+    const float Lleftleft = luma_at(source, rect, at + int2(-2, 0));
+    const float Ltoptop = luma_at(source, rect, at + int2(0, -2));
+
+    float maxDelta = max(delta.x, delta.y);
+    maxDelta = max(maxDelta, abs(L - Lright));
+    maxDelta = max(maxDelta, abs(L - Lbottom));
+    maxDelta = max(maxDelta, abs(Lleft - Lleftleft));
+    maxDelta = max(maxDelta, abs(Ltop - Ltoptop));
+
+    edges *= step(maxDelta, k_local_contrast_adaptation * delta);
+    destination.write(float4(edges.x, edges.y, 0.0f, 0.0f), uint2(at));
+}
+
+// Analytical SMAA trapezoidal crossing-edge area for a line of length (d1 + d2 + 1)
+// with crossing indicators (e1, e2) in {0, 1, 2, 3}:
+//   bit 0 = crossing edge on negative side (up for horizontal, left for vertical)
+//   bit 1 = crossing edge on positive side (down for horizontal, right for vertical)
+// Returns (weight_neg, weight_pos) in [0, 0.5].
+static float2 smaa_area(float d1, float d2, int e1, int e2)
+{
+    const float total = d1 + d2 + 1.0f;
+    // Signed crossing offsets: -0.5 for neg side, +0.5 for pos side, 0 for none/both
+    const float s1 = (e1 == 1) ? -0.5f : ((e1 == 2) ? 0.5f : 0.0f);
+    const float s2 = (e2 == 1) ? -0.5f : ((e2 == 2) ? 0.5f : 0.0f);
+
+    if (s1 == 0.0f && s2 == 0.0f)
+        return float2(0.0f, 0.0f);
+
+    // Line height at left and right of this pixel (center at x = d1 + 0.5)
+    float yA = mix(s1, s2, d1 / total);
+    float yB = mix(s1, s2, (d1 + 1.0f) / total);
+
+    // Same-side U-shape (both endpoints bend in same direction): keep gentle
+    if (s1 * s2 > 0.0f)
+    {
+        float dist = min(d1, d2);
+        float halfLen = 0.5f * total;
+        float h = 0.5f * saturate(1.0f - (dist + 0.5f) / max(halfLen, 1.0f));
+        return (s1 < 0.0f) ? float2(h, 0.0f) : float2(0.0f, h);
+    }
+
+    // Z-shape or L-shape: compute exact trapezoidal area on negative and positive sides
+    if (yA * yB >= 0.0f)
+    {
+        float area = 0.5f * (abs(yA) + abs(yB));
+        return (yA + yB < 0.0f) ? float2(area, 0.0f) : float2(0.0f, area);
+    }
+    else
+    {
+        // Zero crossing inside this pixel
+        float t = abs(yA) / (abs(yA) + abs(yB));
+        float areaA = 0.5f * abs(yA) * t;
+        float areaB = 0.5f * abs(yB) * (1.0f - t);
+        return (yA < 0.0f) ? float2(areaA, areaB) : float2(areaB, areaA);
+    }
+}
+
+kernel void h3_smaa_weight(texture2d<float, access::read> source [[texture(0)]],
+                          texture2d<float, access::write> destination [[texture(1)]],
+                          constant int4 &rect [[buffer(0)]], uint2 id [[thread_position_in_grid]])
+{
+    if (id.x >= (uint)rect.z || id.y >= (uint)rect.w)
+        return;
+
+    const int2 at = rect.xy + int2(id.xy);
+    const float2 e = edge_at(source, rect, at);
+    float4 weights = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const int k_max_steps = 16;
+
+    // Horizontal edge (top border of pixel): blend vertically (weights.r = top, weights.g = bottom)
+    if (e.y > 0.5f)
+    {
+        int dLeft = 0;
+        for (int i = 1; i <= k_max_steps; i++)
+        {
+            if (edge_at(source, rect, at + int2(-i, 0)).y < 0.5f)
+                break;
+            dLeft = i;
+        }
+        int dRight = 0;
+        for (int i = 1; i <= k_max_steps; i++)
+        {
+            if (edge_at(source, rect, at + int2(i, 0)).y < 0.5f)
+                break;
+            dRight = i;
+        }
+        // Crossing vertical edges at the left and right ends of this horizontal run
+        int eLeft = (edge_at(source, rect, at + int2(-dLeft, -1)).x > 0.5f ? 1 : 0) |
+                    (edge_at(source, rect, at + int2(-dLeft,  0)).x > 0.5f ? 2 : 0);
+        int eRight = (edge_at(source, rect, at + int2(dRight + 1, -1)).x > 0.5f ? 1 : 0) |
+                     (edge_at(source, rect, at + int2(dRight + 1,  0)).x > 0.5f ? 2 : 0);
+
+        float2 a = smaa_area((float)dLeft, (float)dRight, eLeft, eRight);
+        // Corner rounding preservation (25% factor)
+        if (dLeft == 0 && (eLeft & 1) != 0 && edge_at(source, rect, at + int2(-1, -1)).y > 0.5f) a.x *= 0.25f;
+        if (dLeft == 0 && (eLeft & 2) != 0 && edge_at(source, rect, at + int2(-1,  1)).y > 0.5f) a.y *= 0.25f;
+        if (dRight == 0 && (eRight & 1) != 0 && edge_at(source, rect, at + int2(1, -1)).y > 0.5f) a.x *= 0.25f;
+        if (dRight == 0 && (eRight & 2) != 0 && edge_at(source, rect, at + int2(1,  1)).y > 0.5f) a.y *= 0.25f;
+        weights.rg = a;
+    }
+
+    // Vertical edge (left border of pixel): blend horizontally (weights.b = left, weights.a = right)
+    if (e.x > 0.5f)
+    {
+        int dUp = 0;
+        for (int i = 1; i <= k_max_steps; i++)
+        {
+            if (edge_at(source, rect, at + int2(0, -i)).x < 0.5f)
+                break;
+            dUp = i;
+        }
+        int dDown = 0;
+        for (int i = 1; i <= k_max_steps; i++)
+        {
+            if (edge_at(source, rect, at + int2(0, i)).x < 0.5f)
+                break;
+            dDown = i;
+        }
+        int eUp = (edge_at(source, rect, at + int2(-1, -dUp)).y > 0.5f ? 1 : 0) |
+                  (edge_at(source, rect, at + int2( 0, -dUp)).y > 0.5f ? 2 : 0);
+        int eDown = (edge_at(source, rect, at + int2(-1, dDown + 1)).y > 0.5f ? 1 : 0) |
+                    (edge_at(source, rect, at + int2( 0, dDown + 1)).y > 0.5f ? 2 : 0);
+
+        float2 a = smaa_area((float)dUp, (float)dDown, eUp, eDown);
+        if (dUp == 0 && (eUp & 1) != 0 && edge_at(source, rect, at + int2(-1, -1)).x > 0.5f) a.x *= 0.25f;
+        if (dUp == 0 && (eUp & 2) != 0 && edge_at(source, rect, at + int2( 1, -1)).x > 0.5f) a.y *= 0.25f;
+        if (dDown == 0 && (eDown & 1) != 0 && edge_at(source, rect, at + int2(-1, 1)).x > 0.5f) a.x *= 0.25f;
+        if (dDown == 0 && (eDown & 2) != 0 && edge_at(source, rect, at + int2( 1, 1)).x > 0.5f) a.y *= 0.25f;
+        weights.ba = a;
+    }
+
+    destination.write(weights, uint2(at));
+}
+
+kernel void h3_smaa_blend(texture2d<float, access::read> source [[texture(0)]],
+                          texture2d<float, access::write> destination [[texture(1)]],
+                          texture2d<float, access::read> weights [[texture(2)]],
+                          constant int4 &rect [[buffer(0)]], uint2 id [[thread_position_in_grid]])
+{
+    if (id.x >= (uint)rect.z || id.y >= (uint)rect.w)
+        return;
+
+    const int2 at = rect.xy + int2(id.xy);
+    const float4 center = fetch_clamped(source, rect, at);
+
+    // Fetch blending weights for the 4 borders around this pixel:
+    //   a.x = right border  (left weight of right neighbor)
+    //   a.y = bottom border (top weight of bottom neighbor)
+    //   a.z = top border    (bottom weight of this pixel)
+    //   a.w = left border   (right weight of this pixel)
+    const float4 wHere = weight_at(weights, rect, at);
+    const float4 wRight = weight_at(weights, rect, at + int2(1, 0));
+    const float4 wBottom = weight_at(weights, rect, at + int2(0, 1));
+
+    float4 a;
+    a.x = wRight.b;  // right
+    a.y = wBottom.r; // bottom
+    a.z = wHere.g;   // top
+    a.w = wHere.a;   // left
+
+    if (dot(a, float4(1.0f, 1.0f, 1.0f, 1.0f)) < 1e-5f)
+    {
+        destination.write(center, uint2(at));
+        return;
+    }
+
+    // Choose dominant blending axis (horizontal vs vertical)
+    const bool horiz = max(a.x, a.w) > max(a.y, a.z);
+    float2 blendWeights = horiz ? float2(a.x, a.w) : float2(a.y, a.z);
+    blendWeights /= max(blendWeights.x + blendWeights.y, 1e-5f);
+
+    float4 c1 = horiz ? mix(center, fetch_clamped(source, rect, at + int2(1, 0)), a.x)
+                      : mix(center, fetch_clamped(source, rect, at + int2(0, 1)), a.y);
+    float4 c2 = horiz ? mix(center, fetch_clamped(source, rect, at + int2(-1, 0)), a.w)
+                      : mix(center, fetch_clamped(source, rect, at + int2(0, -1)), a.z);
+
+    float4 blended = c1 * blendWeights.x + c2 * blendWeights.y;
+    destination.write(float4(blended.rgb, center.a), uint2(at));
+}
+
 // cmd_blit_to_swapchain: a full-screen triangle over the letterboxed viewport, linear filtering
 struct present_varyings {
     float4 position [[position]];
@@ -314,12 +695,17 @@ enum e_kernel : uint32_t {
     k_kernel_depth_pack_unorm24,
     k_kernel_display_gamma,
     k_kernel_resolve_scale,
+    k_kernel_fxaa,
+    k_kernel_smaa_edge,
+    k_kernel_smaa_weight,
+    k_kernel_smaa_blend,
     k_kernel_count
 };
 
 const char *const k_kernel_names[k_kernel_count] = {
     "h3_edram_7e3",       "h3_pwl_decode",         "h3_pwl_encode",    "h3_resolve_downscale",
     "h3_depth_pack_20e4", "h3_depth_pack_unorm24", "h3_display_gamma", "h3_resolve_scale",
+    "h3_fxaa", "h3_smaa_edge", "h3_smaa_weight", "h3_smaa_blend",
 };
 
 // Threads per threadgroup (Apple GPUs: SIMD width 32): 8x8 tiles, 16x8 for the per-texel-cheap passes.
@@ -362,6 +748,7 @@ struct MetalPresentState {
     MTLRenderPassDescriptor *present_pass;             // reused every frame (texture set / cleared per blit)
     std::atomic<uint32_t> reported{0};                 // e_report bits already logged
     double compile_ms = 0.0;                           // background compile time
+    uint32_t window_width = 0, window_height = 0;     // backing pixels, also used by pointer hit testing
     uint32_t swapchain_width = 0, swapchain_height = 0;// last drawableSize set (for the log)
 };
 
@@ -483,14 +870,20 @@ void encode_kernel(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipelineSt
     [encoder dispatchThreads:MTLSizeMake(width, height, 1) threadsPerThreadgroup:kernel_group(kernel)];
 }
 
-// The destination's letterboxed rectangle for a tw x th image (the presentation rule): 1:1 when the
-// sizes match, else centered at the image's aspect (a 9:5 image - Halo 3's 1152x640 - as 16:9).
-void present_rect(uint32_t sw, uint32_t sh, uint32_t tw, uint32_t th, uint32_t out[4])
+// Match port_pointer_in_frame. A fitted drawable can match the source even when the compositor
+// doubles it on Retina. Only a 1:1 blit into the actual window keeps Original's 9:5 pixel aspect.
+bool present_as_widescreen(uint32_t ww, uint32_t wh, uint32_t tw, uint32_t th)
+{
+    return (ww != tw || wh != th) && (uint64_t)tw * 5u == (uint64_t)th * 9u;
+}
+
+void present_rect(uint32_t sw, uint32_t sh, uint32_t tw, uint32_t th, uint32_t ww, uint32_t wh, uint32_t out[4])
 {
     uint32_t dst_x = 0, dst_y = 0, dst_w = sw, dst_h = sh;
-    if (sw != tw || sh != th) {
-        const uint64_t aspect_num = ((uint64_t)tw * 5u == (uint64_t)th * 9u) ? 16u : (uint64_t)tw;
-        const uint64_t aspect_den = ((uint64_t)tw * 5u == (uint64_t)th * 9u) ? 9u : (uint64_t)th;
+    const bool widescreen = present_as_widescreen(ww, wh, tw, th);
+    if (sw != tw || sh != th || widescreen) {
+        const uint64_t aspect_num = widescreen ? 16u : tw;
+        const uint64_t aspect_den = widescreen ? 9u : th;
         if ((uint64_t)sw * aspect_den > (uint64_t)sh * aspect_num) {
             dst_h = sh;
             dst_w = (uint32_t)(((uint64_t)sh * aspect_num + aspect_den / 2u) / aspect_den);
@@ -525,7 +918,7 @@ bool encode_present(MetalPresentState &s, id<MTLCommandBuffer> commands, id<MTLR
     tw = tw != 0 ? tw : 1u;
     th = th != 0 ? th : 1u;
     uint32_t rect[4];
-    present_rect(sw, sh, tw, th, rect);
+    present_rect(sw, sh, tw, th, s.window_width, s.window_height, rect);
     s.present_pass.colorAttachments[0].texture = destination;
     id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:s.present_pass];
     s.present_pass.colorAttachments[0].texture = nil; // do not keep the drawable alive
@@ -578,8 +971,9 @@ id<MTLTexture> pass_destination(MetalBackend &b, const char *name, MetalImage *i
     return t;
 }
 
-// Records one helper dispatch into the frame (ending any open encoder first, and its own after it, so the command
-// files' encoder state caches never see a pipeline they did not bind). 1 when recorded.
+// Records one helper dispatch into the frame via metal_commands_helper_compute_encoder (closing any open or pending
+// render pass through cmd_end_rendering, waiting on any pending memexport fence, and invalidating the cached Xenos
+// compute PSO). Consecutive helper kernels share the open compute encoder. 1 when recorded.
 uint32_t run_kernel(MetalBackend &b, const char *name, uint32_t kernel, id<MTLTexture> source,
                     id<MTLTexture> destination, id<MTLTexture> extra, id<MTLBuffer> parameters,
                     NSUInteger parameters_offset, NSUInteger width, NSUInteger height)
@@ -598,7 +992,7 @@ uint32_t run_kernel(MetalBackend &b, const char *name, uint32_t kernel, id<MTLTe
             metal_log(b, "metal: %s: the helper pass %s is not available", name, k_kernel_names[kernel]);
         return 0;
     }
-    id<MTLComputeCommandEncoder> encoder = metal_compute_encoder(b);
+    id<MTLComputeCommandEncoder> encoder = metal_commands_helper_compute_encoder(b);
     if (encoder == nil)
         return 0;
     encode_kernel(encoder, pipeline, kernel, source, destination, extra, parameters, parameters_offset, width, height);
@@ -729,8 +1123,9 @@ void configure_layer(MetalBackend &b)
     CAMetalLayer *layer = b.layer;
     layer.device = b.device;
     layer.pixelFormat = k_present_format;
-    // The probe (--metal-smoke) reads a drawable pixel back with a blit; the game only renders into drawables.
-    layer.framebufferOnly = YES;
+    // Only diagnostic frame captures need to blit from a drawable (metal_commands.mm).
+    const char *capture = getenv("HALO3_METAL_CAPTURE_FRAME");
+    layer.framebufferOnly = capture == nullptr || capture[0] == '\0';
     layer.maximumDrawableCount = 3; // triple buffering, as the 3 frames in flight
     // CALayer (not CAMetalLayer) state belongs to the main thread's transactions.
     dispatch_async(dispatch_get_main_queue(), ^{ layer.opaque = YES; });
@@ -782,7 +1177,9 @@ void metal_present_fit_drawable(MetalBackend &b)
         w = rw;
         h = rh;
     } else if (b.drawable_fit && rw != 0 && rh != 0) {
-        double s = (double)rw / ww > (double)rh / wh ? (double)rw / ww : (double)rh / wh;
+        // Leave room for the corrected 16:9 image without first reducing its horizontal resolution.
+        const double display_h = present_as_widescreen(ww, wh, rw, rh) ? rw * (9.0 / 16.0) : rh;
+        const double s = fmax((double)rw / ww, display_h / wh);
         if (s < 1.0) {
             w = (uint32_t)(ww * s + 0.5);
             h = (uint32_t)(wh * s + 0.5);
@@ -796,6 +1193,8 @@ void metal_present_fit_drawable(MetalBackend &b)
     if ((uint32_t)size.width != w || (uint32_t)size.height != h)
         b.layer.drawableSize = CGSizeMake(w, h);
     MetalPresentState *s = present_start(b);
+    s->window_width = ww;
+    s->window_height = wh;
     if (s->swapchain_width != w || s->swapchain_height != h) {
         s->swapchain_width = w;
         s->swapchain_height = h;
@@ -842,7 +1241,10 @@ void op_cmd_blit_to_swapchain(s_gpu_backend *gpu, s_gpu_render_target *target)
         return;
     id<MTLTexture> drawable = b.drawable.texture;
     id<MTLRenderPipelineState> pipeline = present_pipeline(b, drawable.pixelFormat);
-    metal_end_encoders(b);
+    if (b.base.ops != nullptr && b.base.ops->cmd_end_rendering != nullptr)
+        b.base.ops->cmd_end_rendering(&b.base);
+    else
+        metal_end_encoders(b);
     encode_present(*b.present_state, b.command_buffer, pipeline, t->color->texture, t->width, t->height, drawable);
 }
 
@@ -907,6 +1309,17 @@ static bool metal_present_selftest(MetalBackend &b)
     }
     const MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     char detail[256];
+
+    // An exact client blit, a fitted Retina drawable, and fixed-height presets on a tall panel.
+    uint32_t rect[4];
+    present_rect(1152, 640, 1152, 640, 1152, 640, rect);
+    t.check("Original 1:1", rect[0] == 0 && rect[1] == 0 && rect[2] == 1152 && rect[3] == 640, "1152x640");
+    present_rect(1152, 640, 1152, 640, 2304, 1280, rect);
+    t.check("Original Retina", rect[0] == 7 && rect[1] == 0 && rect[2] == 1138 && rect[3] == 640, "1138x640");
+    present_rect(1920, 1247, 1920, 1080, 3024, 1964, rect);
+    t.check("1080p letterbox", rect[0] == 0 && rect[1] == 83 && rect[2] == 1920 && rect[3] == 1080, "1920x1080");
+    present_rect(1920, 1080, 1728, 1080, 2560, 1440, rect);
+    t.check("16:10 pillarbox", rect[0] == 96 && rect[1] == 0 && rect[2] == 1728 && rect[3] == 1080, "1728x1080");
 
     // 7e3: known codewords (1.0 -> 384, 0.125 -> 64 denormal, 31.875 -> 1023, 2.5 -> 544, clamp 100 -> 1023, 0)
     const float in_7e3[2][4] = { { 1.0f, 0.125f, 31.875f, 1.0f }, { 2.5f, 100.0f, 0.0f, 0.0f } };
@@ -973,6 +1386,19 @@ static bool metal_present_selftest(MetalBackend &b)
     static_assert(sizeof(scale_parameters) == GPU_SCALE_IMAGE_PARAMETERS_SIZE, "resolve_scale.hlsl's parameters");
     id<MTLBuffer> scale_buffer = [b.device newBufferWithBytes:&scale_parameters length:sizeof(scale_parameters)
                                                       options:MTLResourceStorageModeShared];
+    // AA only sees the inner 2x2 viewport. Green is in a neighbouring viewport. The bright
+    // pixel inside must be filtered, alpha preserved, and surrounding texels left untouched.
+    uint8_t aa[16][4] = {}, zero_aa[16][4] = {};
+    for (int i = 0; i < 16; ++i) {
+        aa[i][0] = i == 10 ? 255 : 0;
+        aa[i][1] = i % 4 == 0 || i % 4 == 3 || i / 4 == 0 || i / 4 == 3 ? 255 : 0;
+        aa[i][3] = (uint8_t)(20 + 10 * i);
+    }
+    id<MTLTexture> src_aa = test_texture(b, MTLPixelFormatRGBA8Unorm, 4, 4, MTLTextureUsageShaderRead, aa, 16);
+    id<MTLTexture> dst_fxaa = test_texture(b, MTLPixelFormatRGBA8Unorm, 4, 4, rw, zero_aa, 16);
+    id<MTLTexture> aa_edges = test_texture(b, MTLPixelFormatRGBA8Unorm, 4, 4, rw, zero_aa, 16);
+    id<MTLTexture> aa_weights = test_texture(b, MTLPixelFormatRGBA8Unorm, 4, 4, rw, zero_aa, 16);
+    id<MTLTexture> dst_smaa = test_texture(b, MTLPixelFormatRGBA8Unorm, 4, 4, rw, zero_aa, 16);
     // present: a 2x2 red image into a 4x2 target -> pillarboxed: black, red, red, black
     const uint8_t red[4][4] = { { 255, 0, 0, 255 }, { 255, 0, 0, 255 }, { 255, 0, 0, 255 }, { 255, 0, 0, 255 } };
     id<MTLTexture> src_present = test_texture(b, MTLPixelFormatRGBA8Unorm, 2, 2, MTLTextureUsageShaderRead, red, 8);
@@ -981,7 +1407,8 @@ static bool metal_present_selftest(MetalBackend &b)
 
     if (!src_7e3 || !dst_7e3 || !src_pwl || !lin_pwl || !dst_pwl || !src_down || !dst_down || !depth || !stencil ||
         !dst_20e4 || !dst_unorm24 || !ramps || !src_gamma_a || !src_gamma_b || !dst_gamma_a || !dst_gamma_b ||
-        !src_scale || !dst_scale || !scale_buffer || !src_present || !dst_present) {
+        !src_scale || !dst_scale || !scale_buffer || !src_present || !dst_present ||
+        !src_aa || !dst_fxaa || !aa_edges || !aa_weights || !dst_smaa) {
         t.check("test resources", false, "allocation failed");
         return false;
     }
@@ -1012,6 +1439,11 @@ static bool metal_present_selftest(MetalBackend &b)
         run(k_kernel_display_gamma, src_gamma_a, dst_gamma_a, nil, ramps, 0, 2, 1);
         run(k_kernel_display_gamma, src_gamma_b, dst_gamma_b, nil, ramps, 4352, 2, 1);
         run(k_kernel_resolve_scale, src_scale, dst_scale, nil, scale_buffer, 0, 2, 2);
+        // The first 16 bytes of scale_buffer are also the AA rect (1,1,2,2).
+        run(k_kernel_fxaa, src_aa, dst_fxaa, nil, scale_buffer, 0, 2, 2);
+        run(k_kernel_smaa_edge, src_aa, aa_edges, nil, scale_buffer, 0, 2, 2);
+        run(k_kernel_smaa_weight, aa_edges, aa_weights, nil, scale_buffer, 0, 2, 2);
+        run(k_kernel_smaa_blend, src_aa, dst_smaa, aa_weights, scale_buffer, 0, 2, 2);
         [e endEncoding];
         encode_present(*state, commands, present, src_present, 2, 2, dst_present);
     });
@@ -1094,6 +1526,19 @@ static bool metal_present_selftest(MetalBackend &b)
         snprintf(detail, sizeof(detail), "(1,1) %g (0,0) %g", (float)out[1][1][0], (float)out[0][0][0]);
         t.check("scale_image_rect", ok, detail);
     }
+    for (id<MTLTexture> target : { dst_fxaa, dst_smaa }) {
+        uint8_t out[16][4];
+        [target getBytes:out bytesPerRow:16 fromRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0];
+        bool ok = out[10][0] > 0 && out[10][0] < 255;
+        for (int i = 0; i < 16; ++i) {
+            if (aa[i][1] != 0)
+                ok = ok && !memcmp(out[i], zero_aa[i], 4);
+            else
+                ok = ok && out[i][1] == 0 && out[i][2] == 0 && out[i][3] == aa[i][3];
+        }
+        snprintf(detail, sizeof(detail), "bright pixel %u %u %u %u", out[10][0], out[10][1], out[10][2], out[10][3]);
+        t.check(target == dst_fxaa ? "FXAA viewport and alpha" : "SMAA viewport and alpha", ok, detail);
+    }
     { // present (BGRA bytes)
         uint8_t out[2][4][4];
         [dst_present getBytes:out bytesPerRow:16 fromRegion:MTLRegionMake2D(0, 0, 4, 2) mipmapLevel:0];
@@ -1115,6 +1560,29 @@ static bool metal_present_selftest(MetalBackend &b)
 }
 
 // ---- the sibling entry points ----
+
+extern "C" uint32_t metal_cmd_antialias(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination,
+                              s_gpu_image *edges, s_gpu_image *weights, s_gpu_buffer *params,
+                              uint32_t offset, uint32_t width, uint32_t height)
+{
+    MetalBackend &b = metal(gpu);
+    const char *name = edges ? "SMAA" : "FXAA";
+    if (!source || !destination || !buffer_range(b, name, params, offset, 16))
+        return 0;
+    id<MTLBuffer> buffer = metal_buffer(params)->buffer;
+    id<MTLTexture> src = pass_source(b, name, metal_image(source));
+    id<MTLTexture> dst = pass_destination(b, name, metal_image(destination));
+    if (!edges)
+        return run_kernel(b, name, k_kernel_fxaa, src, dst, nil, buffer, offset, width, height);
+    if (!weights)
+        return 0;
+    id<MTLTexture> e = pass_destination(b, name, metal_image(edges));
+    id<MTLTexture> w = pass_destination(b, name, metal_image(weights));
+    // Helper dispatches share a serial encoder. Each step reads the previous step's output.
+    return run_kernel(b, name, k_kernel_smaa_edge, src, e, nil, buffer, offset, width, height) &&
+           run_kernel(b, name, k_kernel_smaa_weight, e, w, nil, buffer, offset, width, height) &&
+           run_kernel(b, name, k_kernel_smaa_blend, src, dst, w, buffer, offset, width, height);
+}
 
 void metal_present_fill_ops(s_gpu_backend_ops &o)
 {

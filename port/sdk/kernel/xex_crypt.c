@@ -9,6 +9,8 @@
 #include "map_swap.h"
 #if defined(__clang__) && defined(__x86_64__)
 #include <cpuid.h>
+#elif defined(__aarch64__) && defined(__ARM_FEATURE_SHA2)
+#include <arm_neon.h>
 #endif
 
 typedef unsigned char u8;
@@ -433,6 +435,40 @@ static void sha1_blocks_x86(u32 state[5], const u8 *blocks, u32 count)
     state[3] = abcd[0];
     state[4] = e[3];
 }
+#elif defined(__aarch64__) && defined(__ARM_FEATURE_SHA2)
+// The feature macro covers the SHA-1 instructions too. Every Apple Silicon Mac has them, so there is no
+// run-time check. Each group is four rounds; SHA1H derives the next E from the A saved before the group.
+static void sha1_blocks_arm(u32 state[5], const u8 *blocks, u32 count)
+{
+    static const u32 k[4] = { 0x5a827999u, 0x6ed9eba1u, 0x8f1bbcdcu, 0xca62c1d6u };
+    uint32x4_t abcd = vld1q_u32(state);
+    u32 e = state[4];
+    while (count--) {
+        const uint32x4_t initial_abcd = abcd;
+        const u32 initial_e = e;
+        uint32x4_t message[4];
+#pragma clang loop unroll(full)
+        for (int group = 0; group < 20; ++group) {
+            const int i = group & 3;
+            if (group < 4)
+                message[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(blocks + 16 * i)));
+            else
+                message[i] = vsha1su1q_u32(vsha1su0q_u32(message[i], message[(i + 1) & 3], message[(i + 2) & 3]),
+                                           message[(i + 3) & 3]);
+            const uint32x4_t input = vaddq_u32(message[i], vdupq_n_u32(k[group / 5]));
+            const u32 next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+            if (group < 5)                      abcd = vsha1cq_u32(abcd, e, input);
+            else if (group < 10 || group >= 15) abcd = vsha1pq_u32(abcd, e, input);
+            else                                abcd = vsha1mq_u32(abcd, e, input);
+            e = next_e;
+        }
+        abcd = vaddq_u32(abcd, initial_abcd);
+        e += initial_e;
+        blocks += 64;
+    }
+    vst1q_u32(state, abcd);
+    state[4] = e;
+}
 #endif
 
 void XeCryptShaInit(void *raw_state)
@@ -468,6 +504,13 @@ void XeCryptShaUpdate(void *raw_state, const void *data, u32 size)
     if (size >= 64u && cpu_has_sha1()) {
         u32 blocks = size / 64u;
         sha1_blocks_x86(s->state, p, blocks);
+        p += blocks * 64u;
+        size %= 64u;
+    }
+#elif defined(__aarch64__) && defined(__ARM_FEATURE_SHA2)
+    if (size >= 64u) {
+        u32 blocks = size / 64u;
+        sha1_blocks_arm(s->state, p, blocks);
         p += blocks * 64u;
         size %= 64u;
     }
