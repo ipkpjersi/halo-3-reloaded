@@ -20478,17 +20478,21 @@ void PORT_MS_ABI port_vk_draw_ao_shadow(const s_port_vk_draw *draw, const float 
         memcpy(ub, c.params, 32u * sizeof(float));
         ub[32] = 1.0f / ss_f;
         ub[33] = ss_f;
-        ub[34] = g_shadows.pixel_float != 0 ? g_shadows.pixel_float[4u * 108u] : 0.0f;
-        ub[35] = g_shadows.pixel_float != 0 ? g_shadows.pixel_float[4u * 108u + 1u] : 0.0f;
+        // The menus are drawn in strips (c108.xy: the strip's corner, guest pixels), but the resolved depth holds the
+        // whole screen: both passes work in its pixels, and pass 2 adds the corner to its strip-relative position.
+        ub[34] = g_shadows.pixel_float != 0 ? g_shadows.pixel_float[4u * 108u] * ss_f : 0.0f;
+        ub[35] = g_shadows.pixel_float != 0 ? g_shadows.pixel_float[4u * 108u + 1u] * ss_f : 0.0f;
+        ub[8] = ub[35];
+        ub[9] = ub[35] + (float)g_bound_color[0]->host_height - 1.0f;
         ub[36] = (float)(depth_desc.width - 1u);
         ub[37] = (float)(depth_desc.height - 1u);
         auto clamp_to = [](float v, float hi) { return v < 0.0f ? 0.0f : (v > hi ? hi : v); };
         // The player's window (ub[0..3], guest pixels) in pixels of the depth image: the pass neither reads nor
         // shades outside it, so one split-screen player's picture never shades another's.
-        ub[4] = clamp_to((c.params[0] - ub[34]) * ss_f, ub[36]);
-        ub[5] = clamp_to((c.params[1] - ub[35]) * ss_f, ub[37]);
-        ub[6] = clamp_to((c.params[2] - ub[34]) * ss_f - 1.0f, ub[36]);
-        ub[7] = clamp_to((c.params[3] - ub[35]) * ss_f - 1.0f, ub[37]);
+        ub[4] = clamp_to(c.params[0] * ss_f, ub[36]);
+        ub[5] = clamp_to(c.params[1] * ss_f, ub[37]);
+        ub[6] = clamp_to(c.params[2] * ss_f - 1.0f, ub[36]);
+        ub[7] = clamp_to(c.params[3] * ss_f - 1.0f, ub[37]);
         ub[38] = (float)half_w;
         ub[39] = (float)half_h;
 
