@@ -17156,7 +17156,11 @@ void xe_queue_portable_seed()
 #pragma clang diagnostic ignored "-Wc23-extensions"
 #endif
     static const uint8_t seed[] = {
+#if defined(__ANDROID__)
+#include "pipeline_seed.bin.inc"
+#else
 #embed "../../data/pipeline_seed.bin"
+#endif
     };
 #ifdef __clang__
 #pragma clang diagnostic pop

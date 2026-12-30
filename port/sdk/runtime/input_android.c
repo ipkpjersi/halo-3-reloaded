@@ -3,6 +3,7 @@
 #include "../input/port_input.h"
 
 #include <android/keycodes.h>
+#include <jni.h>
 #include <pthread.h>
 #include <time.h>
 
@@ -19,6 +20,9 @@ typedef struct {
 } port_android_pad;
 
 static port_android_pad g_pads[PORT_INPUT_USER_COUNT];
+// Touch shares player one. It never consumes a hardware slot or creates a second player.
+static port_android_pad g_touch;
+static unsigned g_trigger_taps;
 
 static port_android_pad *lookup_pad(int32_t device)
 {
@@ -72,6 +76,78 @@ static unsigned char trigger(float v)
     if (v >= 1.0f) return 255;
     if (!(v > 0.0f)) return 0;
     return (unsigned char)(v * 255.0f);
+}
+
+// Java owns the non-focusable touch panel. Keep the game's native input queue for
+// hardware events and direct taps outside the compact menu panel.
+#define TOUCH_JNI(name) Java_io_github_madebyjordan_halo3reloaded_TouchControls_##name
+
+JNIEXPORT jboolean JNICALL TOUCH_JNI(gameplay)(JNIEnv *env, jclass cls)
+{
+    (void)env;
+    (void)cls;
+    // Keep View held when the scoreboard opens under the finger.
+    const enum e_kbm_context role = port_input_keyboard_role();
+    return port_kbm_has_camera(role) || role == k_kbm_scoreboard ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL TOUCH_JNI(controllers)(JNIEnv *env, jclass cls, jintArray ids)
+{
+    (void)cls;
+    jsize count = (*env)->GetArrayLength(env, ids);
+    if (count > (jsize)PORT_INPUT_USER_COUNT)
+        count = PORT_INPUT_USER_COUNT;
+    jint devices[PORT_INPUT_USER_COUNT];
+    if (count)
+        (*env)->GetIntArrayRegion(env, ids, 0, count, devices);
+
+    pthread_mutex_lock(&g_pad_lock);
+    // Drop disconnected devices, including held buttons, and reserve slots for
+    // attached pads before the first input. A D-pad alone isn't a gamepad.
+    for (unsigned i = 0; i < PORT_INPUT_USER_COUNT; ++i) {
+        jsize j = 0;
+        while (j < count && devices[j] != g_pads[i].device) ++j;
+        if (j == count)
+            g_pads[i] = (port_android_pad){0};
+    }
+    for (jsize j = 0; j < count; ++j)
+        lookup_pad(devices[j]);
+    // A remaining player keeps their slot when player one disconnects.
+    const jboolean use_touch = g_pads[0].connected ? JNI_FALSE : JNI_TRUE;
+    g_touch = (port_android_pad){.connected = use_touch};
+    g_trigger_taps = 0;
+    pthread_mutex_unlock(&g_pad_lock);
+    return use_touch;
+}
+
+JNIEXPORT void JNICALL TOUCH_JNI(publish)(JNIEnv *env, jclass cls, jboolean active, jint keys,
+    jfloat lx, jfloat ly, jfloat rx, jfloat ry)
+{
+    (void)env;
+    (void)cls;
+    pthread_mutex_lock(&g_pad_lock);
+    if (!active) {
+        // Cancellation, switching layouts and losing focus must discard even short taps.
+        // Keep player one connected across menu transitions. Focus loss
+        // and device changes handle attachment separately.
+        g_touch = (port_android_pad){.connected = g_touch.connected};
+        g_trigger_taps = 0;
+    } else {
+        port_input_gamepad *state = &g_touch.state;
+        const unsigned buttons = (unsigned)keys;
+        g_touch.connected = 1;
+        g_touch.taps |= (unsigned short)(buttons & ~state->buttons);
+        if (!state->left_trigger) g_trigger_taps |= buttons & k_kbm_lt;
+        if (!state->right_trigger) g_trigger_taps |= buttons & k_kbm_rt;
+        *state = (port_input_gamepad){
+            .buttons = (unsigned short)buttons,
+            .left_trigger = buttons & k_kbm_lt ? 255 : 0,
+            .right_trigger = buttons & k_kbm_rt ? 255 : 0,
+            .thumb_lx = stick(lx), .thumb_ly = stick(ly),
+            .thumb_rx = stick(rx), .thumb_ry = stick(ry)
+        };
+    }
+    pthread_mutex_unlock(&g_pad_lock);
 }
 
 static int gamepad_event(AInputEvent *event, int type)
@@ -141,23 +217,50 @@ int32_t port_android_input(AInputEvent *event)
     return 1;
 }
 
+static port_input_gamepad sample_pad(port_android_pad *pad, int poll)
+{
+    port_input_gamepad state = pad->state;
+    if (poll && pad->connected) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        unsigned long long ms = (unsigned long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+        if (ms - pad->last_poll <= PORT_INPUT_TAP_WINDOW_MS) {
+            state.buttons |= pad->taps;
+            if (pad == &g_touch) {
+                if (g_trigger_taps & k_kbm_lt) state.left_trigger = 255;
+                if (g_trigger_taps & k_kbm_rt) state.right_trigger = 255;
+            }
+        }
+        pad->last_poll = ms;
+        pad->taps = 0;
+        if (pad == &g_touch) g_trigger_taps = 0;
+    }
+    return state;
+}
+
 int port_input_hardware_state(unsigned long user, port_input_gamepad *out, int poll)
 {
     if (user >= PORT_INPUT_USER_COUNT)
         return 0;
     pthread_mutex_lock(&g_pad_lock);
     port_android_pad *pad = &g_pads[user];
-    *out = pad->state;
-    if (poll && pad->connected) {
-        struct timespec now;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        unsigned long long ms = (unsigned long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-        if (ms - pad->last_poll <= PORT_INPUT_TAP_WINDOW_MS)
-            out->buttons |= pad->taps;
-        pad->last_poll = ms;
-        pad->taps = 0;
-    }
+    *out = sample_pad(pad, poll);
     int connected = pad->connected;
+    if (!user && g_touch.connected) {
+        const port_input_gamepad touch = sample_pad(&g_touch, poll);
+        out->buttons |= touch.buttons;
+        if (touch.left_trigger) out->left_trigger = 255;
+        if (touch.right_trigger) out->right_trigger = 255;
+        if (touch.thumb_lx || touch.thumb_ly) {
+            out->thumb_lx = touch.thumb_lx;
+            out->thumb_ly = touch.thumb_ly;
+        }
+        if (touch.thumb_rx || touch.thumb_ry) {
+            out->thumb_rx = touch.thumb_rx;
+            out->thumb_ry = touch.thumb_ry;
+        }
+        connected = 1;
+    }
     pthread_mutex_unlock(&g_pad_lock);
     return connected;
 }
@@ -175,5 +278,7 @@ void port_input_hardware_shutdown(void)
     pthread_mutex_lock(&g_pad_lock);
     for (unsigned i = 0; i < PORT_INPUT_USER_COUNT; i++)
         g_pads[i] = (port_android_pad){0};
+    g_touch = (port_android_pad){0};
+    g_trigger_taps = 0;
     pthread_mutex_unlock(&g_pad_lock);
 }

@@ -41,9 +41,11 @@ public final class ImportTest {
             byte[] data = pack(abi == 0 ? 2 : 3, abi);
             Files.write(path, data);
             check(DiscImport.validPack(file, true), "Valid shader table rejected");
+            check(DiscImport.packAbi(file, false) == abi && DiscImport.packAbi(file, true) == abi, "Wrong shader ABI");
             data[data.length - 5] ^= 1;
             Files.write(path, data);
             check(!DiscImport.validPack(file, true), "Damaged table accepted");
+            check(DiscImport.packAbi(file, true) == -1, "Invalid pack reported an ABI");
         }
         Files.write(path, pack(4, 5));
         check(!DiscImport.validPack(file), "DirectX pack accepted");
@@ -92,9 +94,28 @@ public final class ImportTest {
             Files.write(stage.resolve("fixture"), new byte[]{2});
             if (complete) Files.createFile(stage.resolve(".publish"));
             DiscImport.recover(root.toFile());
+            check(DiscImport.shaderUpdate(root.toFile()).exists() == complete, "Incorrect shader invalidation");
             check(!Files.exists(stage), "Staging folder left behind");
             check(Files.readAllBytes(target)[0] == (complete ? 2 : 1), "Interrupted import recovery");
         }
+    }
+
+    private static void testShaderSetup(Path root) throws IOException {
+        File marker = DiscImport.shaderUpdate(root.toFile());
+        File destination = root.resolve("fixture").toFile();
+        File tmp = root.resolve("pending").toFile();
+        byte[] previous = pack(3, 6);
+        Files.write(destination.toPath(), previous);
+        byte[] bad = pack(3, 7);
+        bad[104] ^= 1;
+        Files.write(tmp.toPath(), bad);
+        reject(() -> ShaderBuilder.publish(root.toFile(), tmp, destination));
+        check(marker.exists() && java.util.Arrays.equals(previous, Files.readAllBytes(destination.toPath())),
+                "Damaged output replaced a working pack or cleared the update flag");
+        Files.write(tmp.toPath(), pack(3, 7));
+        ShaderBuilder.publish(root.toFile(), tmp, destination);
+        check(!marker.exists() && !tmp.exists() && DiscImport.packAbi(destination, true) == 7,
+                "Build was not published atomically");
     }
 
     public static void main(String[] args) throws IOException {
@@ -103,8 +124,11 @@ public final class ImportTest {
             testPacks(root.resolve("fixture"));
             testDisc(root.resolve("fixture"));
             testRecovery(root);
+            testShaderSetup(root);
             System.out.println("Android importer checks passed");
         } finally {
+            Files.deleteIfExists(root.resolve("pending"));
+            Files.deleteIfExists(DiscImport.shaderUpdate(root.toFile()).toPath());
             Files.deleteIfExists(root.resolve("fixture"));
             Files.deleteIfExists(root);
         }

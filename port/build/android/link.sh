@@ -25,7 +25,7 @@ while IFS= read -r object; do
   printf '"%s"\n' "$object"
 done < "$out/selected.txt" > "$out/objects.rsp"
 
-printf '{ global: ANativeActivity_onCreate; local: *; };\n' > "$out/exports.ver"
+printf '{ global: ANativeActivity_onCreate; Java_io_github_madebyjordan_halo3reloaded_TouchControls_*; local: *; };\n' > "$out/exports.ver"
 "$compiler" --target="$target" --sysroot="$sysroot" -shared -static-libstdc++ \
   -o "$build/libhalo3.so" @"$out/objects.rsp" -landroid -llog -laaudio -lz -lm -ldl \
   -Wl,--allow-multiple-definition,--no-undefined,--no-dependent-libraries,-soname,libhalo3.so \

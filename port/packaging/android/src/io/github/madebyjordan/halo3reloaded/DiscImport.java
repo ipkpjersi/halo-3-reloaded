@@ -126,25 +126,31 @@ final class DiscImport {
     static boolean validPack(File file) { return validPack(file, false); }
 
     static boolean validPack(File file, boolean verifyTables) {
+        return packAbi(file, verifyTables) >= 0;
+    }
+
+    // Version 2 predates the Xenos ABI field. Keep it distinct from a malformed pack.
+    static int packAbi(File file, boolean verifyTables) {
+        int abi = 0;
         try (RandomAccessFile in = new RandomAccessFile(file, "r")) {
-            if (in.readInt() != 0x48335350) return false;
+            if (in.readInt() != 0x48335350) return -1;
             int version = Integer.reverseBytes(in.readInt());
             int header = Integer.reverseBytes(in.readInt());
             long size = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
-            if (size != in.length() || header >= size) return false;
+            if (size != in.length() || header >= size) return -1;
             if (version == 2) {
-                if (header != 96) return false;
+                if (header != 96) return -1;
             } else if (version == 3) {
-                int abi = Integer.reverseBytes(in.readInt());
+                abi = Integer.reverseBytes(in.readInt());
                 if (!(((abi == 5 || abi == 7) && header == 104) || (abi == 6 && header == 128)))
-                    return false;
-            } else return false;
-            if (in.readInt() == 0) return false;
+                    return -1;
+            } else return -1;
+            if (in.readInt() == 0) return -1;
             in.seek(version == 2 ? 48 : 76);
             long blobSize = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
             long blobOffset = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
-            if (blobSize == 0 || blobOffset < header || blobOffset + blobSize > size) return false;
-            if (!verifyTables) return true;
+            if (blobSize == 0 || blobOffset < header || blobOffset + blobSize > size) return -1;
+            if (!verifyTables) return abi;
             if (version == 2) in.skipBytes(4);
             long expected = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
             java.util.zip.CRC32 crc = new java.util.zip.CRC32();
@@ -156,8 +162,8 @@ final class DiscImport {
                 crc.update(block, 0, n);
                 remaining -= n;
             }
-            return crc.getValue() == expected;
-        } catch (IOException e) { return false; }
+            return crc.getValue() == expected ? abi : -1;
+        } catch (IOException e) { return -1; }
     }
 
     static boolean startsWith(File file, String prefix) throws IOException {
@@ -179,13 +185,19 @@ final class DiscImport {
         }
     }
 
+    static File shaderUpdate(File root) { return new File(root, ".shader-update"); }
+
     static boolean pending(File root) { return new File(root, STAGE).exists(); }
 
     static void recover(File root) throws IOException {
         File stage = new File(root, STAGE);
         if (!stage.exists()) return;
         File marker = new File(stage, PUBLISH);
-        drain(stage, marker.isFile() ? root : null);
+        // Invalidate the previous pack before publishing any changed maps, even
+        // when recovering an interrupted disc or ODST import after a restart.
+        boolean publish = marker.isFile();
+        if (publish) shaderUpdate(root).createNewFile();
+        drain(stage, publish ? root : null);
     }
 
     private static void drain(File dir, File destination) throws IOException {

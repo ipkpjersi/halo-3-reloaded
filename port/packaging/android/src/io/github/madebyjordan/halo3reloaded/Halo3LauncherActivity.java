@@ -20,7 +20,7 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
     private LauncherModel model;
     private boolean compact;
     private TextView status, disc, pack;
-    private Button play, cancel;
+    private Button play, cancel, build, locations;
     private final java.util.List<Button> imports = new java.util.ArrayList<>();
     private ProgressBar progress;
 
@@ -137,6 +137,15 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
         compact = getResources().getConfiguration().screenHeightDp < 540;
         imports.clear();
         ScrollView scroll = new ScrollView(this);
+        // Android 15 lays the launcher out behind the status bar and camera cutout.
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            scroll.setOnApplyWindowInsetsListener((view, windowInsets) -> {
+                android.graphics.Insets safe = windowInsets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return windowInsets;
+            });
+        }
         LinearLayout content = column();
         pad(content, compact ? 12 : 20, 20);
         scroll.addView(content);
@@ -149,9 +158,11 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
         play = action(hero, "Play", true, () -> {
             if (model.ready()) startActivity(new Intent(this, Halo3GameActivity.class)
                     .putExtra("shaderPack", model.pack().getAbsolutePath())
+                    .putExtra("saveRoot", model.saves.root.getAbsolutePath())
                     .putExtra("discRoot", model.root.getAbsolutePath()));
         });
-        cancel = action(hero, "Cancel import", false, () -> model.cancelled = true);
+        locations = action(hero, "Data locations", false, this::locations);
+        cancel = action(hero, "Cancel import", false, model::cancel);
 
         LinearLayout library = card(content, false);
         disc = label(library, "", 18, TEXT);
@@ -164,24 +175,117 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
 
         LinearLayout shaders = card(content, false);
         pack = label(shaders, "", 18, TEXT);
-        label(shaders, "Select halo3_shaders.pack from the shaders folder of your Reloaded installation.", 14, MUTED);
-        imports.add(action(shaders, "Import Vulkan shaders", false, () -> pick(LauncherModel.PACK)));
-        label(content, "Connect a gamepad before playing. Keep this screen open during imports.", 14, MUTED);
+        label(shaders, "Shaders build automatically from your maps on this device.", 14, MUTED);
+        LinearLayout tools = new LinearLayout(this);
+        shaders.addView(tools);
+        build = action(tools, "Build shaders", false, () -> model.run(LauncherModel.BUILD, null));
+        imports.add(action(tools, "Import pack", false, () -> pick(LauncherModel.PACK)));
+        label(content, "Use touch controls or connect a gamepad. The touch pad hides automatically. Keep this screen open during setup.", 14, MUTED);
         setContentView(scroll);
         changed();
     }
 
     @Override public void changed() {
         disc.setText(model.discReady ? "Game files installed" : "Game files");
-        pack.setText(model.packReady ? "Vulkan shaders installed" : "Vulkan shaders");
+        pack.setText(model.shaderAbi > 0 ? "Vulkan shaders installed (ABI " + model.shaderAbi + ")" :
+                model.packReady ? "Vulkan shaders installed" : "Vulkan shaders");
         status.setText(model.message);
         play.setEnabled(model.ready());
         play.setAlpha(model.ready() ? 1f : .5f);
         progress.setVisibility(model.busy ? View.VISIBLE : View.GONE);
         progress.setIndeterminate(model.fraction < 0);
         if (model.fraction >= 0) progress.setProgress(model.fraction);
+        locations.setEnabled(!model.busy);
+        locations.setVisibility(model.importing ? View.GONE : View.VISIBLE);
+        locations.setAlpha(locations.isEnabled() ? 1f : .5f);
+        cancel.setText(model.moving() ? "Cancel move" : model.building() ? "Cancel build" : "Cancel import");
         cancel.setVisibility(model.importing ? View.VISIBLE : View.GONE);
-        for (Button button : imports) button.setEnabled(!model.busy && model.root != null);
+        build.setText(model.packReady ? "Rebuild shaders" : "Build shaders");
+        boolean available = !model.busy && model.root != null && model.saves != null;
+        build.setEnabled(available && model.discReady);
+        build.setAlpha(build.isEnabled() ? 1f : .5f);
+        if (model.importing) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        for (Button button : imports) {
+            button.setEnabled(available);
+            button.setAlpha(available ? 1f : .5f);
+        }
+    }
+
+    private ScrollView dialogBody(LinearLayout body) {
+        pad(body, 20, 12);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        return scroll;
+    }
+
+    private void locations() {
+        LinearLayout body = column();
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Data locations")
+                .setView(dialogBody(body)).setNegativeButton("Close", null)
+                .setNeutralButton("Refresh", (d, which) -> model.inspect()).create();
+        locationRow(body, dialog, "Game files and shaders", model.games);
+        locationRow(body, dialog, "Player saves and profiles", model.saves);
+        TextView note = label(body, "Choose an app folder on this device or a mounted SD card. " +
+                "Uninstalling the app removes these files.", 14, MUTED);
+        note.setPadding(0, dp(16), 0, 0);
+        dialog.show();
+    }
+
+    private void locationRow(LinearLayout body, AlertDialog dialog, String title, GameStorage current) {
+        Button button = action(body, title, false, () -> {
+            dialog.dismiss();
+            chooseLocation(title, current);
+        });
+        button.setEnabled(current != null);
+        button.setAlpha(button.isEnabled() ? 1f : .5f);
+        TextView info = label(body, current == null ? "Reconnect this drive and tap Refresh." : current.label, 15, CYAN);
+        info.setPadding(0, dp(4), 0, dp(8));
+    }
+
+    private void chooseLocation(String title, GameStorage current) {
+        LinearLayout body = column();
+        java.util.List<GameStorage.Volume> volumes = GameStorage.volumes(this);
+        label(body, "Current folder", 14, CYAN);
+        label(body, current.root.getAbsolutePath(), 14, MUTED).setTextIsSelectable(true);
+        RadioGroup choices = new RadioGroup(this);
+        body.addView(choices);
+        for (int i = 0; i < volumes.size(); ++i) {
+            GameStorage.Volume volume = volumes.get(i);
+            RadioButton choice = new RadioButton(this);
+            choice.setId(i + 1);
+            choice.setText(volume.description);
+            choice.setTextColor(TEXT);
+            choice.setMinHeight(dp(48));
+            choices.addView(choice);
+            if (current.id.equals(volume.id)) choices.check(choice.getId());
+        }
+        label(body, current.player ? "Folder in Reloaded/Saves" : "Folder in Reloaded/Games", 14, CYAN);
+        EditText name = new EditText(this);
+        name.setSingleLine(true);
+        name.setHint("New folder name");
+        name.setText(current.folder.isEmpty() ? "Main" : current.folder);
+        name.setSelectAllOnFocus(true);
+        body.addView(name);
+        label(body, "Existing files will be copied and verified before the originals are removed. " +
+                "Keep the launcher open during the move.", 14, MUTED);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setView(dialogBody(body))
+                .setNegativeButton("Cancel", null).setPositiveButton("Use folder", null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String folder = name.getText().toString().trim();
+            int index = choices.getCheckedRadioButtonId() - 1;
+            if (index < 0) {
+                Toast.makeText(this, "Choose a storage location.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (!DataMove.validName(folder)) {
+                name.setError("Use a name of 1 to 48 characters without slashes or reserved symbols.");
+                return;
+            }
+            GameStorage target = new GameStorage(current.player, volumes.get(index), folder);
+            dialog.dismiss();
+            if (!current.root.equals(target.root)) model.move(target);
+        });
     }
 
     private void pick(int kind) {

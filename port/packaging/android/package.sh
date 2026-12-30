@@ -81,9 +81,11 @@ sources=("$here"/src/io/github/madebyjordan/halo3reloaded/*.java "$stage"/genera
 "$jdk/bin/jar" -J-Djava.io.tmpdir="$TMPDIR" cf "$stage/classes.jar" -C "$stage/classes" .
 "$tools/d8" -JDjava.io.tmpdir="$TMPDIR" --release --lib "$platform" --min-api "$minimum_api" \
   --output "$stage/dex" "$stage/classes.jar"
-"$strip" --strip-unneeded -o "$stage/lib/arm64-v8a/libhalo3.so" "$build/libhalo3.so"
+for binary in libhalo3.so libshaderpack.so; do
+  "$strip" --strip-unneeded -o "$stage/lib/arm64-v8a/$binary" "$build/$binary"
+done
 (cd "$stage/dex" && zip -q ../unsigned.apk classes.dex)
-(cd "$stage" && zip -q -0 unsigned.apk lib/arm64-v8a/libhalo3.so)
+(cd "$stage" && zip -q -0 unsigned.apk lib/arm64-v8a/libhalo3.so lib/arm64-v8a/libshaderpack.so)
 "$tools/zipalign" -f -P 16 4 "$stage/unsigned.apk" "$stage/aligned.apk"
 "$tools/apksigner" sign "${signing[@]}" --v4-signing-enabled false --out "$stage/signed.apk" "$stage/aligned.apk"
 "$tools/apksigner" verify "$stage/signed.apk"

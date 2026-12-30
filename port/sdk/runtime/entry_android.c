@@ -20,6 +20,7 @@ int PORT_MS_ABI main(void);
 
 static const char *g_files_directory;
 static const char *g_content_directory;
+static const char *g_save_directory;
 static int g_started;
 
 const char *port_android_files_directory(void) { return g_files_directory; }
@@ -53,6 +54,7 @@ static void *run_game(void *unused)
     // The alternate signal stack and watchdog belong to this thread.
     port_install_crash_handler();
     port_protect_poisoned_data();
+    import_debug_property("debug.halo3.vulkan_max", "HALO3_VULKAN_MAX");
     import_debug_property("debug.halo3.frame_stats", "HALO3_FRAME_STATS");
     import_debug_property("debug.halo3.frame_trace", "HALO3_FRAME_TRACE");
     import_debug_property("debug.halo3.gpu_pass_trace", "HALO3_GPU_PASS_TRACE");
@@ -95,7 +97,8 @@ static void app_command(struct android_app *app, int32_t command)
     switch (command) {
     case APP_CMD_INIT_WINDOW:
         // Storage may be unmounted between the launcher's readiness check and the first window.
-        if (!g_content_directory || access(g_content_directory, R_OK) != 0) {
+        if (!g_content_directory || access(g_content_directory, R_OK) != 0 ||
+            !g_save_directory || access(g_save_directory, R_OK | W_OK) != 0) {
             port_write_error("port: Android game storage is unavailable\n");
             ANativeActivity_finish(app->activity);
             break;
@@ -176,7 +179,10 @@ void android_main(struct android_app *app)
 {
     ANativeActivity_setWindowFlags(app->activity, AWINDOW_FLAG_KEEP_SCREEN_ON, 0);
     g_files_directory = app->activity->internalDataPath;
-    g_content_directory = app->activity->externalDataPath;
+    g_save_directory = getenv("HALO3_ANDROID_SAVES");
+    g_content_directory = getenv("HALO3_DISC");
+    if (!g_content_directory || !*g_content_directory)
+        g_content_directory = app->activity->externalDataPath;
     live_android_init(app->activity);
     app->onAppCmd = app_command;
     app->onInputEvent = input_event;

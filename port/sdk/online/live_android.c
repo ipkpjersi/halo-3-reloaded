@@ -2,13 +2,15 @@
 // but the Live pool can hand it to a different worker for its next request.
 #include "live_android.h"
 #include "live_host.h"
+#include "../xam/guide_host.h"
 
 #include <android/log.h>
 #include <pthread.h>
 
 static JavaVM *vm;
 static pthread_key_t attached;
-static jclass tls_class;
+static jclass tls_class, game_class;
+static jmethodID open_file_url;
 static jmethodID connect_method, send_method, recv_method, pending_method, close_method;
 
 static void detach_thread(void *unused)
@@ -70,6 +72,14 @@ void live_android_init(ANativeActivity *activity)
         return;
     // android_main is native_app_glue's pthread. FindClass there uses the boot loader.
     jclass activity_class = (*env)->GetObjectClass(env, activity->clazz);
+    // The Guide opens shared-file links from a worker. Cache the app class,
+    // never the activity itself, before the game starts its worker threads.
+    if (activity_class && !game_class) {
+        open_file_url = (*env)->GetStaticMethodID(env, activity_class, "openFileUrl", "(Ljava/lang/String;)Z");
+        if (open_file_url)
+            game_class = (*env)->NewGlobalRef(env, activity_class);
+        clear_exception(env);
+    }
     jmethodID get_loader = activity_class ? (*env)->GetMethodID(env, activity_class, "getClassLoader",
         "()Ljava/lang/ClassLoader;") : NULL;
     jobject loader = get_loader ? (*env)->CallObjectMethod(env, activity->clazz, get_loader) : NULL;
@@ -90,6 +100,16 @@ void live_android_init(ANativeActivity *activity)
     leave_jni(env, 0, 0);
     if (!tls_class)
         __android_log_write(ANDROID_LOG_ERROR, "Halo3", "live: could not initialize Android TLS bridge");
+}
+
+int guide_host_open_file_url(const char *url)
+{
+    JNIEnv *env = url && game_class ? enter_jni() : NULL;
+    if (!env)
+        return 0;
+    jstring link = (*env)->NewStringUTF(env, url);
+    int opened = link && (*env)->CallStaticBooleanMethod(env, game_class, open_file_url, link);
+    return leave_jni(env, opened, 0);
 }
 
 const char *live_host_tls_connect(live_host_socket sock, const char *host, const char *ca_file,

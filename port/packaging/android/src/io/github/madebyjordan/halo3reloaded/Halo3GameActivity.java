@@ -1,23 +1,58 @@
 package io.github.madebyjordan.halo3reloaded;
 
 import android.app.NativeActivity;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
 import android.content.res.Configuration;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.system.ErrnoException;
 import android.system.Os;
+import java.io.IOException;
+import java.nio.channels.FileLock;
 import java.util.Locale;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 
 public final class Halo3GameActivity extends NativeActivity {
+    private static volatile Context appContext;
+    // The game process can outlive its activity while the title flushes saves.
+    private static FileLock storageLock;
+    private TouchControls controls;
+    private boolean resumed;
+
+    // Called by the native Guide worker for a user-selected file.
+    private static boolean openFileUrl(String url) {
+        Context app = appContext;
+        if (app == null || !url.startsWith("https://blam.network/halo3/file/")) return false;
+        try {
+            app.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            return false;
+        }
+    }
+
     @Override protected void onCreate(Bundle state) {
+        appContext = getApplicationContext();
         // NativeActivity starts its game thread in super.onCreate. Pin the same inputs the
         // launcher just verified, including automatic pack selection and relative INI paths.
+        try {
+            if (storageLock == null) storageLock = DataMove.lock(getFilesDir());
+        } catch (IOException e) {
+            // NativeActivity must still receive onCreate. An empty save root
+            // makes the native window check finish before starting the title.
+            android.widget.Toast.makeText(this, e.getMessage(), android.widget.Toast.LENGTH_LONG).show();
+        }
         String pack = getIntent().getStringExtra("shaderPack");
         String disc = getIntent().getStringExtra("discRoot");
+        String saves = getIntent().getStringExtra("saveRoot");
         try {
+            Os.setenv("HALO3_ANDROID_SAVES", storageLock != null && saves != null ? saves : "", true);
             if (pack != null) Os.setenv("HALO3_SHADER_PACK", pack, true);
             Os.setenv("HALO3_DATA", getFilesDir().getAbsolutePath(), true);
             if (disc != null) Os.setenv("HALO3_DISC", disc, true);
@@ -31,16 +66,29 @@ public final class Halo3GameActivity extends NativeActivity {
                     Os.setenv("HALO3_HOST_REGION", region.toUpperCase(Locale.ROOT), false);
             }
         } catch (ErrnoException e) { throw new IllegalStateException(e); }
+        // Load through the app class loader as well as NativeActivity so Java can resolve
+        // the touch pad's JNI methods against this same library.
+        System.loadLibrary("halo3");
         super.onCreate(state);
+        controls = new TouchControls(this);
     }
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
+        controls.setActive(hasWindowFocus());
         requestHighRefreshRate();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        controls.setActive(false);
+        super.onPause();
     }
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
+        if (controls != null) controls.configurationChanged();
         requestHighRefreshRate();
     }
 
@@ -75,6 +123,7 @@ public final class Halo3GameActivity extends NativeActivity {
     @Override @SuppressWarnings("deprecation")
     public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        if (controls != null) controls.setActive(focused && resumed);
         if (!focused) return;
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController bars = getWindow().getInsetsController();

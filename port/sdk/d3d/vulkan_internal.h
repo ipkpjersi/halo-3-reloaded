@@ -336,7 +336,8 @@ struct s_vulkan_memory_set {
 };
 
 /* The dynamic rendering fallback (vulkan_backend.cpp, begin_rendering_native): render passes by formats and load ops,
- * imageless framebuffers by render pass, size and attachment descriptions; both kept for the device's life. */
+ * imageless framebuffers by render pass, size and attachment descriptions. Vulkan 1.1 also keys on views
+ * and releases their framebuffers when the actual GPU images retire. */
 #define VULKAN_RENDER_PASS_ATTACHMENTS (VULKAN_MAX_COLOR_ATTACHMENTS + 1u) /* colors, then depth / stencil */
 struct s_vulkan_render_pass_entry {
     uint32_t formats[VULKAN_RENDER_PASS_ATTACHMENTS]; /* VkFormat; VK_FORMAT_UNDEFINED: unused */
@@ -352,6 +353,9 @@ struct s_vulkan_framebuffer_entry {
     uint32_t formats[VULKAN_RENDER_PASS_ATTACHMENTS], usage[VULKAN_RENDER_PASS_ATTACHMENTS],
         flags[VULKAN_RENDER_PASS_ATTACHMENTS], image_width[VULKAN_RENDER_PASS_ATTACHMENTS],
         image_height[VULKAN_RENDER_PASS_ATTACHMENTS], layers[VULKAN_RENDER_PASS_ATTACHMENTS];
+#ifdef __ANDROID__
+    VkImageView views[VULKAN_RENDER_PASS_ATTACHMENTS];
+#endif
     VkFramebuffer framebuffer; /* last: entries compare up to it */
 };
 struct s_vulkan_render_passes {
@@ -555,9 +559,10 @@ struct s_vulkan_backend {
 
     s_vulkan_buffer *null_vertex_buffer;  /* k_xenos_vertex_null_buffer_data, created on first use */
 
-    /* Vulkan 1.2 devices and ABI 7 packs. */
-    uint32_t api_version;       /* the version the device runs at: 1.3, or 1.2 with the promoted extensions it has */
-    uint32_t dynamic_rendering; /* vkCmdBeginRendering; 0: render passes into imageless framebuffers instead */
+    /* Vulkan capabilities and ABI 7 packs. */
+    uint32_t api_version;       /* negotiated version, capped by both the loader and the device */
+    uint32_t dynamic_rendering; /* vkCmdBeginRendering; 0: render passes instead */
+    uint32_t dynamic_vertex_stride; /* vkCmdBindVertexBuffers2; 0: shader vertex fetch only */
     uint32_t memory_views;      /* the creator's pack is ABI 7: guest memory through set 2, no device addresses */
     s_vulkan_buffer *null_storage_buffer; /* set 2's unbound entries (vulkan_cmd_bind_xenos_memory), on first use */
     struct s_vulkan_memory_set memory_sets[VULKAN_MEMORY_SET_CACHE];

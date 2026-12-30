@@ -63,7 +63,7 @@ u32 intern(Strings *st, Str s);
 Str tool_version(Str tool);
 
 // zlib level 9 of data (a heap buffer)
-Slice<u8> compress9(Slice<u8> data);
+Slice<u8> compress_module(Slice<u8> data, int level = 9);
 
 // ---- spawn.cpp ----
 
@@ -81,6 +81,9 @@ Spawn_Result dxil_spawn(Slice<Str> cmd);
 struct Map_File {
     Str path;
     Array<u8> b;
+#ifdef __ANDROID__
+    bool mapped;
+#endif
     u32 vbase; // tag-space virtual base
     isize tag_file; // file offset of the tag section
     isize tag_size;
@@ -117,6 +120,7 @@ struct Tag_Group {
     char g[4];
 };
 bool map_open(Str path, Map_File *m);
+void map_close(Map_File *m);
 bool map_open_bytes(Str path, Array<u8> b, Map_File *m); // takes `b`
 bool map_at(Map_File *m, u32 ptr, isize size, isize *at);
 Str map_sid(Map_File *m, u32 v);
