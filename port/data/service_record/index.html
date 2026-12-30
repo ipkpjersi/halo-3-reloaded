@@ -578,7 +578,7 @@ function carnage(g) {
   for (const p of rows) {
     const team = g.teams ? `<td><span class="swatch" style="background:${TEAM_COLORS[p.team] || '#888'}"></span>` +
       `${TEAM_NAMES[p.team] || 'Team ' + (p.team + 1)}</td>` : '';
-    html += `<tr class="${p.me ? 'mine' : ''}"><td>${esc(p.name)}${p.bot ? ' <span class="dimtext">(bot)</span>' : ''}</td>${team}` +
+    html += `<tr class="${p.me ? 'mine' : ''}"><td>${esc(p.name)}${p.bot ? ` <span class="dimtext">(bot${p.difficulty ? ', ' + esc(p.difficulty) : ''})</span>` : ''}</td>${team}` +
       `<td>${place(p.place)}</td><td class="n">${num(p.score)}</td><td class="n">${p.kills}</td><td class="n">${p.deaths}</td>` +
       `<td class="n">${p.assists}</td></tr>`;
   }
