@@ -741,10 +741,11 @@ int op_xenos_layout(s_gpu_backend *gpu, s_shader_pack *pack, s_gpu_xenos_layout 
     const uint32_t samplers = 6u * XE_SAMPLER_VARIANT_STRIDE, images = XE_BINDING_SAMPLER;
     if (abi6 && !vulkan_backend_supports_xenos_abi6(v))
         return 0;
-    if (!abi6 && (limits.maxPerStageDescriptorSamplers < samplers || limits.maxDescriptorSetSamplers < samplers ||
-        limits.maxPerStageDescriptorSampledImages < images || limits.maxDescriptorSetSampledImages < images ||
-        limits.maxPerStageDescriptorUniformBuffers < blocks || limits.maxDescriptorSetUniformBuffersDynamic < blocks ||
-        limits.maxBoundDescriptorSets < 2)) {
+    const bool texture_limits_ok = v->texture_update_after_bind ||
+        (limits.maxPerStageDescriptorSamplers >= samplers && limits.maxDescriptorSetSamplers >= samplers &&
+         limits.maxPerStageDescriptorSampledImages >= images && limits.maxDescriptorSetSampledImages >= images);
+    if (!abi6 && (!texture_limits_ok || limits.maxPerStageDescriptorUniformBuffers < blocks ||
+                  limits.maxDescriptorSetUniformBuffersDynamic < blocks || limits.maxBoundDescriptorSets < 2)) {
         vulkan_log(v, "vulkan: the device's descriptor limits are below the Xenos pipeline layout's (192 samplers, 128 "
                       "sampled images, 6 dynamic uniform buffers): the Xenos shader pack cannot be used");
         return 0;
@@ -768,7 +769,8 @@ int op_xenos_layout(s_gpu_backend *gpu, s_shader_pack *pack, s_gpu_xenos_layout 
             const VkDescriptorType type = b < images ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLER;
             textures[b] = { b, (uint32_t)type, 1, all };
         }
-        set_layouts[XE_SET_TEXTURES] = vulkan_descriptor_set_layout_get(v, textures, images + samplers);
+        set_layouts[XE_SET_TEXTURES] = vulkan_descriptor_set_layout_with_flags(v, textures, images + samplers,
+            v->texture_update_after_bind ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT : 0);
     }
     if (set_layouts[0] == VK_NULL_HANDLE || set_layouts[1] == VK_NULL_HANDLE)
         return 0;

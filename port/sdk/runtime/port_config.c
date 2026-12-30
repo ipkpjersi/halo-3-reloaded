@@ -66,7 +66,11 @@ static const char *const k_https_providers[] = { "schannel", "openssl", 0 };
                               "d3d10 (Direct3D 10 graphics cards) or opengl (OpenGL 3.1 or later); the game uses Vulkan when the one asked for cannot start"
 #else
 static const char *const k_renderers[] = { "auto", "vulkan", "opengl", 0 }; // Direct3D is Windows only
+#if defined(PORT_MACOS_ARM64)
+#define PORT_RENDERER_COMMENT "the graphics API: auto (native Metal when available) or vulkan (MoltenVK)"
+#else
 #define PORT_RENDERER_COMMENT "the graphics API: auto (Vulkan), vulkan or opengl (OpenGL 3.1 or later)"
+#endif
 #endif
 static const char *const k_text_chat_sizes[] = { "small", "normal", "large", "extra_large", 0 };
 static const char *const k_draw_distances[] = { "1", "2", "4", 0 };

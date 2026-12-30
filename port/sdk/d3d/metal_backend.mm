@@ -4,6 +4,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <Foundation/Foundation.h>
 #include "metal_internal.h"
+#include "metal_support.h"
 #include "../../shaders/shader_pack.h"
 #include <memory>
 #include <new>
@@ -296,7 +297,10 @@ static bool ring_alloc(MetalBackend &b, MetalRing &r, size_t size, size_t alignm
                 out->buffer = chunk;
                 out->offset = start;
                 out->cpu = (uint8_t *)chunk.contents + start;
-                out->gpu_address = chunk.gpuAddress + start;
+                if (@available(macOS 13.0, *))
+                    out->gpu_address = chunk.gpuAddress + start;
+                else
+                    return false;
                 return true;
             }
             r.current++;
@@ -1113,8 +1117,7 @@ extern "C" gpu_result metal_gpu_backend_create(const s_gpu_backend_create_info *
     }
     // Argument buffers tier 2 hold the Xenos bind groups (128 images + 192 samplers), Metal 3 gives gpuAddress /
     // gpuResourceID, unified memory makes every buffer shared.
-    if (![b.device supportsFamily:MTLGPUFamilyMetal3] || !b.device.hasUnifiedMemory ||
-        b.device.argumentBuffersSupport < MTLArgumentBuffersTier2) {
+    if (!metal_device_supported(b.device)) {
         metal_log(b, "metal: %s lacks Metal 3, unified memory or argument buffers tier 2", b.device.name.UTF8String);
         return k_gpu_unsupported;
     }

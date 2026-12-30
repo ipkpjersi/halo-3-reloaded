@@ -16,6 +16,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 ARCHES = ("arm64", "x86_64")
+MINIMUM_MACOS = plistlib.loads((HERE / "Info.plist").read_bytes())["LSMinimumSystemVersion"]
 GAME_ID = "io.github.madebyjordan.halo3"
 MVK_URL = "https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar"
 MVK_SHA = "f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e"
@@ -72,6 +73,11 @@ def game_images(args, staging):
     test = staging / "test-update"
     run("clang", "-fobjc-arc", "-framework", "AppKit", "-framework", "Security", HERE / "test_update.m", "-o", test)
     run(test)
+    test = staging / "test-launcher"
+    run("clang", "-fobjc-arc", f"-mmacosx-version-min={MINIMUM_MACOS}", "-I", REPO / "port/shaders",
+        "-framework", "AppKit", "-framework", "UniformTypeIdentifiers", "-framework", "Security",
+        "-framework", "Metal", "-lz", HERE / "test_launcher.m", HERE / "update.m", "-o", test)
+    run(test)
     out = Path(os.environ.get("OUT_DIR", REPO / "build-pc/macos")).resolve()
     env = dict(os.environ, HALO3_VERSION=args.tag, OUT_DIR=str(out), HALO3_UPDATE_REPO="madebyjordan/halo-3-reloaded")
     for key in ("HALO3_PIPELINE_KEYS", "HALO3_PLAYTEST_PROFILE", "HALO3_DATA", "HALO3_DISC", "HALO3_CONFIG"):
@@ -121,7 +127,7 @@ def verify_bundle(app, tag, arch):
     if (info["CFBundleIdentifier"] != GAME_ID or
             info["CFBundleExecutable"] != "Halo3Launcher" or info["CFBundleShortVersionString"] != expected or
             info.get("CFBundlePackageType") != "APPL" or info.get("CFBundleVersion") != expected or
-            info["LSMinimumSystemVersion"] != "14.4" or "Halo3PlaytestProfile" in info):
+            info["LSMinimumSystemVersion"] != MINIMUM_MACOS or "Halo3PlaytestProfile" in info):
         raise ValueError(f"Unexpected app metadata in {app.name}")
     run("codesign", "--verify", "--deep", "--strict", "--all-architectures", app)
     verify_arch(app / "Contents/MacOS/Halo3Launcher", arch)
@@ -132,11 +138,12 @@ def verify_bundle(app, tag, arch):
     if not manifest.is_file() or digest(manifest) != digest(REPO / manifest.name):
         raise ValueError("The Halo 3 settings manifest is missing or out of date.")
     if arch == "arm64":
-        converter = manifest.with_name("metal_shaders.py")
-        expected_id = digest(REPO / "port/tools/metal/shaders.py")
-        if (not converter.is_file() or digest(converter) != expected_id or
-                info.get("Halo3MetalConverterID") != expected_id):
-            raise ValueError("The native Metal shader converter is missing or out of date.")
+        converter = manifest.parent / "Tools/metal-shaders"
+        if (not os.access(converter, os.X_OK) or info.get("Halo3MetalConverterID") != digest(converter) or
+                not (manifest.parent / "Licenses/SPIRV-Cross.txt").is_file()):
+            raise ValueError("The native Metal shader converter or its license is missing or out of date.")
+        verify_arch(converter, arch)
+        run("codesign", "--verify", "--strict", converter)
     for path in ("MacOS/halo3-game", "Resources/Tools/xiso", "Resources/Tools/shaderpack",
                  "Resources/Tools/xex2pe", "Resources/Tools/extract-odst-dlc", "Frameworks/libMoltenVK.dylib"):
         verify_arch(app / "Contents" / path, arch)

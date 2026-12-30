@@ -13,6 +13,7 @@ flags=(-fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks -ftrivial-au
   -D_STATIC_CPPLIB -DPORT_ZERO_XDK=1 "-DPORT_XDK_CRT_INTRIN_H=\"$repo/$P/sdk/xbox-api/include/intrin.h\"" -DHALO3_64BIT=1 -DPORT_MACOS=1 -DPORT_GAME_DIAGNOSTICS=1
   -I$P/sdk/include -Iinclude -isystem $P/sdk/xdk-compat/include/xbox -isystem metadata/judge-inputs -isystem $P/sdk/xbox-api/include)
 arch=${PORT_MACOS_GAME_ARCH:-x86_64}
+minimum=${PORT_MACOS_MINIMUM:-$(plutil -extract LSMinimumSystemVersion raw "$repo/port/build/macos/Info.plist")}
 case $arch in
   x86_64)
     guest=x86_64-pc-windows-msvc-elf
@@ -36,7 +37,7 @@ base=$out/$name
 clang --target="$guest" "${flags[@]}" $opt "${lang[@]}" -MD -MF "$base.d.tmp" -MT deps \
   -S -emit-llvm "$unit" -o "$base.raw.tmp" 2>"$base.err" \
   && python3 -I "$repo/$P/build/macos/ir2macho.py" "$base.raw.tmp" "$base.ll" ${WEAK:+--weak "$WEAK"} "$repo/$P/sdk/runtime/ms_libc_linux64.map" "$repo/$P/build/macos/game-renames.txt" \
-  && clang --target="$arch-apple-macos14.4" -c -x ir "$base.ll" -o "$base.o.tmp" 2>>"$base.err" \
+  && clang --target="$arch-apple-macos$minimum" -c -x ir "$base.ll" -o "$base.o.tmp" 2>>"$base.err" \
   && rm -f "$base.d" "$base.ll" "$base.err" \
   && mv -f "$base.raw.tmp" "$base.raw" \
   && mv -f "$base.o.tmp" "$base.o" \
