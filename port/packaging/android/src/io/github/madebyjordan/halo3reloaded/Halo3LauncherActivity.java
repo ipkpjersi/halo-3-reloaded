@@ -161,6 +161,10 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
         logo.setScaleType(ImageView.ScaleType.FIT_START);
         header.addView(logo, new LinearLayout.LayoutParams(0, dp(37), 1));
         profile = action(header, "Profiles", false, this::profiles);
+        // Let the button size the header instead of matching the shorter logo.
+        LinearLayout.LayoutParams profileLayout = (LinearLayout.LayoutParams) profile.getLayoutParams();
+        profileLayout.height = LinearLayout.LayoutParams.WRAP_CONTENT;
+        profileLayout.topMargin = 0;
         content.addView(header, new LinearLayout.LayoutParams(-1, -2));
         sync = label(content, "", 14, CYAN);
         sync.setGravity(Gravity.END);
