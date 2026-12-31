@@ -106,6 +106,27 @@ extern "C" float multiply(float x, float y, float z) {
 
 
 class AndroidAddresses(unittest.TestCase):
+    def test_wheel_contact(self):
+        # The two temporary scales in static_closest_point must stay independent.
+        # A wheel of radius 1/4 penetrating by 1/32 touches a plane at zero.
+        ir = subprocess.check_output([
+            CLANG, '--target=aarch64-pc-windows-msvc-elf', '-std=c++17', '-O3',
+            '-nostdinc', '-Iinclude', '-Iport/sdk/include', '-Iport/sdk/xdk-compat/include/xbox',
+            '-Iport/sdk/xbox-api/include', '-DHALO3_64BIT=1', '-fno-exceptions', '-fno-rtti',
+            '-Wno-microsoft-enum-forward-reference', '-S', '-emit-llvm', '-x', 'c++', '-', '-o', '-',
+        ], cwd=BUILD.parents[1], text=True, input="""
+#include "phys/phys_math_value_types.h"
+extern "C" int check_contact() {
+    phys_vec4 normal, point, ground;
+    normal.set(0, 0, 1, 0);
+    point.set(0, 0, 0.21875f, 0);
+    point.add_scaled4(-0.25f, normal);
+    ground.set_add_mul4(point, normal, 0.03125f);
+    return ground(2) != 0.0f;
+}
+""")
+        self.assertRegex(ir, r'@check_contact\(\)[^}]*ret i32 0')
+
     def test_game_fields(self):
         # Under the same LLP64 model as the game, Clang can evaluate the
         # round trips through the real texture, tag and Bink headers.

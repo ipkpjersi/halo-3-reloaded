@@ -33,12 +33,22 @@ public:
     inline phys_simd_scalar() {}
     inline phys_simd_scalar(const __vector4 &x) : m_simd_scalar(x) {}
     inline phys_simd_scalar(const float &x) {
+#ifdef HALO3_64BIT
+        set(x);
+#else
         m_simd_scalar = __lvlx(&x, 0);
         m_simd_scalar = __vspltw(m_simd_scalar, 0);
+#endif
     }
     inline void set(const __vector4 &x) { m_simd_scalar = x; }
     inline void set(const float &x) {
+#ifdef HALO3_64BIT
+        // Read only the float. Emulating lvlx on the surrounding 16 bytes can
+        // outlive a temporary when Clang reuses its stack slot for the next scale.
+        m_simd_scalar.v[0] = x;
+#else
         m_simd_scalar = __lvlx(&x, 0);
+#endif
         m_simd_scalar = __vspltw(m_simd_scalar, 0);
     }
     __forceinline void set_zero() { m_simd_scalar = phys_simd_vec_0000; }
