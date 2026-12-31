@@ -41,6 +41,7 @@
 #include "../runtime/port_window.h"
 #ifdef __ANDROID__
 #include "../runtime/platform_android.h"
+#include <sys/system_properties.h>
 #include <pthread.h>
 #endif
 #include "../kernel/storage.h"
@@ -6663,10 +6664,16 @@ gpu_result create_swapchain(bool allow_offscreen = true)
 }
 
 #ifdef __ANDROID__
+// The emulator transfers the entire Vulkan cache over the guest/host bridge.
+static bool g_android_emulator;
+void pipeline_cache_save(bool wait);
+
 static void retire_android_surface()
 {
     if (port_android_surface_retiring()) {
         release_android_surface();
+        if (g_android_emulator && !gpu_device_lost(g_gpu))
+            pipeline_cache_save(false);
         port_write_error("port: Android presentation surface released\n");
     }
 }
@@ -6721,6 +6728,10 @@ void *pipeline_cache_load(const char *file_name, uint32_t *out_size)
     *out_size = 0;
     g_pipeline_cache_path[0] = '\0';
     g_pipeline_cache_written_size = g_pipeline_cache_written_hash = 0;
+#ifdef __ANDROID__
+    char qemu[PROP_VALUE_MAX];
+    g_android_emulator = __system_property_get("ro.boot.qemu", qemu) > 0 && !strcmp(qemu, "1");
+#endif
     const char *setting = getenv("HALO3_PIPELINE_CACHE");
     if ((setting != 0 && strcmp(setting, "0") == 0) || !port_storage_data_file(file_name, g_pipeline_cache_path))
         return 0;
@@ -6803,6 +6814,12 @@ void pipeline_cache_present()
 {
     if (g_presented % k_pipeline_cache_quiet_frames == 0)
         xe_key_cache_save(false);
+#ifdef __ANDROID__
+    // Keep saving the small key list. Snapshot the emulator's large driver
+    // cache when the surface goes away or the game exits, between frames.
+    if (g_android_emulator)
+        return;
+#endif
     const uint32_t created = gpu_pipelines_created(g_gpu);
     if (created != g_pipeline_cache_seen) {
         g_pipeline_cache_seen = created;
