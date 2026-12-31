@@ -42,6 +42,9 @@
 #ifdef __ANDROID__
 #include "../runtime/platform_android.h"
 #include <sys/system_properties.h>
+#include <sys/mman.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <pthread.h>
 #endif
 #include "../kernel/storage.h"
@@ -6666,6 +6669,8 @@ gpu_result create_swapchain(bool allow_offscreen = true)
 #ifdef __ANDROID__
 // The emulator transfers the entire Vulkan cache over the guest/host bridge.
 static bool g_android_emulator;
+// The guest and host both buffer this transfer. Larger blobs can exhaust memory on resume.
+constexpr uint32_t k_emulator_cache_limit = 512u * 1024u * 1024u;
 void pipeline_cache_save(bool wait);
 
 static void retire_android_surface()
@@ -6744,6 +6749,12 @@ void *pipeline_cache_load(const char *file_name, uint32_t *out_size)
     if (length >= (long)sizeof(header) && fseek(file, 0, 0) == 0 && fread(&header, sizeof(header), 1, file) == 1 &&
         header.magic == k_pipeline_cache_magic && header.version == k_pipeline_cache_version &&
         (long)header.size == length - (long)sizeof(header) && header.size != 0) {
+#ifdef __ANDROID__
+        if (g_android_emulator && header.size > k_emulator_cache_limit) {
+            fclose(file);
+            return 0;
+        }
+#endif
         data = malloc(header.size);
         if (data != 0 && (fread(data, 1, header.size, file) != header.size ||
                           pipeline_cache_hash((const uint8_t *)data, header.size) != header.hash)) {
@@ -6763,6 +6774,55 @@ void *pipeline_cache_load(const char *file_name, uint32_t *out_size)
     return data;
 }
 
+#ifdef __ANDROID__
+// The emulator also holds a transfer buffer while copying the host driver cache.
+// Write into file-backed pages so Android can reclaim them as the transfer advances.
+void android_save_emulator_cache(size_t size, uint32_t *last_size, uint32_t *last_hash)
+{
+    // Vulkan can return a reusable subset when the driver cache exceeds the transfer budget.
+    if (size > k_emulator_cache_limit)
+        size = k_emulator_cache_limit;
+    // A size query is cheap. Avoid a full host-to-guest transfer for a nearly
+    // unchanged large cache. The small observed-key file is saved independently.
+    if (*last_size >= 128u * 1024u * 1024u && size >= *last_size && size - *last_size < *last_size / 100u)
+        return;
+    char path[sizeof(g_pipeline_cache_path) + 4];
+    snprintf(path, sizeof(path), "%s.tmp", g_pipeline_cache_path);
+    const int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return;
+    const size_t bytes = sizeof(s_pipeline_cache_header) + size;
+    // Reserve space first: running out of disk during a mapped write would cause SIGBUS.
+    void *mapping = posix_fallocate(fd, 0, bytes) == 0
+        ? mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    if (mapping == MAP_FAILED) {
+        close(fd);
+        unlink(path);
+        return;
+    }
+    auto *header = (s_pipeline_cache_header *)mapping;
+    uint8_t *data = (uint8_t *)(header + 1);
+    size_t written = size;
+    const gpu_result result = gpu_get_pipeline_cache(g_gpu, data, &written);
+    const bool valid = (result == k_gpu_ok || result == k_gpu_incomplete) && written && written <= size;
+    const uint32_t hash = valid ? pipeline_cache_hash(data, (uint32_t)written) : 0;
+    const bool changed = valid && (written != *last_size || hash != *last_hash);
+    *header = { k_pipeline_cache_magic, k_pipeline_cache_version, (uint32_t)written, hash };
+    const bool saved = changed && msync(mapping, bytes, MS_SYNC) == 0;
+    munmap(mapping, bytes);
+    const bool sized = saved && (written == size || ftruncate(fd, sizeof(*header) + written) == 0);
+    close(fd);
+    if (sized && port_host_rename_file(path, g_pipeline_cache_path) == 0) {
+        *last_size = (uint32_t)written;
+        *last_hash = hash;
+    } else {
+        unlink(path);
+        if (!valid || changed)
+            device_log_text("cannot write the emulator pipeline cache\n");
+    }
+}
+#endif
+
 // The backend's pipeline cache written to the file unless its contents are what was last written (*last_size,
 // *last_hash, updated). Any thread: the cache is internally synchronized, and this touches no other device state.
 void pipeline_cache_write(uint32_t *last_size, uint32_t *last_hash)
@@ -6770,6 +6830,12 @@ void pipeline_cache_write(uint32_t *last_size, uint32_t *last_hash)
     size_t size = 0;
     if (gpu_get_pipeline_cache(g_gpu, 0, &size) != k_gpu_ok || size == 0 || size > 0x7fffffffu)
         return;
+#ifdef __ANDROID__
+    if (g_android_emulator) {
+        android_save_emulator_cache(size, last_size, last_hash);
+        return;
+    }
+#endif
     s_pipeline_cache_header *blob = (s_pipeline_cache_header *)malloc(sizeof(*blob) + size);
     if (!blob)
         return;
