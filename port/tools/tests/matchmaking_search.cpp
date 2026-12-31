@@ -1,10 +1,23 @@
-// Standalone CPU test for the PC search clock. No game files or network needed.
+// Standalone CPU test for matchmaking backfill. No game files or network needed.
 #include "../../../include/networking/logic/port_matchmaking_search.h"
 
 #define CHECK(x) do { if (!(x)) return __LINE__; } while (0)
 
 int main()
 {
+    // Social Big Team can start at 6v6, but should fill through 8v8 even from a solo search.
+    for (long humans = 1; humans <= 16; ++humans) {
+        CHECK(port_matchmaking_backfill_target(12, 16, 2, humans) == 16);
+        CHECK(port_matchmaking_backfill_target(2, 16, 0, humans) == 16); // Quick Match and Fusion
+    }
+    CHECK(port_matchmaking_backfill_target(8, 13, 0, 1) == 13); // Living Dead
+    CHECK(port_matchmaking_backfill_target(6, 8, 2, 3) == 8);
+    CHECK(port_matchmaking_backfill_target(4, 6, 0, 1) == 6);
+    CHECK(port_matchmaking_backfill_target(4, 4, 2, 1) == 4);
+    CHECK(port_matchmaking_backfill_target(12, 24, 2, 1) == 16);
+    CHECK(port_matchmaking_backfill_target(9, 16, 3, 1) == 15);
+    CHECK(port_matchmaking_backfill_target(9, 16, 3, 16) == 16);
+
     s_port_matchmaking_search_clock clock = {};
     const unsigned int start = 0xffff8000u; // wraps during the search
     clock.transition(true, start);

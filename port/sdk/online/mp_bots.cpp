@@ -826,46 +826,6 @@ static void remove_all_virtual_bot_peers(c_network_session *session)
     }
 }
 
-// Compute the desired total player count for a matchmaking hopper when backfilling with bots.
-static long compute_matchmaking_target_players(const c_hopper_configuration *hopper, long human_count)
-{
-    if (!hopper)
-        return human_count;
-    long min_p = hopper->get_minimum_player_count();
-    long max_p = hopper->get_maximum_player_count();
-    if (min_p < 2)
-        min_p = 2;
-    if (max_p < min_p)
-        max_p = min_p;
-    if (max_p > 16)
-        max_p = 16;
-
-    // Fill to max_players for small/standard playlists (<= 8 players: Lone Wolves 6, Team Slayer 8, Doubles 4)
-    // and to at least min_players (capped at 12 for smooth CPU performance on large BTB maps, or max if humans push it higher).
-    long target = max_p;
-    if (target > 12)
-        target = (min_p > 12) ? min_p : 12;
-    if (target < min_p)
-        target = min_p;
-    if (target < human_count)
-        target = human_count;
-
-    // Keep team counts even in team-based playlists so team picker always succeeds cleanly.
-    if (hopper->is_team_based()) {
-        long team_count = hopper->get_team_count();
-        if (team_count >= 2 && team_count <= 8) {
-            long rem = target % team_count;
-            if (rem != 0) {
-                if (target + (team_count - rem) <= max_p)
-                    target += (team_count - rem);
-                else if (target - rem >= min_p && target - rem >= human_count)
-                    target -= rem;
-            }
-        }
-    }
-    return target;
-}
-
 // ============================================================================================================
 // Part B: In-Game 3D Native Halo 3 Bot AI
 // ============================================================================================================
@@ -8016,7 +7976,9 @@ static const c_network_session_membership *matchmaking_fill_candidates(c_network
     if (!membership || !membership->has_membership() || !membership->all_peers_established() ||
         membership->get_peer_count() >= 16)
         return 0;
-    long target = compute_matchmaking_target_players(hopper, count_human_players(membership));
+    const long target = port_matchmaking_backfill_target(hopper->get_minimum_player_count(),
+        hopper->get_maximum_player_count(), hopper->is_team_based() ? hopper->get_team_count() : 0,
+        count_human_players(membership));
     return membership->get_player_count() < target ? membership : 0;
 }
 

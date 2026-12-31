@@ -20,6 +20,24 @@ struct s_port_matchmaking_search_clock
 
 enum { k_port_backfill_normal_ms = 8000, k_port_backfill_delay_ms = 45000 };
 
+// The minimum lets a match start. Backfill aims for the playlist's full roster,
+// leaving out only slots that cannot form equal teams without removing people.
+inline long port_matchmaking_backfill_target(long minimum, long maximum, long teams, long humans)
+{
+    if (minimum < 2)
+        minimum = 2;
+    if (maximum < minimum)
+        maximum = minimum;
+    if (maximum > 16)
+        maximum = 16;
+    if (teams >= 2 && teams <= 8) {
+        const long balanced = maximum - maximum % teams;
+        if (balanced >= minimum && balanced >= humans)
+            return balanced;
+    }
+    return maximum < humans ? humans : maximum;
+}
+
 inline bool port_matchmaking_backfill_due(int mode, bool finding, bool has_bots, long elapsed_ms)
 {
     if (mode == 1)
