@@ -39,8 +39,6 @@ void PORT_MS_ABI port_exit(int code)
     _exit(code);
 }
 
-void PORT_MS_ABI port_run_atexit(void) {}
-
 static void import_debug_property(const char *property, const char *variable)
 {
     char value[PROP_VALUE_MAX];
@@ -68,7 +66,10 @@ static void *run_game(void *unused)
     port_diag_finish(result, 1);
     port_exit_flush();
     port_input_hardware_shutdown();
-    exit(result);
+    // Run the game's callbacks, not process-wide destructors. Android's
+    // HWUI threads can still be rendering the activity exit transition.
+    port_run_atexit();
+    _exit(result);
 }
 
 static int start_game_thread(pthread_t *thread)

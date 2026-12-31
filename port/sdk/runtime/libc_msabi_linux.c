@@ -39,7 +39,11 @@ typedef void (PORT_MS_ABI *port_ms_atexit_fn)(void);
 static port_ms_atexit_fn port_ms_atexit_list[256];
 static int port_ms_atexit_count = 0;
 
+#ifdef __ANDROID__
+void PORT_MS_ABI port_run_atexit(void)
+#else
 static void port_ms_atexit_runner(void)
+#endif
 {
     while (port_ms_atexit_count > 0) {
         port_ms_atexit_fn fn = port_ms_atexit_list[--port_ms_atexit_count];
@@ -52,8 +56,10 @@ PORT_MS_ABI int __ms_atexit(port_ms_atexit_fn fn)
 {
     if (!fn || port_ms_atexit_count >= 256)
         return -1;
+#ifndef __ANDROID__
     if (port_ms_atexit_count == 0)
         atexit(port_ms_atexit_runner);
+#endif
     port_ms_atexit_list[port_ms_atexit_count++] = fn;
     return 0;
 }
