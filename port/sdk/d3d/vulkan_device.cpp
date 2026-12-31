@@ -6770,22 +6770,35 @@ void pipeline_cache_write(uint32_t *last_size, uint32_t *last_hash)
     size_t size = 0;
     if (gpu_get_pipeline_cache(g_gpu, 0, &size) != k_gpu_ok || size == 0 || size > 0x7fffffffu)
         return;
-    uint8_t *data = (uint8_t *)malloc(size);
-    if (data == 0)
+    s_pipeline_cache_header *blob = (s_pipeline_cache_header *)malloc(sizeof(*blob) + size);
+    if (!blob)
         return;
+    uint8_t *data = (uint8_t *)(blob + 1);
+    const size_t capacity = size;
     gpu_result result = gpu_get_pipeline_cache(g_gpu, data, &size);
-    const uint32_t hash = pipeline_cache_hash(data, (uint32_t)size);
-    if ((result == k_gpu_ok || result == k_gpu_incomplete) && (size != *last_size || hash != *last_hash)) {
-        s_pipeline_cache_header header = { k_pipeline_cache_magic, k_pipeline_cache_version, (uint32_t)size, hash };
-        FILE *file = fopen(g_pipeline_cache_path, "wb");
-        if (file == 0 || fwrite(&header, sizeof(header), 1, file) != 1 || fwrite(data, 1, size, file) != size)
-            device_log_text("cannot write the pipeline cache\n");
-        else
-            *last_size = (uint32_t)size, *last_hash = hash;
-        if (file != 0)
-            fclose(file);
+    if ((result != k_gpu_ok && result != k_gpu_incomplete) || !size || size > capacity) {
+        free(blob);
+        return;
     }
-    free(data);
+    const uint32_t hash = pipeline_cache_hash(data, (uint32_t)size);
+    if (size != *last_size || hash != *last_hash) {
+        *blob = { k_pipeline_cache_magic, k_pipeline_cache_version, (uint32_t)size, hash };
+#ifdef __ANDROID__
+        // Android may reclaim the process mid-save. Keep the last complete cache until the replacement is ready.
+        const bool saved = result == k_gpu_ok &&
+            port_host_write_file_atomic(g_pipeline_cache_path, blob, sizeof(*blob) + size) == 0;
+#else
+        FILE *file = fopen(g_pipeline_cache_path, "wb");
+        bool saved = file && fwrite(blob, 1, sizeof(*blob) + size, file) == sizeof(*blob) + size;
+        if (file && fclose(file) != 0)
+            saved = false;
+#endif
+        if (saved)
+            *last_size = (uint32_t)size, *last_hash = hash;
+        else
+            device_log_text("cannot write the pipeline cache\n");
+    }
+    free(blob);
 }
 
 bool prewarm_save_pipeline_cache(bool wait);
@@ -7610,7 +7623,6 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
     if (g_xenos && !xenos_startup())
         return fail("Xenos shader pack", "the device cannot run the translated shaders (see above)");
 #ifdef __ANDROID__
-    port_android_shader_progress(100);
     if (g_window) prepare_android_surface();
 #else
     if (g_window) {
@@ -17034,6 +17046,9 @@ void prewarm_worker(void *)
                 continue; // built already, or a draw took it
             job.status = k_xe_replay_building;
             port_gpu_monitor_unlock(p.monitor);
+#ifdef __ANDROID__
+            const long long started = g_android_emulator ? xe_ticks() : 0;
+#endif
             s_gpu_pipeline *pipeline = xe_replay_build(job);
             port_gpu_monitor_lock(p.monitor);
             job.pipeline = pipeline;
@@ -17042,6 +17057,13 @@ void prewarm_worker(void *)
             if (job.promoted)
                 p.promoted_pending--;
             port_gpu_monitor_broadcast(p.monitor);
+#ifdef __ANDROID__
+            // The emulator serializes pipeline creation with video uploads. Yield the driver
+            // after a slow compile. Cache hits can run back to back and urgent work wakes us.
+            if (started && !p.quit && !p.replay_urgent && !p.save_requested &&
+                xe_ticks_ms(started, xe_ticks()) > 2.0)
+                port_gpu_monitor_wait_for(p.monitor, 6);
+#endif
             continue;
         }
         if (work == k_prewarm_draw_part || work == k_prewarm_map_part) {
@@ -17087,40 +17109,6 @@ void prewarm_worker(void *)
     port_gpu_monitor_unlock(p.monitor);
 }
 
-#ifdef __ANDROID__
-// A cold driver can block video uploads even when the compiles run on workers.
-// Give the initial queue a head start before the first movie. Never wait at map load.
-void android_prepare_shaders()
-{
-    s_prewarm &p = g_prewarm;
-    const uint32_t total = g_xe_replay.count;
-    if (!g_window || !total || !g_pipeline_cache_path[0] || g_pipeline_cache_written_size)
-        return;
-
-    constexpr int budget_ms = 5000;
-    const long long start = xe_ticks();
-    uint32_t done = 0;
-    prewarm_lock();
-    while (done < total) {
-        while (done < total && g_xe_replay.items[done].status == k_xe_replay_done)
-            ++done;
-        const int remaining = budget_ms - (int)xe_ticks_ms(start, xe_ticks());
-        if (done == total || remaining <= 0 || !port_window_pump() || port_android_surface_retiring())
-            break;
-        port_android_shader_progress((int)(100u * done / total));
-        port_gpu_monitor_wait_for(p.monitor, remaining < 50 ? remaining : 50);
-    }
-    prewarm_unlock();
-    char message[128];
-    snprintf(message, sizeof(message), "Android shader preparation: %u/%u pipelines in %.0f ms\n",
-             done, total, xe_ticks_ms(start, xe_ticks()));
-    device_log_text(message);
-    // Save this first batch before a later Android process eviction can lose it.
-    if (done && !gpu_device_lost(g_gpu))
-        pipeline_cache_save(false);
-}
-#endif
-
 // Start the pool before bulk Xenos shader registration.
 void prewarm_start()
 {
@@ -17159,6 +17147,11 @@ void prewarm_start()
             threads = threads * 10u + (uint32_t)(*c - '0');
     } else {
         threads = threads > 12u ? 12u : threads;
+#ifdef __ANDROID__
+        // Parallel compiles contend for the same host driver on the Android emulator.
+        if (g_android_emulator)
+            threads = 1;
+#endif
     }
     threads = threads > 16u ? 16u : threads; // HALO3_PIPELINE_THREADS: up to 16
     if (threads == 0)
@@ -17188,10 +17181,6 @@ void prewarm_start()
         port_gpu_monitor_destroy(g_prewarm.monitor);
         g_prewarm.monitor = 0;
     }
-#ifdef __ANDROID__
-    if (g_prewarm.thread_count)
-        android_prepare_shaders();
-#endif
 }
 
 // Stops the pool (xenos_shutdown) and destroys every library; the pipelines linked from them stay valid.
@@ -17973,10 +17962,15 @@ uint32_t xe_replay_promote_job(s_xe_replay &job)
     if (slot == 0)
         return 0;
     // Registration walks the shader table, not the order in which a map
-    // first draws its pipelines. Merge each newly eligible DX12 key back
-    // into first-use order. All pointers are into the same immutable-size
-    // g_xe_replay array. Leave the consumed prefix and urgent queue alone.
-    if (g_gpu->caps.kind == k_gpu_backend_d3d12) {
+    // first draws its pipelines. Merge promoted keys back into first-use
+    // order on Android and DX12. All pointers are in the same fixed array.
+    // Leave the consumed prefix and urgent queue alone.
+#ifdef __ANDROID__
+    constexpr bool first_use_order = true;
+#else
+    const bool first_use_order = g_gpu->caps.kind == k_gpu_backend_d3d12;
+#endif
+    if (first_use_order) {
         s_xe_replay **first = g_prewarm.promoted.items + g_prewarm.promoted_head;
         s_xe_replay **last = slot;
         while (first < last) {
@@ -18072,20 +18066,28 @@ void xe_key_cache_load()
         }
     }
     g_prewarm.seed_count = g_xe_replay.count;
+#ifdef __ANDROID__
+    // A long play history must not put the intro and menu behind old maps.
+    if (!g_prewarm.seed_count)
+        xe_queue_portable_seed();
+    const uint32_t portable = g_xe_replay.count - g_prewarm.seed_count;
+#endif
     uint32_t size = 0;
     bool loaded = port_storage_data_read(g_xe_key_file, file, capacity, &size) == 0 &&
                   xe_key_cache_add(*file, size, false);
     if (!loaded && legacy_keys && port_storage_data_read(k_xe_legacy_key_file, file, capacity, &size) == 0)
         xe_key_cache_add(*file, size, false);
-    // A matching legacy file will migrate on the next cache save. Queue local
-    // observations first, then fill gaps without extending the startup wait.
+    // A matching legacy file will migrate on the next cache save.
     g_prewarm.key_saved = loaded ? g_xe_keys.count : 0;
+#ifndef __ANDROID__
     const uint32_t before = g_xe_replay.count;
     if (!g_prewarm.seed_count)
         xe_queue_portable_seed();
+    const uint32_t portable = g_xe_replay.count - before;
+#endif
     char summary[160];
     snprintf(summary, sizeof(summary), "pipeline pack %08x: %u shipped, %u learned, %u portable keys queued (%s)\n",
-             g_xe_key_pack, g_prewarm.seed_count, before - g_prewarm.seed_count, g_xe_replay.count - before,
+             g_xe_key_pack, g_prewarm.seed_count, g_xe_replay.count - g_prewarm.seed_count - portable, portable,
              g_xe_libraries_on ? "GPL" : "monolithic");
     device_log_text(summary);
     // First-use compute exports must never be skipped, even without matching keys.

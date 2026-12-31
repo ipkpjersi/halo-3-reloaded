@@ -82,21 +82,6 @@ static unsigned char trigger(float v)
 // hardware events and direct taps outside the compact menu panel.
 #define TOUCH_JNI(name) Java_io_github_madebyjordan_halo3reloaded_TouchControls_##name
 
-// The panel starts before the renderer has checked its driver cache.
-static int g_shader_progress = -1;
-
-void port_android_shader_progress(int percent)
-{
-    __atomic_store_n(&g_shader_progress, percent, __ATOMIC_RELAXED);
-}
-
-JNIEXPORT jint JNICALL TOUCH_JNI(shaderProgress)(JNIEnv *env, jclass cls)
-{
-    (void)env;
-    (void)cls;
-    return __atomic_load_n(&g_shader_progress, __ATOMIC_RELAXED);
-}
-
 JNIEXPORT jboolean JNICALL TOUCH_JNI(gameplay)(JNIEnv *env, jclass cls)
 {
     (void)env;

@@ -10,7 +10,6 @@ extern "C" {
 
 const char *port_android_files_directory(void);
 const char *port_android_content_directory(void);
-void port_android_shader_progress(int percent);
 void port_android_window_set(ANativeWindow *window);
 void port_android_window_terminate(void);
 void port_android_window_resize(void);

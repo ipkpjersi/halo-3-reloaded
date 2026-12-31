@@ -9,7 +9,7 @@ The Android host, launcher and build tools are adapted from [Android work by Aar
 1. Install the APK and open **Halo 3 Reloaded**. For a development build with USB debugging enabled, run `adb install -r build-pc/android/halo3-debug.apk`.
 2. Choose **Disc image** for an uncompressed, locally readable Xbox 360 Halo 3 ISO, or **Disc folder** for the folder containing `default.xex` and `maps/`. The launcher copies game files to its app-specific storage. Leave it open until the import finishes. You can also import multiplayer maps from your ODST Disc 2 ISO.
 3. Keep the launcher open while it builds Vulkan shaders from the installed maps and the app's game library. This runs locally after a disc or ODST map import. The launcher also builds a missing pack on first opening an existing installation. It reuses the completed pack on later launches.
-4. When the launcher says **Ready to play**, choose **Play**. On first launch with a new shader pack, **Preparing shaders** can appear for up to five seconds before the intro. The game caches the results locally. For trouble starting the game, check `adb logcat -s Halo3 AndroidRuntime` for the first renderer or file error.
+4. When the launcher says **Ready to play**, choose **Play**. Vulkan prepares common graphics pipelines in the background during the intro and menus. You can start a match immediately. Work continues during play, prioritising the loading map. The first use of an uncached effect can still hitch. For trouble starting the game, check `adb logcat -s Halo3 AndroidRuntime` for the first renderer or file error.
 
 **Build shaders** retries an interrupted build. **Rebuild shaders** replaces an existing pack, for example after a driver update or if an old desktop pack fails. You can cancel a build. The launcher checks the new pack before replacing the previous file. After a map import, Play waits for an updated pack. **Import pack** remains available for a compatible Vulkan pack from your own matching Reloaded installation.
 
@@ -109,7 +109,7 @@ java -cp build-pc/android-tests io.github.madebyjordan.halo3reloaded.TouchPadTes
 
 Before distributing a build, test a fresh install and a signed upgrade on physical ARM64 hardware. Cover both 4 KiB and 16 KiB page sizes where possible. Use `adb shell getconf PAGE_SIZE` to check the device.
 
-- With an empty Vulkan cache, check that shader preparation ends within about five seconds and that a second launch skips it. Check both touch and controller input after the intro.
+- With an empty Vulkan cache, check that the intro starts without a shader progress screen. Skip ahead and start a local match immediately. Check rendering, input and cache reuse after a restart.
 - Check disc import with no existing shader pack. Confirm automatic generation, then relaunch and verify reuse. Cancel a rebuild and verify the original pack still works. Import additional maps, verify the pack updates and check manual pack import.
 - Move each data category separately. Compare file hashes, restart, check the active locations and confirm new saves go to the selected folder. Check cancellation, a full drive and a disconnected SD card. Remount the card and refresh before launching.
 - Check controller input, a map load, Home and resume, rotation and save persistence.
