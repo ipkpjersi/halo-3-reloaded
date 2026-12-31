@@ -3,10 +3,6 @@ package io.github.madebyjordan.halo3reloaded;
 import android.app.*;
 import android.content.*;
 import android.content.res.*;
-import android.graphics.Canvas;
-import android.graphics.LinearGradient;
-import android.graphics.Paint;
-import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.*;
 import android.os.Bundle;
@@ -15,25 +11,42 @@ import android.widget.*;
 import java.io.*;
 
 public final class Halo3LauncherActivity extends Activity implements LauncherModel.Listener {
-    private static final int GOLD = 0xffefc477, CYAN = 0xff9ddcef, INK = 0xff101923,
-            TEXT = 0xffedf4f8, MUTED = 0xffb2c2cf, LINE = 0xff405462;
+    private static final int CYAN = 0xffa5d8ff, INK = 0xff0d1a27, TEXT = 0xfff0f6ff,
+            MUTED = 0xffb2c6dc, LINE = 0xff486881, SCAN = 32;
     private LauncherModel model;
-    private boolean compact;
-    private TextView status, disc, pack;
-    private Button play, cancel, build, locations;
-    private final java.util.List<Button> imports = new java.util.ArrayList<>();
+    private boolean compact, gamepad;
+    private TextView status, number, sync;
+    private Button primary, profile, manage;
     private ProgressBar progress;
+    private AlertDialog pairing;
+    private String pendingCode;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         model = LauncherModel.get(this);
         layout();
+        if (state == null) incoming(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        incoming(intent);
+    }
+
+    private void incoming(Intent intent) {
+        if (!Intent.ACTION_VIEW.equals(intent.getAction())) return;
+        String code = ProfileData.code(intent.getDataString());
+        if (code != null && !model.linking) {
+            pendingCode = code;
+            if (model.listener == this) changed();
+        }
     }
 
     @Override protected void onStart() {
         super.onStart();
         model.listener = this;
         model.inspect();
+        changed();
     }
 
     @Override protected void onStop() {
@@ -45,7 +58,6 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
         super.onConfigurationChanged(config);
         layout();
     }
-
     private int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
     private LinearLayout column() {
         LinearLayout col = new LinearLayout(this);
@@ -69,41 +81,23 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
         if (stroke != 0) d.setStroke(dp(1), stroke);
         return d;
     }
-    // A cropped orbital ring echoes the home-screen emblem on the primary card.
-    private final class LibraryCard extends LinearLayout {
-        private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
-        LibraryCard() {
-            super(Halo3LauncherActivity.this);
-            setWillNotDraw(false);
-            setClipToOutline(true);
-            ring.setStyle(Paint.Style.STROKE);
+    private static boolean connected() {
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice device = InputDevice.getDevice(id);
+            if (device != null && device.supportsSource(InputDevice.SOURCE_GAMEPAD)) return true;
         }
-        @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
-            super.onSizeChanged(w, h, oldW, oldH);
-            ring.setShader(new LinearGradient(w - dp(142), 0, w, dp(72), 0x0073b3d0, 0x6082b8c5, Shader.TileMode.CLAMP));
-        }
-        @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            canvas.save();
-            canvas.rotate(-28, getWidth(), 0);
-            ring.setStrokeWidth(dp(8));
-            canvas.drawOval(getWidth() - dp(148), -dp(50), getWidth() + dp(66), dp(48), ring);
-            ring.setStrokeWidth(dp(1));
-            canvas.drawOval(getWidth() - dp(139), -dp(43), getWidth() + dp(57), dp(41), ring);
-            canvas.restore();
-        }
+        return false;
     }
 
-    private LinearLayout card(LinearLayout parent, boolean hero) {
-        LinearLayout box = hero ? new LibraryCard() : column();
-        box.setOrientation(LinearLayout.VERTICAL);
-        pad(box, compact ? 12 : 20, compact ? 10 : 18);
-        box.setBackground(shape(hero ? 0xff243a49 : 0xff1a2834, hero ? 0xff152330 : 0xff16212a, 16,
-                hero ? 0xff4d6878 : 0xff344651));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.bottomMargin = dp(compact ? 8 : 12);
-        parent.addView(box, lp);
-        return box;
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        int key = event.getKeyCode();
+        Button target = key == KeyEvent.KEYCODE_BUTTON_Y ? profile : key == KeyEvent.KEYCODE_BUTTON_X ? manage :
+                key == KeyEvent.KEYCODE_BUTTON_A && !model.linking && !model.importing ? primary :
+                key == KeyEvent.KEYCODE_BUTTON_B && (model.linking || model.importing) ? primary : null;
+        if (target == null) return super.dispatchKeyEvent(event);
+        if (!gamepad) { gamepad = true; changed(); }
+        if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled() && target.isEnabled()) target.performClick();
+        return true;
     }
     private Button action(LinearLayout parent, String title, boolean accented, Runnable click) {
         Button b = new Button(this);
@@ -115,10 +109,10 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
         b.setMinHeight(dp(50));
         b.setGravity(Gravity.CENTER);
         pad(b, 12, 8);
-        int normal = accented ? GOLD : 0xff273946;
+        int normal = accented ? CYAN : 0xe6193046;
         StateListDrawable states = new StateListDrawable();
-        states.addState(new int[]{android.R.attr.state_focused}, shape(normal, normal, 9, CYAN));
-        states.addState(new int[0], shape(normal, normal, 9, accented ? 0 : LINE));
+        states.addState(new int[]{android.R.attr.state_focused}, shape(accented ? TEXT : 0xff315f88, normal, 4, TEXT));
+        states.addState(new int[0], shape(normal, normal, 4, accented ? 0 : LINE));
         b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x447bcadd), states, null));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(compact ? 4 : 8);
@@ -135,7 +129,7 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
 
     private void layout() {
         compact = getResources().getConfiguration().screenHeightDp < 540;
-        imports.clear();
+        gamepad = connected();
         ScrollView scroll = new ScrollView(this);
         // Android 15 lays the launcher out behind the status bar and camera cutout.
         if (android.os.Build.VERSION.SDK_INT >= 35) {
@@ -146,72 +140,188 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
                 return windowInsets;
             });
         }
+        FrameLayout background = new FrameLayout(this);
+        ImageView art = new ImageView(this);
+        art.setImageResource(R.drawable.library_backdrop);
+        art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        art.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        background.addView(art, new FrameLayout.LayoutParams(-1, -1));
+        scroll.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xc409111c, 0x290b1019, 0xe508101b, 0xff080e16}));
+        background.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        scroll.setFillViewport(true);
         LinearLayout content = column();
-        pad(content, compact ? 12 : 20, 20);
+        pad(content, compact ? 24 : 22, compact ? 9 : 23);
         scroll.addView(content);
-        LinearLayout hero = card(content, true);
-        label(hero, "HALO 3   /   RELOADED", 22, TEXT);
-        status = label(hero, "", 15, CYAN);
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.reloaded_brand);
+        logo.setContentDescription("Halo Reloaded");
+        logo.setScaleType(ImageView.ScaleType.FIT_START);
+        header.addView(logo, new LinearLayout.LayoutParams(0, dp(37), 1));
+        profile = action(header, "Profiles", false, this::profiles);
+        content.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        sync = label(content, "", 14, CYAN);
+        sync.setGravity(Gravity.END);
+        sync.setPadding(0, dp(6), 0, 0);
+        content.addView(new Space(this), new LinearLayout.LayoutParams(-1, dp(compact ? 15 : 84), 1));
+        LinearLayout details = column();
+        content.addView(details, new LinearLayout.LayoutParams(-1, -2));
+        label(details, "HALO 3", compact ? 36 : 46, TEXT).setLetterSpacing(.09f);
+        status = label(details, "", 16, MUTED);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        number = label(details, "", 35, CYAN);
+        number.setLetterSpacing(.15f);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(1000);
-        hero.addView(progress);
-        play = action(hero, "Play", true, () -> {
-            if (model.ready()) startActivity(new Intent(this, Halo3GameActivity.class)
-                    .putExtra("shaderPack", model.pack().getAbsolutePath())
-                    .putExtra("saveRoot", model.saves.root.getAbsolutePath())
-                    .putExtra("discRoot", model.root.getAbsolutePath()));
-        });
-        locations = action(hero, "Data locations", false, this::locations);
-        cancel = action(hero, "Cancel import", false, model::cancel);
-
-        LinearLayout library = card(content, false);
-        disc = label(library, "", 18, TEXT);
-        label(library, "Choose your Halo 3 Xbox 360 disc image or the folder containing maps and default.xex.", 14, MUTED);
-        LinearLayout row = new LinearLayout(this);
-        library.addView(row);
-        imports.add(action(row, "Disc image", false, () -> pick(LauncherModel.ISO)));
-        imports.add(action(row, "Disc folder", false, () -> pick(LauncherModel.TREE)));
-        imports.add(action(library, "Add ODST Disc 2 maps", false, () -> pick(LauncherModel.ODST)));
-
-        LinearLayout shaders = card(content, false);
-        pack = label(shaders, "", 18, TEXT);
-        label(shaders, "Shaders build automatically from your maps on this device.", 14, MUTED);
-        LinearLayout tools = new LinearLayout(this);
-        shaders.addView(tools);
-        build = action(tools, "Build shaders", false, () -> model.run(LauncherModel.BUILD, null));
-        imports.add(action(tools, "Import pack", false, () -> pick(LauncherModel.PACK)));
-        label(content, "Use touch controls or connect a gamepad. The touch pad hides automatically. Keep this screen open during setup.", 14, MUTED);
-        setContentView(scroll);
+        details.addView(progress);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(getResources().getConfiguration().screenWidthDp >= 520 ?
+                LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        actions.setPadding(0, dp(compact ? 8 : 18), 0, 0);
+        details.addView(actions);
+        primary = action(actions, "Install", true, this::primaryAction);
+        manage = action(actions, "Manage game", false, this::manageGame);
+        setContentView(background);
         changed();
     }
 
+    private void primaryAction() {
+        if (model.linking || model.importing) { model.cancel(); return; }
+        if (model.root == null || model.saves == null) { locations(); return; }
+        if (!model.discReady) { install(); return; }
+        if (!model.packReady) { model.run(LauncherModel.BUILD, null); return; }
+        model.play();
+    }
+
+    @Override public void launch() {
+        if (model.ready()) startActivity(new Intent(this, Halo3GameActivity.class)
+                .putExtra("player", model.player)
+                .putExtra("shaderPack", model.pack().getAbsolutePath())
+                .putExtra("saveRoot", model.saves.root.getAbsolutePath())
+                .putExtra("discRoot", model.root.getAbsolutePath()));
+    }
+
     @Override public void changed() {
-        disc.setText(model.discReady ? "Game files installed" : "Game files");
-        pack.setText(model.shaderAbi > 0 ? "Vulkan shaders installed (ABI " + model.shaderAbi + ")" :
-                model.packReady ? "Vulkan shaders installed" : "Vulkan shaders");
+        boolean cancel = model.linking || model.importing;
+        boolean storage = model.root != null && model.saves != null;
+        String title = model.linking ? "Cancel link" : model.importing ? "Cancel" :
+                model.busy ? "Please wait" : !storage ? "Data locations" : !model.discReady ? "Install Halo 3" :
+                model.packReady ? "Play" : "Build shaders";
+        primary.setText((gamepad ? cancel ? "Ⓑ   " : "Ⓐ   " : "") + title);
+        primary.setEnabled(!model.busy || cancel);
+        primary.setAlpha(primary.isEnabled() ? 1f : .55f);
+        manage.setText(gamepad ? "Ⓧ   Manage game" : "Manage game");
+        manage.setVisibility(model.busy ? View.GONE : View.VISIBLE);
+        String tag = model.player.isEmpty() ? "Link profile" : model.player + (model.score() < 0 ? "" : "   " + model.score() + "G");
+        profile.setText((gamepad ? "Ⓨ   " : "") + tag);
+        profile.setEnabled(!model.busy && storage);
+        profile.setAlpha(profile.isEnabled() ? 1f : .65f);
+        sync.setText(model.syncNote);
+        sync.setVisibility(model.syncNote.isEmpty() || model.busy ? View.GONE : View.VISIBLE);
+        number.setText(model.pairingNumber);
+        number.setVisibility(model.pairingNumber == null ? View.GONE : View.VISIBLE);
         status.setText(model.message);
-        play.setEnabled(model.ready());
-        play.setAlpha(model.ready() ? 1f : .5f);
-        progress.setVisibility(model.busy ? View.VISIBLE : View.GONE);
+        progress.setVisibility(model.busy && model.pairingNumber == null ? View.VISIBLE : View.GONE);
         progress.setIndeterminate(model.fraction < 0);
         if (model.fraction >= 0) progress.setProgress(model.fraction);
-        locations.setEnabled(!model.busy);
-        locations.setVisibility(model.importing ? View.GONE : View.VISIBLE);
-        locations.setAlpha(locations.isEnabled() ? 1f : .5f);
-        cancel.setText(model.moving() ? "Cancel move" : model.building() ? "Cancel build" : "Cancel import");
-        cancel.setVisibility(model.importing ? View.VISIBLE : View.GONE);
-        build.setText(model.packReady ? "Rebuild shaders" : "Build shaders");
-        boolean available = !model.busy && model.root != null && model.saves != null;
-        build.setEnabled(available && model.discReady);
-        build.setAlpha(build.isEnabled() ? 1f : .5f);
-        if (model.importing) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (cancel) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        for (Button button : imports) {
-            button.setEnabled(available);
-            button.setAlpha(available ? 1f : .5f);
+        if (pendingCode != null && !model.busy && storage && model.listener == this) {
+            String code = pendingCode;
+            pendingCode = null;
+            enter(code);
         }
     }
 
+    private void install() {
+        LinearLayout body = column();
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Install from disc")
+                .setView(dialogBody(body)).setNegativeButton("Cancel", null).create();
+        if (!model.images.isEmpty()) label(body, "Detected on this device", 15, CYAN);
+        for (DocumentImport.Image image : model.images) {
+            String name = (image.multiplayer ? "ODST Disc 2" : "Halo 3") + "   ·   " + image.file.getName();
+            action(body, name, false, () -> {
+                dialog.dismiss();
+                model.run(LauncherModel.ISO, android.net.Uri.fromFile(image.file));
+            });
+        }
+        label(body, "Choose your Xbox 360 ISO or the extracted folder with default.xex and maps. " +
+                "Halo 3 and ODST Disc 2 are recognised automatically.", 15, MUTED).setPadding(0, dp(12), 0, dp(6));
+        action(body, "Choose ISO", true, () -> { dialog.dismiss(); pick(LauncherModel.ISO); });
+        action(body, "Choose folder", false, () -> { dialog.dismiss(); pick(LauncherModel.TREE); });
+        dialog.show();
+    }
+
+    private void manageGame() {
+        LinearLayout body = column();
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Manage Halo 3")
+                .setView(dialogBody(body)).setNegativeButton("Close", null).create();
+        boolean available = model.root != null && model.saves != null;
+        if (available) {
+            label(body, model.discReady ? "Halo 3 installed" : "Game files needed", 18, TEXT);
+            action(body, model.discReady ? "Add Disc 2 maps or replace disc" : "Install from disc", false, () -> {
+                dialog.dismiss();
+                install();
+            });
+            label(body, model.packReady ? "Vulkan shaders installed" : "Shaders build automatically after install.", 14, MUTED)
+                    .setPadding(0, dp(18), 0, dp(4));
+            if (model.discReady) action(body, model.packReady ? "Rebuild shaders" : "Build shaders", false, () -> {
+                dialog.dismiss();
+                model.run(LauncherModel.BUILD, null);
+            });
+            action(body, "Import pack", false, () -> { dialog.dismiss(); pick(LauncherModel.PACK); });
+        }
+        action(body, "Data locations", false, () -> { dialog.dismiss(); locations(); });
+        dialog.show();
+    }
+
+    private void profiles() {
+        LinearLayout body = column();
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Profiles")
+                .setView(dialogBody(body)).setNegativeButton("Close", null).create();
+        for (String name : model.linked()) {
+            boolean current = name.equals(model.player);
+            action(body, current ? name + "   ·   Sync now" : name, current,
+                    () -> { dialog.dismiss(); model.select(name); });
+        }
+        if (!model.player.isEmpty()) action(body, "Use local Player 1", false,
+                () -> { dialog.dismiss(); model.select(""); });
+        label(body, "On your PC, select a profile and open Menu › Profiles › QR / code. " +
+                "Link each profile separately to sync campaign progress, appearance and controls.", 15, MUTED)
+                .setPadding(0, dp(14), 0, dp(6));
+        action(body, "Scan QR code", true, () -> {
+            dialog.dismiss();
+            startActivityForResult(new Intent(this, ScanActivity.class), SCAN);
+        });
+        action(body, "Enter code", false, () -> { dialog.dismiss(); enter(""); });
+        dialog.show();
+    }
+
+    private void enter(String code) {
+        if (pairing != null) pairing.dismiss();
+        LinearLayout body = column();
+        label(body, "Check the code on your PC. You’ll approve a matching number there before any progress syncs.", 15, MUTED);
+        EditText input = new EditText(this);
+        input.setHint("Six-character code");
+        input.setSingleLine();
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setText(code);
+        input.setTextSize(24);
+        body.addView(input);
+        pairing = new AlertDialog.Builder(this).setTitle("Link PC profile").setView(dialogBody(body))
+                .setPositiveButton("Connect", null).setNegativeButton("Cancel", null).show();
+        pairing.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String value = ProfileData.code(ProfileData.PREFIX + input.getText().toString().trim());
+            if (value == null) { input.setError("Enter the six characters shown on your PC."); return; }
+            if (model.busy) { input.setError("Wait for the current task to finish."); return; }
+            if (model.saves == null) { input.setError("Reconnect your saves location first."); return; }
+            pairing.dismiss();
+            model.link(value);
+        });
+    }
     private ScrollView dialogBody(LinearLayout body) {
         pad(body, 20, 12);
         ScrollView scroll = new ScrollView(this);
@@ -299,6 +409,11 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
 
     @Override protected void onActivityResult(int kind, int result, Intent intent) {
         super.onActivityResult(kind, result, intent);
+        if (kind == SCAN) {
+            if (result == RESULT_OK && intent != null) enter(intent.getStringExtra("code"));
+            else if (result == RESULT_FIRST_USER) enter("");
+            return;
+        }
         if (result == RESULT_OK && intent != null && intent.getData() != null)
             model.run(kind, intent.getData());
     }

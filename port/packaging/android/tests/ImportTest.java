@@ -118,7 +118,22 @@ public final class ImportTest {
                 "Build was not published atomically");
     }
 
+    private static void testDetection() throws IOException {
+        DiscImport source = new DiscImport(false);
+        source.add("default.xex", 1, null);
+        reject(source::detected);
+        source.add("maps/docks.map", 1, null);
+        source.add("maps/armory.map", 1, null);
+        DiscImport dlc = source.detected();
+        check(dlc.multiplayer && dlc.files.size() == 2 && !dlc.files.containsKey("default.xex"), "maps only");
+        source.add("maps/005_intro.map", 1, null);
+        check(source.detected() == source, "original game");
+        source.add("maps/h100.map", 1, null);
+        reject(source::detected);
+    }
+
     public static void main(String[] args) throws IOException {
+        testDetection();
         Path root = Files.createTempDirectory("android-import-");
         try {
             testPacks(root.resolve("fixture"));
