@@ -31,7 +31,7 @@ They are all listed in [`start_thread`](../../tu/blamlibxbox/threads.cpp#L296). 
 
 1. [`main_loading_get_action`](../../tu/blamlibxbox/loading.cpp#L103) decides what to fetch next. It does that before you ask: the main shared file, the menu, the opening mission if it is set to start, the shared campaign file, then the likely next map.
 2. On the console [`cache_file_copy_do_action`](../../tu/blamlibxbox/cache_files_windows.cpp#L1421) copies the map from the disc to the hard drive. The beginning of the file is written last, so half a copy never counts.
-3. [`scenario_tags_load`](../../tu/blamlibxbox/cache_files.cpp#L866) checks the beginning, the build and the size. It then reads the definitions to a fixed place and checks Bungie's signature over them.
+3. [`scenario_tags_load`](../../tu/blamlibxbox/cache_files.cpp#L871) checks the beginning, the build and the size. It then reads the definitions to a fixed place and checks Bungie's signature over them.
 4. Every system prepares itself for the map ([in this order](lifecycle.md)).
 5. The first part of the map asks for its resources, and the loading screen stays until they are there.
 
@@ -89,7 +89,7 @@ This is the original code for the console. The PC version has its own crash repo
 
 | Question | Start at |
 | --- | --- |
-| Why does this map not load? | [`scenario_tags_load`](../../tu/blamlibxbox/cache_files.cpp#L866) |
+| Why does this map not load? | [`scenario_tags_load`](../../tu/blamlibxbox/cache_files.cpp#L871) |
 | Why is this texture blurred? | [`populate_access_cache`](../../tu/blamlibxbox/tag_resource_cache_address_cache.cpp#L89) |
 | Why does the game stop for a moment in a new area? | [`cache_file_tag_resource_runtime_manager_idle`](../../tu/blamlibxbox/cache_file_tag_resource_runtime.cpp#L3263), then [`async_work_function`](../../tu/blamlibxbox/async.cpp#L217) |
 | Why was nothing created? | [`datum_new`](../../tu/blamlibxbox/data.cpp#L74): the list may be full |

@@ -8,7 +8,7 @@ These notes cover files this project added; the original engine is described on 
 
 ### Turning the console's drawing orders into PC drawing
 
-**Understood** · [`port_vulkan_device_startup`](../../port/sdk/d3d/vulkan_device.cpp#L6854), [`s_port_vk_draw`](../../port/sdk/d3d/vulkan_device.h#L237)
+**Understood** · [`port_vulkan_device_startup`](../../port/sdk/d3d/vulkan_device.cpp#L6854), [`s_port_vk_draw`](../../port/sdk/d3d/vulkan_device.h#L239)
 
 This is the heart of the picture on PC, and with 19,000 lines the largest handwritten graphics file of the port. The stand-in for the console's graphics device hands it every draw, clear and copy as a plain description. This file turns that into work for the PC's graphics card. It remembers everything it made, so that a texture or shape is prepared once and then used again.
 

@@ -67,6 +67,8 @@ __declspec(thread) s_bitmap_format_cache g_bitmap_format_cache;
 // port/probe/extra/h3_hd_logo.cpp: the main menu's logos at high resolution
 bool port_h3_hd_logo_get_texture(long tag_index, long index, const bitmap_data *orig_bitmap,
     class c_rasterizer_texture_ref *out_element, struct bitmap_data const **out_entry, __int64 *out_datum);
+// port/probe/extra/material_detail_skin.cpp: keeps Material Detail off faces
+void port_material_detail_texture_found(long bitmap_tag_index, const void *texture);
 #endif
 
 // @address 0x177810 ?bitmap_group_get_xenon_hardware_format@@YAEJJPAVc_rasterizer_texture_ref@@PAPBUbitmap_data@@PA_J@Z
@@ -162,6 +164,7 @@ inline unsigned char bitmap_group_get_xenon_hardware_format(long tag_index, long
         elements += entry->interleaved_texture_index * 52;
 #ifdef HALO3_64BIT
     *out_element = c_rasterizer_texture_ref((D3DBaseTexture *)elements);
+    port_material_detail_texture_found(tag_index, elements);
     if (resident_handle == handle && block->elements && out_element->valid())
     {
         cached = { cache.generation, tag_index, index, bitmaps, entry, textures.address, &reference, block, block->elements,

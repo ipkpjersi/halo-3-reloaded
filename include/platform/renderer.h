@@ -24,6 +24,8 @@ void PORT_ENGINE_CALL port_renderer_reflection_side(int id, unsigned side, void 
 void PORT_ENGINE_CALL port_renderer_reflection_abort(int id);
 // apart != 0: what is drawn from here on uses a picture taken somewhere else, so no ray is followed through it
 void PORT_ENGINE_CALL port_renderer_reflection_apart(int apart);
+// keep != 0: Material Detail leaves this texture (D3DBaseTexture) as it is. Called before the texture is drawn with.
+void PORT_ENGINE_CALL port_renderer_texture_keep_relief(const void *texture, unsigned keep);
 void PORT_ENGINE_CALL port_renderer_memory_streamed(const void *base, unsigned bytes);
 void PORT_ENGINE_CALL port_renderer_shutdown(void);
 
