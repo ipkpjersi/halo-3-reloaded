@@ -2860,7 +2860,15 @@ extern "C" s_vulkan_buffer *vulkan_buffer_create(s_vulkan_backend *backend, uint
 {
     s_vulkan_functions &vk = backend->vk;
     usage |= memory_usage == k_vulkan_memory_gpu ? (uint32_t)VK_BUFFER_USAGE_TRANSFER_DST_BIT : 0u;
-    if (backend->device_address)
+    bool device_address = backend->device_address != 0;
+#ifdef __ANDROID__
+    // The emulator maps each addressable allocation separately. Transfer-only staging
+    // buffers can share driver allocations, avoiding HVF's 512-slot limit during streaming.
+    if (memory_usage != k_vulkan_memory_gpu &&
+        (usage == VK_BUFFER_USAGE_TRANSFER_SRC_BIT || usage == VK_BUFFER_USAGE_TRANSFER_DST_BIT))
+        device_address = false;
+#endif
+    if (device_address)
         usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     if (s_vulkan_buffer *pooled = buffer_pool_take(backend, size, usage, memory_usage))
         return pooled;
@@ -2917,9 +2925,9 @@ extern "C" s_vulkan_buffer *vulkan_buffer_create(s_vulkan_backend *backend, uint
         VkMemoryRequirements requirements;
         vk.vkGetBufferMemoryRequirements(backend->device, buffer->buffer, &requirements);
 #ifdef HALO3_64BIT
-        buffer->memory = allocate_memory(backend, requirements, required, preferred, &flags, true, 0, avoid);
+        buffer->memory = allocate_memory(backend, requirements, required, preferred, &flags, device_address, 0, avoid);
 #else
-        buffer->memory = allocate_memory(backend, requirements, required, preferred, &flags, true, avoid);
+        buffer->memory = allocate_memory(backend, requirements, required, preferred, &flags, device_address, avoid);
 #endif
     }
     if (buffer->memory == VK_NULL_HANDLE) {
@@ -2939,7 +2947,7 @@ extern "C" s_vulkan_buffer *vulkan_buffer_create(s_vulkan_backend *backend, uint
         vulkan_buffer_destroy(backend, buffer);
         return 0;
     }
-    if (backend->buffer_addresses && backend->vk.vkGetBufferDeviceAddress != 0) {
+    if (device_address && backend->buffer_addresses && backend->vk.vkGetBufferDeviceAddress != 0) {
         VkBufferDeviceAddressInfo info = {};
         info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
         info.buffer = buffer->buffer;
@@ -2954,7 +2962,8 @@ extern "C" void vulkan_buffer_device_address(const s_vulkan_backend *backend, co
                                              uint32_t *out_lo, uint32_t *out_hi)
 {
     VkDeviceAddress address = 0;
-    if (buffer != 0 && backend->device_address && backend->vk.vkGetBufferDeviceAddress != 0) {
+    if (buffer != 0 && (buffer->usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) &&
+        backend->vk.vkGetBufferDeviceAddress != 0) {
         VkBufferDeviceAddressInfo info = {};
         info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
         info.buffer = buffer->buffer;
