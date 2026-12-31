@@ -187,10 +187,32 @@ static int port_resolve_data_root(char base[PORT_STORAGE_PATH])
     return 0;
 }
 
+// Android can place saves on a different volume. Only move the title's
+// player data. Account credentials, console identity and diagnostics stay private.
+// Keep this list in sync with DataMove.PLAYER in the Android launcher.
+static int port_player_data_root(char base[PORT_STORAGE_PATH], const char *name)
+{
+#ifdef __ANDROID__
+    const char *directory = getenv("HALO3_ANDROID_SAVES");
+    if (directory && directory[0]) {
+        port_size n = 0;
+        while (name[n] && name[n] != '/' && name[n] != '\\')
+            ++n;
+        if (port_drive_equals(name, n, "profiles") || port_drive_equals(name, n, "content") ||
+            port_drive_equals(name, n, "forge") || port_drive_equals(name, n, "cache0") ||
+            port_drive_equals(name, n, "cache1"))
+            return port_copy_trimmed_root(base, directory);
+    }
+#else
+    (void)name;
+#endif
+    return port_resolve_data_root(base);
+}
+
 int PORT_MS_ABI port_storage_data_file(const char *name, char host_path[PORT_STORAGE_PATH])
 {
     char base[PORT_STORAGE_PATH];
-    if (name == 0 || name[0] == 0 || !port_resolve_data_root(base) ||
+    if (name == 0 || name[0] == 0 || !port_player_data_root(base, name) ||
         port_host_make_directories(base) != PORT_ERROR_SUCCESS || !port_join_subpath(host_path, base, name))
         return 0;
     // a name with directories in it ("profiles/<xuid>/achievements.bin"): those directories too
@@ -717,7 +739,8 @@ port_dword PORT_MS_ABI XMountUtilityDrive(port_dword flags, port_dword bytes_per
     char base[PORT_STORAGE_PATH];
     char c0[PORT_STORAGE_PATH];
     char c1[PORT_STORAGE_PATH];
-    if (!port_resolve_data_root(base) || !port_join_subpath(c0, base, "cache0") || !port_join_subpath(c1, base, "cache1"))
+    if (!port_player_data_root(base, "cache0") || !port_join_subpath(c0, base, "cache0") ||
+        !port_join_subpath(c1, base, "cache1"))
         return PORT_ERROR_PATH_NOT_FOUND;
 
     int dual = (flags & 0x10ul) != 0;

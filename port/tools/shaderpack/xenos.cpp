@@ -283,7 +283,12 @@ void compress_worker(Compress_Pool *pool) {
         isize i = atomic_add(&pool->next, (isize)1);
         if (i >= total) return;
         Spirv_Module *m = &pool->modules[i];
-        m->compressed = compress9(m->code);
+#ifdef __ANDROID__
+        // Spend less of first launch compressing. The inflated SPIR-V is identical.
+        m->compressed = compress_module(m->code, 3);
+#else
+        m->compressed = compress_module(m->code);
+#endif
         if (opts.progress && total > 0) {
             isize done = atomic_add(&pool->done, (isize)1) + 1;
             progress_step(&pool->last_pct, pool->base_pct + (done * pool->span_pct) / total, "Compressing shaders", done, total);
@@ -402,7 +407,7 @@ void xenos_build(Microcode_Set *mc, isize maps) {
         }
     }
 
-    // compress (zlib level 9, as version 2), the modules shared out among the threads
+    // compress (zlib), the modules shared out among the threads
     i64 t1 = time_tick();
     isize cbase = did_opt ? 80 : 60;
     Compress_Pool cpool = {};
@@ -509,7 +514,8 @@ void xenos_build(Microcode_Set *mc, isize maps) {
         }
     }
 
-    // readable manifest
+#ifndef __ANDROID__
+    // readable manifest for desktop tools
     Buf mb = {};
     mb.str("# microcode_fnv64\tstage\tmodel\tmodule\tflags\tparam_gen\tcolor_out\tvs_out\tps_in\ttextures\telements\tdefs\tmemexport_streams\tsource\n");
     for (isize i : order) {
@@ -518,6 +524,7 @@ void xenos_build(Microcode_Set *mc, isize maps) {
         sb_fmt(&mb, "\t%s\n", s->sources.len > 0 ? s->sources[0].name : S(""));
     }
     write_file(afmt("%s.tsv", opts.out), mb.view());
+#endif
 
     isize stages[2] = {};
     for (Microcode_Shader &s : mc->shaders) stages[tmin((int)s.stage, 1)] += 1;

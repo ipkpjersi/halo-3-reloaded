@@ -20,6 +20,7 @@ extern "C" {
 #define PORT_WINDOW_SYSTEM_XLIB 2
 #define PORT_WINDOW_SYSTEM_WAYLAND 5
 #define PORT_WINDOW_SYSTEM_METAL 6 /* macOS: native window = CAMetalLayer *, native display = NULL (window_macos.m) */
+#define PORT_WINDOW_SYSTEM_ANDROID 7
 
 /* The window system this build opens windows with. */
 int port_window_system(void);

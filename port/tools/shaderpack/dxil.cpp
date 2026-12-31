@@ -312,7 +312,7 @@ void compress_worker(Compress_Pool *pool) {
         isize i = atomic_add(&pool->next, (isize)1);
         if (i >= pool->modules.len) return;
         Dxil_Module *m = &pool->modules[i];
-        m->compressed = compress9(m->code);
+        m->compressed = compress_module(m->code);
     }
 }
 

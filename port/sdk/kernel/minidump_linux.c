@@ -9,6 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include "../runtime/diagnostic_elf.h"
+#endif
 
 typedef unsigned int port_dword;
 
@@ -48,6 +51,11 @@ static int port_module_visit(struct dl_phdr_info *module, size_t size, void *par
 {
     (void)size;
     port_module_query *query = (port_module_query *)parameter;
+#ifdef __ANDROID__
+    // Only the game library has a module address in the 32-bit guest space.
+    if (!port_android_game_module(module))
+        return 0;
+#endif
     if (query->index++ != query->wanted)
         return 0;
     query->found = 1;
@@ -63,7 +71,11 @@ static int port_module_visit(struct dl_phdr_info *module, size_t size, void *par
         if (end > high)
             high = end;
         if (query->section_out != 0 && loads == query->section) {
+#ifdef __ANDROID__
+            query->section_out->address = port_xbox_address(start);
+#else
             query->section_out->address = start;
+#endif
             query->section_out->size = segment->p_memsz;
             const char *name = (segment->p_flags & PF_X) ? ".text" : (segment->p_flags & PF_W) ? ".data" : ".rdata";
             memset(query->section_out->name, 0, sizeof(query->section_out->name));
@@ -74,7 +86,11 @@ static int port_module_visit(struct dl_phdr_info *module, size_t size, void *par
     query->section_count = loads;
     if (query->info != 0) {
         memset(query->info, 0, sizeof(*query->info));
+#ifdef __ANDROID__
+        query->info->image_base = port_xbox_address(low);
+#else
         query->info->image_base = low;
+#endif
         query->info->image_size = high > low ? high - low : 0;
         query->info->flags = query->wanted != 0 ? 1u : 0u;
         char path[260];
@@ -93,7 +109,13 @@ static int port_module_query_run(port_module_query *query)
 
 static int port_module_count_visit(struct dl_phdr_info *module, size_t size, void *parameter)
 {
-    (void)module; (void)size;
+    (void)size;
+#ifdef __ANDROID__
+    if (!port_android_game_module(module))
+        return 0;
+#else
+    (void)module;
+#endif
     ++*(long *)parameter;
     return 0;
 }
@@ -138,6 +160,18 @@ int PORT_MS_ABI tag_resource_cache_next_readable_memory_range(int address, port_
     while (fgets(line, sizeof(line), maps) != 0) {
         if (sscanf(line, "%lx-%lx %7s", &start, &end, permissions) != 3 || permissions[0] != 'r' || end <= from)
             continue;
+#ifdef __ANDROID__
+        // The handle is 32 bits. Truncating a high mapping's end would
+        // restart the walk at a low address and can loop indefinitely.
+        if (start >= PORT_XBOX_ADDRESS_END)
+            break;
+        if (start < PORT_XBOX_ADDRESS_MIN)
+            start = PORT_XBOX_ADDRESS_MIN;
+        if (end > PORT_XBOX_ADDRESS_END)
+            end = PORT_XBOX_ADDRESS_END;
+        if (end <= start || end <= from)
+            continue;
+#endif
         if (start < from)
             start = from;
         range->address = start;

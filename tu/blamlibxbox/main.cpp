@@ -795,7 +795,7 @@ static __forceinline void main_m1_critical_section_leave(int lock)
     RtlLeaveCriticalSection(&g_synch_globals.critical_section[lock].critical_section);
 }
 
-#if defined(PORT_MACOS)
+#if (!defined(_XBOX) || defined(__clang__)) && (defined(PORT_MACOS) || defined(PORT_ANDROID))
 static bool g_main_can_receive_during_render_wait;
 constexpr unsigned long k_render_wait_network_interval_ms = 32;
 constexpr long k_render_wait_max_pending_updates = 900;
@@ -852,7 +852,7 @@ unsigned long _internal_halt_render_thread_and_lock_resources(char const * file,
             rasterizer_main_wake_render_thread();
         if (!g_restricted_address[k_game_state_render_region])
         {
-#if defined(PORT_MACOS)
+#if (!defined(_XBOX) || defined(__clang__)) && (defined(PORT_MACOS) || defined(PORT_ANDROID))
             while (port_campaign_can_service_network() && !restricted_region_try_and_lock_primary(k_game_state_render_region))
             {
                 port_campaign_service_network();
@@ -2958,7 +2958,7 @@ void main_loop_body()
         (intptr_t)entry < (intptr_t)(g_optional_cache_globals.cache_users + NUMBEROF(g_optional_cache_globals.cache_users)); ++entry, ++listener_index)
         if ((1 << (listener_index & 31)) & g_optional_cache_globals.active_cache_users[listener_index >> 5])
             entry->callback->idle(entry->allocated_memory);
-#if defined(PORT_MACOS)
+#if (!defined(_XBOX) || defined(__clang__)) && (defined(PORT_MACOS) || defined(PORT_ANDROID))
     g_main_can_receive_during_render_wait = true;
 #endif
     main_loop_process_global_state_changes();
@@ -2969,7 +2969,7 @@ void main_loop_body()
 #if !defined(_XBOX) || defined(__clang__)
     simulation_netstats_phase(_net_other);
 #endif
-#if defined(PORT_MACOS)
+#if (!defined(_XBOX) || defined(__clang__)) && (defined(PORT_MACOS) || defined(PORT_ANDROID))
     g_main_can_receive_during_render_wait = false;
 #endif
     if (!shell_application_is_paused())

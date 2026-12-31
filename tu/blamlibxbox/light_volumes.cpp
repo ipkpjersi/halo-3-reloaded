@@ -454,8 +454,15 @@ __attribute__((used))
 #endif
 extern "C" inline long visibility_volume_test_sphere_planes(const __vector4 *planes, const real_point3d *center, float radius)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    // The VMX scalar loads can read a reused stack slot on ARM64. Keep the
+    // homogeneous coordinate at 1 so plane offsets are independent of radius.
+    const __vector4 c = {{center->x, center->y, center->z, 1.0f}};
+    const __vector4 r = {{radius, radius, radius, radius}};
+#else
     __vector4 c = visibility_test_set(center->x, center->y, center->z, 1.0f);
     __vector4 r = visibility_test_replicate(radius);
+#endif
     return visibility_volume_test_sphere_vmx(c, r, planes[0], planes[1], planes[2], planes[3], planes[4], planes[5]);
 }
 

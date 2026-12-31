@@ -4,6 +4,24 @@
 #include <stddef.h>
 #include <string.h>
 
+#ifdef __ANDROID__
+#include <link.h>
+#include "../include/port_xbox_address.h"
+
+// A NativeActivity runs in app_process. Identify our ELF by its mapped
+// header, even when loaded directly from inside an APK.
+static inline int port_android_game_module(const struct dl_phdr_info *module)
+{
+    for (unsigned i = 0; i < module->dlpi_phnum; ++i) {
+        const ElfW(Phdr) *p = &module->dlpi_phdr[i];
+        if (p->p_type == PT_LOAD && !p->p_offset && p->p_memsz &&
+            module->dlpi_addr + p->p_vaddr == port_xbox_image_base)
+            return 1;
+    }
+    return 0;
+}
+#endif
+
 // Linux x64: 4-byte aligned ELF notes, with three little-endian words before
 // the name and descriptor. Keep the first eight hex digits as readelf prints them.
 static inline unsigned port_elf_build_prefix(const unsigned char *p, size_t remaining)

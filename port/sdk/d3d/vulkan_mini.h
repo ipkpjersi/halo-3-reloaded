@@ -75,6 +75,7 @@ extern "C" {
 #define VK_KHR_XCB_SURFACE_EXTENSION_NAME       "VK_KHR_xcb_surface"
 #define VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME   "VK_KHR_wayland_surface"
 #define VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME  "VK_EXT_headless_surface"
+#define VK_KHR_ANDROID_SURFACE_EXTENSION_NAME   "VK_KHR_android_surface"
 #define VK_EXT_METAL_SURFACE_EXTENSION_NAME     "VK_EXT_metal_surface"
 #define VK_EXT_DEBUG_UTILS_EXTENSION_NAME       "VK_EXT_debug_utils"
 /* Vulkan 1.2 devices: what 1.3 has in core */
@@ -334,6 +335,7 @@ typedef enum VkStructureType {
     VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR = 1000004000,
     VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR = 1000005000,
     VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR = 1000006000,
+    VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR = 1000008000,
     VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT = 1000217000,
     VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR = 1000009000,
     VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT = 1000128000,
@@ -2595,6 +2597,13 @@ typedef struct VkWaylandSurfaceCreateInfoKHR {
     struct wl_surface*                surface;  /* wl_surface* */
 } VkWaylandSurfaceCreateInfoKHR;
 
+typedef struct VkAndroidSurfaceCreateInfoKHR {
+    VkStructureType sType;
+    const void *pNext;
+    VkFlags flags;
+    struct ANativeWindow *window;
+} VkAndroidSurfaceCreateInfoKHR;
+
 typedef struct VkMetalSurfaceCreateInfoEXT {
     VkStructureType                 sType;
     const void*                     pNext;
@@ -2630,6 +2639,7 @@ typedef VkResult (VKAPI_PTR *PFN_vkCreateWin32SurfaceKHR)(VkInstance instance, c
 typedef VkResult (VKAPI_PTR *PFN_vkCreateXlibSurfaceKHR)(VkInstance instance, const VkXlibSurfaceCreateInfoKHR* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkSurfaceKHR* pSurface);
 typedef VkResult (VKAPI_PTR *PFN_vkCreateXcbSurfaceKHR)(VkInstance instance, const VkXcbSurfaceCreateInfoKHR* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkSurfaceKHR* pSurface);
 typedef VkResult (VKAPI_PTR *PFN_vkCreateWaylandSurfaceKHR)(VkInstance instance, const VkWaylandSurfaceCreateInfoKHR* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkSurfaceKHR* pSurface);
+typedef VkResult (VKAPI_PTR *PFN_vkCreateAndroidSurfaceKHR)(VkInstance instance, const VkAndroidSurfaceCreateInfoKHR *pCreateInfo, const VkAllocationCallbacks *pAllocator, VkSurfaceKHR *pSurface);
 typedef VkResult (VKAPI_PTR *PFN_vkCreateMetalSurfaceEXT)(VkInstance instance, const VkMetalSurfaceCreateInfoEXT* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkSurfaceKHR* pSurface);
 typedef VkResult (VKAPI_PTR *PFN_vkCreateHeadlessSurfaceEXT)(VkInstance instance, const VkHeadlessSurfaceCreateInfoEXT* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkSurfaceKHR* pSurface);
 typedef VkResult (VKAPI_PTR *PFN_vkCreateDebugUtilsMessengerEXT)(VkInstance instance, const VkDebugUtilsMessengerCreateInfoEXT* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkDebugUtilsMessengerEXT* pMessenger);
@@ -2796,6 +2806,7 @@ typedef void (VKAPI_PTR *PFN_vkCmdEndRenderPass)(VkCommandBuffer commandBuffer);
     X(vkCreateXlibSurfaceKHR) \
     X(vkCreateXcbSurfaceKHR) \
     X(vkCreateWaylandSurfaceKHR) \
+    X(vkCreateAndroidSurfaceKHR) \
     X(vkCreateMetalSurfaceEXT) \
     X(vkCreateHeadlessSurfaceEXT) \
     X(vkCreateDebugUtilsMessengerEXT) \

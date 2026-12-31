@@ -79,6 +79,7 @@ stale_game() {
   local src=$1 o=$2
   stale "$src" "$o" ||
     [[ ! -f ${o%.o}.raw || $here/compile_unit.sh -nt $o || $here/ir2macho.py -nt $o ||
+       $here/../arm64_fp.py -nt $o ||
        $here/game-renames.txt -nt $o || port/sdk/runtime/ms_libc_linux64.map -nt $o ]]
 }
 
@@ -121,7 +122,7 @@ add() {
   link_objects+=("$o")
 }
 for f in port/sdk/*/*.c; do
-  case $f in *_windows.c|*_linux.c) continue ;; esac
+  case $f in *_windows.c|*_linux.c|*_android.c) continue ;; esac
   add c "$f" rt
 done
 for f in port/sdk/*/*_macos.m; do add m "$f" rt; done
