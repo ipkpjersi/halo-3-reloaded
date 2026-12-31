@@ -72,6 +72,8 @@
 
 <!-- standalone-downloads:end -->
 
+**Android Preview** for beta.19 targets ARM64 devices running Android 9 or later with Vulkan 1.1 or newer. [Set up the Android APK](port/packaging/android/README.md).
+
 > **Back up your saves before switching versions.** Loading a beta checkpoint in an older release can overwrite your progress.
 
 ## Get playing
@@ -270,8 +272,6 @@ You can play four-player Campaign co-op, connect over System Link, or use Halo 3
 <summary><strong>Windows, Linux and macOS builds</strong></summary>
 
 ### Building from source
-
-For the experimental Android ARM64 target, see [building and setting up the Android APK](port/packaging/android/README.md).
 
 You need an extracted retail Halo 3 disc (`default.xex`, `maps/`, `bink/`). No copyrighted assets, maps, shaders or binaries are stored in this repository.
 

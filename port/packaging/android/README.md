@@ -1,6 +1,6 @@
-# Halo 3 Reloaded on Android
+# Halo 3 Reloaded — Android Preview
 
-This experimental port targets ARM64 devices running Android 9 or later. It uses Vulkan 1.1 or newer and AAudio. You can play with the touchscreen or an Android gamepad. A device must also support the shader features used by the selected pack. In particular, Xenos packs require shader clip distances.
+Android Preview targets ARM64 devices running Android 9 or later. It uses Vulkan 1.1 or newer and AAudio. You can play with the touchscreen or an Android gamepad. A device must also support the shader features used by the selected pack. In particular, Xenos packs require shader clip distances.
 
 The Android host, launcher and build tools are adapted from [Android work by Aaron Summers](https://github.com/summers-aaron/halo-3/tree/fd0106503afb9ebc39af7321254bc7f27a9335b3/port/packaging/android). Reloaded uses its own app ID, `io.github.madebyjordan.halo3reloaded`. It can be installed alongside the upstream app. The two apps keep separate data.
 
