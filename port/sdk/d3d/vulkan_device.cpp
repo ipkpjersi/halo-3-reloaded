@@ -6669,8 +6669,8 @@ gpu_result create_swapchain(bool allow_offscreen = true)
 #ifdef __ANDROID__
 // The emulator transfers the entire Vulkan cache over the guest/host bridge.
 static bool g_android_emulator;
-// The guest and host both buffer this transfer. Larger blobs can exhaust memory on resume.
-constexpr uint32_t k_emulator_cache_load_limit = 512u * 1024u * 1024u;
+// Both sides buffer the transfer. Apply the same budget to old caches and new snapshots.
+constexpr uint32_t k_emulator_cache_limit = 256u * 1024u * 1024u;
 void pipeline_cache_save(bool wait);
 
 static void retire_android_surface()
@@ -6750,7 +6750,8 @@ void *pipeline_cache_load(const char *file_name, uint32_t *out_size)
         header.magic == k_pipeline_cache_magic && header.version == k_pipeline_cache_version &&
         (long)header.size == length - (long)sizeof(header) && header.size != 0) {
 #ifdef __ANDROID__
-        if (g_android_emulator && header.size > k_emulator_cache_load_limit) {
+        if (g_android_emulator && header.size > k_emulator_cache_limit) {
+            // Replay the learned keys. A successful smaller snapshot can replace this file.
             fclose(file);
             return 0;
         }
@@ -6779,13 +6780,11 @@ void *pipeline_cache_load(const char *file_name, uint32_t *out_size)
 // Write into file-backed pages so Android can reclaim them as the transfer advances.
 void android_save_emulator_cache(size_t size, uint32_t *last_size, uint32_t *last_hash)
 {
-    // Saving also buffers the transfer alongside a loaded map. Request a smaller
-    // Vulkan subset here, without replacing a larger cache from an earlier build.
-    constexpr size_t save_limit = 256u * 1024u * 1024u;
-    if (*last_size >= save_limit)
+    // Request a bounded Vulkan subset while a map is resident.
+    if (*last_size >= k_emulator_cache_limit)
         return;
-    if (size > save_limit)
-        size = save_limit;
+    if (size > k_emulator_cache_limit)
+        size = k_emulator_cache_limit;
     // A size query is cheap. Avoid a full host-to-guest transfer for a nearly
     // unchanged large cache. The small observed-key file is saved independently.
     if (*last_size >= 128u * 1024u * 1024u && size >= *last_size && size - *last_size < *last_size / 100u)
