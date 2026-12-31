@@ -885,7 +885,8 @@ long g_main_game_previous_game_mode;
 extern "C" unsigned char main_game_load_map(game_options *options)
 {
 #if (!defined(_XBOX) || defined(__clang__)) && defined(PORT_ANDROID)
-    port_vk_prewarm_map(options->map_id);
+    // Keep startup hints active while the shell loads its own scenario.
+    port_vk_prewarm_map(options->game_mode == _game_mode_ui_shell ? 0 : options->map_id);
 #endif
     bool result = false;
     long phase = 0;

@@ -2988,7 +2988,7 @@ void network_session_interface_update_local_state()
       if (map && map->map_id != -1 && map->scenario_path[0]) {
 #if (!defined(_XBOX) || defined(__clang__)) && defined(PORT_ANDROID)
         // Also covers Resume Solo Game, which bypasses the lobby screen.
-        port_vk_prewarm_map(map->map_id);
+        port_vk_prewarm_map(map->map_id == _map_id_mainmenu ? 0 : map->map_id);
 #endif
         bool map_loaded = false;
         s_network_session_interface_map_id current_map_id = network_session_interface_map_get_id(map);
