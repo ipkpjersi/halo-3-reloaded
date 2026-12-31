@@ -7610,6 +7610,7 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
     if (g_xenos && !xenos_startup())
         return fail("Xenos shader pack", "the device cannot run the translated shaders (see above)");
 #ifdef __ANDROID__
+    port_android_shader_progress(100);
     if (g_window) prepare_android_surface();
 #else
     if (g_window) {
@@ -17086,6 +17087,40 @@ void prewarm_worker(void *)
     port_gpu_monitor_unlock(p.monitor);
 }
 
+#ifdef __ANDROID__
+// A cold driver can block video uploads even when the compiles run on workers.
+// Give the initial queue a head start before the first movie. Never wait at map load.
+void android_prepare_shaders()
+{
+    s_prewarm &p = g_prewarm;
+    const uint32_t total = g_xe_replay.count;
+    if (!g_window || !total || !g_pipeline_cache_path[0] || g_pipeline_cache_written_size)
+        return;
+
+    constexpr int budget_ms = 5000;
+    const long long start = xe_ticks();
+    uint32_t done = 0;
+    prewarm_lock();
+    while (done < total) {
+        while (done < total && g_xe_replay.items[done].status == k_xe_replay_done)
+            ++done;
+        const int remaining = budget_ms - (int)xe_ticks_ms(start, xe_ticks());
+        if (done == total || remaining <= 0 || !port_window_pump() || port_android_surface_retiring())
+            break;
+        port_android_shader_progress((int)(100u * done / total));
+        port_gpu_monitor_wait_for(p.monitor, remaining < 50 ? remaining : 50);
+    }
+    prewarm_unlock();
+    char message[128];
+    snprintf(message, sizeof(message), "Android shader preparation: %u/%u pipelines in %.0f ms\n",
+             done, total, xe_ticks_ms(start, xe_ticks()));
+    device_log_text(message);
+    // Save this first batch before a later Android process eviction can lose it.
+    if (done && !gpu_device_lost(g_gpu))
+        pipeline_cache_save(false);
+}
+#endif
+
 // Start the pool before bulk Xenos shader registration.
 void prewarm_start()
 {
@@ -17153,6 +17188,10 @@ void prewarm_start()
         port_gpu_monitor_destroy(g_prewarm.monitor);
         g_prewarm.monitor = 0;
     }
+#ifdef __ANDROID__
+    if (g_prewarm.thread_count)
+        android_prepare_shaders();
+#endif
 }
 
 // Stops the pool (xenos_shutdown) and destroys every library; the pipelines linked from them stay valid.

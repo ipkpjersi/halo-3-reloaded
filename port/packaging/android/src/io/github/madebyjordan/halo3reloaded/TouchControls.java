@@ -21,7 +21,9 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -31,11 +33,12 @@ import java.util.Arrays;
 // NativeActivity takes the main window's surface and input queue. An attached
 // panel can draw over Vulkan without replacing either or stealing pad focus.
 final class TouchControls implements InputManager.InputDeviceListener, SensorEventListener {
+    private static native int shaderProgress();
     private static native boolean gameplay();
     private static native boolean controllers(int[] ids);
     private static native void publish(boolean active, int keys, float lx, float ly, float rx, float ry);
 
-    private static final int MENU = 0, PLAY = 1, EXPANDED = 2, SETTINGS = 3, EDIT = 4;
+    private static final int MENU = 0, PLAY = 1, EXPANDED = 2, SETTINGS = 3, EDIT = 4, PREPARING = 5;
     private static final int LIGHT = 0xffedf5fa, GOLD = 0xffefc477, BLUE = 0xff97daef;
     private final Activity activity;
     private final InputManager input;
@@ -47,12 +50,27 @@ final class TouchControls implements InputManager.InputDeviceListener, SensorEve
     private final TouchPad pad = new TouchPad();
     private final FrameLayout panel;
     private final TouchPadView surface;
-    private boolean active, listening, playing, useTouch;
+    private boolean active, listening, playing, useTouch, startupDone;
+    private ProgressBar progress;
     private int[] devices = new int[0];
     private int mode = -1;
     private final Runnable checkRole = new Runnable() {
         @Override public void run() {
-            if (!active || !useTouch) return;
+            if (!active) return;
+            if (!startupDone) {
+                int percent = shaderProgress();
+                if (percent < 100) {
+                    if (percent >= 0) {
+                        if (mode != PREPARING) show(PREPARING);
+                        progress.setProgress(percent);
+                    }
+                    main.postDelayed(this, 80);
+                    return;
+                }
+                startupDone = true;
+                if (mode == PREPARING) hide();
+            }
+            if (!useTouch) return;
             boolean next = gameplay();
             if (next != playing || mode == -1) {
                 playing = next;
@@ -119,7 +137,7 @@ final class TouchControls implements InputManager.InputDeviceListener, SensorEve
         hide();
         devices = next;
         useTouch = controllers(next);
-        if (useTouch) checkRole.run();
+        checkRole.run();
     }
 
     private void hide() {
@@ -182,7 +200,27 @@ final class TouchControls implements InputManager.InputDeviceListener, SensorEve
         panel.setBackgroundColor(Color.TRANSPARENT);
         loadLayout();
         boolean compact = next == MENU;
-        if (next == SETTINGS) {
+        if (next == PREPARING) {
+            panel.setBackgroundColor(0xff0b131c);
+            LinearLayout content = new LinearLayout(activity);
+            content.setOrientation(LinearLayout.VERTICAL);
+            content.setGravity(Gravity.CENTER);
+            ImageView mark = new ImageView(activity);
+            mark.setImageResource(R.drawable.halo3_mark);
+            content.addView(mark, dp(80), dp(80));
+            TextView label = new TextView(activity);
+            label.setGravity(Gravity.CENTER);
+            label.setPadding(0, dp(12), 0, dp(4));
+            label.setText("Preparing shaders");
+            label.setTextSize(20);
+            label.setTextColor(LIGHT);
+            content.addView(label);
+            progress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+            progress.setProgressTintList(android.content.res.ColorStateList.valueOf(GOLD));
+            progress.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff33495b));
+            content.addView(progress, dp(240), dp(24));
+            panel.addView(content, -1, -1);
+        } else if (next == SETTINGS) {
             settings();
         } else if (compact) {
             LinearLayout bar = toolbar();
