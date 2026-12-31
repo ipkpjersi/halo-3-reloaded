@@ -20,6 +20,7 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
     private ProgressBar progress;
     private AlertDialog pairing;
     private String pendingCode;
+    private boolean scanned;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -37,6 +38,8 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
         if (!Intent.ACTION_VIEW.equals(intent.getAction())) return;
         String code = ProfileData.code(intent.getDataString());
         if (code != null && !model.linking) {
+            // A link opened by another app always needs confirmation here.
+            scanned = false;
             pendingCode = code;
             if (model.listener == this) changed();
         }
@@ -235,7 +238,8 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
         if (pendingCode != null && !model.busy && storage && model.listener == this) {
             String code = pendingCode;
             pendingCode = null;
-            enter(code);
+            if (scanned) model.link(code);
+            else enter(code);
         }
     }
 
@@ -281,11 +285,21 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
         dialog.show();
     }
 
+    private void scan() {
+        if (ScanActivity.rearCamera() < 0) {
+            enter("");
+            return;
+        }
+        startActivityForResult(new Intent(this, ScanActivity.class), SCAN);
+    }
+
     private void profiles() {
+        java.util.List<String> linked = model.linked();
+        if (linked.isEmpty()) { scan(); return; }
         LinearLayout body = column();
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Profiles")
                 .setView(dialogBody(body)).setNegativeButton("Close", null).create();
-        for (String name : model.linked()) {
+        for (String name : linked) {
             boolean current = name.equals(model.player);
             action(body, current ? name + "   ·   Sync now" : name, current,
                     () -> { dialog.dismiss(); model.select(name); });
@@ -295,18 +309,16 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
         label(body, "On your PC, select a profile and open Menu › Profiles › QR / code. " +
                 "Link each profile separately to sync campaign progress, appearance and controls.", 15, MUTED)
                 .setPadding(0, dp(14), 0, dp(6));
-        action(body, "Scan QR code", true, () -> {
-            dialog.dismiss();
-            startActivityForResult(new Intent(this, ScanActivity.class), SCAN);
-        });
-        action(body, "Enter code", false, () -> { dialog.dismiss(); enter(""); });
+        action(body, "Link another profile", true, () -> { dialog.dismiss(); scan(); });
         dialog.show();
     }
 
     private void enter(String code) {
         if (pairing != null) pairing.dismiss();
         LinearLayout body = column();
-        label(body, "Check the code on your PC. You’ll approve a matching number there before any progress syncs.", 15, MUTED);
+        label(body, code.isEmpty()
+                ? "On your computer, open Menu › Profiles › QR / code. Enter the six characters beside the QR code."
+                : "Connect only if you requested this code on your computer.", 15, MUTED);
         EditText input = new EditText(this);
         input.setHint("Six-character code");
         input.setSingleLine();
@@ -414,8 +426,12 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
     @Override protected void onActivityResult(int kind, int result, Intent intent) {
         super.onActivityResult(kind, result, intent);
         if (kind == SCAN) {
-            if (result == RESULT_OK && intent != null) enter(intent.getStringExtra("code"));
-            else if (result == RESULT_FIRST_USER) enter("");
+            if (result == RESULT_OK && intent != null) {
+                // Returning from the camera can overlap a storage check in onStart.
+                pendingCode = ProfileData.code(ProfileData.PREFIX + intent.getStringExtra("code"));
+                scanned = true;
+                changed();
+            } else if (result == RESULT_FIRST_USER) enter("");
             return;
         }
         if (result == RESULT_OK && intent != null && intent.getData() != null)

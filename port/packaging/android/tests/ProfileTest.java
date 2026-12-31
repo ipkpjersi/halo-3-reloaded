@@ -88,6 +88,13 @@ public final class ProfileTest {
                 ProfileData.code(ProfileData.PREFIX + "ABC01O") == null, "reject unrelated or malformed links");
         File root = Files.createTempDirectory("halo-profile-check").toFile();
         try {
+            ProfileService unsupported = new ProfileService(root, (path, token, body, base, age) ->
+                    new ProfileService.Reply(400, null, new byte[0]));
+            try { unsupported.join("234567", STATUS); throw new AssertionError("unsupported Android link"); }
+            catch (IOException expected) {
+                checkThat(expected.getMessage().contains("Android") && root.list().length == 0,
+                        "explain an unsupported Android link without creating a profile");
+            }
             Server server = new Server();
             ProfileService service = new ProfileService(root, server);
             server.wrongAccount = true;

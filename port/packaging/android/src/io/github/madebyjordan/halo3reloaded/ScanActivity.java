@@ -31,8 +31,16 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setGravity(Gravity.CENTER);
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            body.setOnApplyWindowInsetsListener((view, insets) -> {
+                android.graphics.Insets safe = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return insets;
+            });
+        }
         TextView guide = new TextView(this);
-        guide.setText("Scan the QR code in your PC launcher\nMenu  ›  Profiles  ›  QR / code");
+        guide.setText("Scan the QR code on your computer\nMenu  ›  Profiles  ›  QR / code");
         guide.setGravity(Gravity.CENTER);
         guide.setTextSize(17);
         guide.setPadding(12, 36, 12, 16);
@@ -48,6 +56,19 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
         body.addView(manual);
         setContentView(body);
         if (!permitted()) requestPermissions(new String[]{Manifest.permission.CAMERA}, 1);
+    }
+
+    // Emulators can advertise camera support with no camera configured.
+    static int rearCamera() {
+        try {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            int count = Camera.getNumberOfCameras();
+            for (int id = 0; id < count; id++) {
+                Camera.getCameraInfo(id, info);
+                if (info.facing == Camera.CameraInfo.CAMERA_FACING_BACK) return id;
+            }
+        } catch (RuntimeException ignored) { /* Offer manual entry if the camera service is unavailable. */ }
+        return -1;
     }
 
     private boolean permitted() { return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED; }
@@ -70,13 +91,10 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
     private void start() {
         if (!resumed || !surface || camera != null || !permitted() || isFinishing()) return;
         try {
+            int id = rearCamera();
+            if (id < 0) { manual(); return; }
             Camera.CameraInfo info = new Camera.CameraInfo();
-            int id = 0;
-            for (; id < Camera.getNumberOfCameras(); id++) {
-                Camera.getCameraInfo(id, info);
-                if (info.facing == Camera.CameraInfo.CAMERA_FACING_BACK) break;
-            }
-            if (id == Camera.getNumberOfCameras()) { manual(); return; }
+            Camera.getCameraInfo(id, info);
             camera = Camera.open(id);
             Camera.Parameters params = camera.getParameters();
             Camera.Size best = null;

@@ -101,6 +101,8 @@ final class ProfileService {
                 .put("tokenHash", ProfileData.digest(token.getBytes(StandardCharsets.US_ASCII))));
         String join = "/account/v1/link/join";
         Reply offer = http.request(join, null, request, -1, 0);
+        // Older account servers reject the Android platform before checking the code.
+        if (offer.status == 400) throw new IOException("Android linking needs a server update.");
         if (offer.status == 404 || offer.status == 409) throw expired();
         JSONObject link = offer.json();
         String name = link.getString("name"), id = link.getString("xuid"), number = link.getString("number");

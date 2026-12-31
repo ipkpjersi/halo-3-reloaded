@@ -17,7 +17,7 @@ The APK contains no disc data or game shader packs. Install updates over the exi
 
 ## Bring a profile from your PC
 
-On the PC, select your named profile and choose **Menu → Profiles → QR / code**. In the Android launcher, choose **Link profile → Scan QR code**, scan the screen, then choose **Connect**. The camera is optional. You can enter the six characters instead. Approve on the PC only when the profile and number match on both devices. Codes expire after five minutes.
+On your computer, select your named profile and choose **Menu → Profiles → QR / code**. On Android, tap **Link profile** and scan the QR on your computer. If you can’t scan it, tap **Enter code instead**, type the six characters shown alongside the QR and tap **Connect**. Devices without a rear camera go straight to code entry. Approve on your computer only when the profile and number match on both screens. Codes expire after five minutes.
 
 The scanner uses ZXing Core locally. Your phone creates its own sign-in and keeps it in private app storage. Tap the profile name to add another profile, switch, sync now or use local Player 1. Pair each named profile separately.
 
@@ -142,7 +142,7 @@ Before distributing a build, test a fresh install and a signed upgrade on physic
 - Check disc import with no existing shader pack. Confirm automatic generation, then relaunch and verify reuse. Cancel a rebuild and verify the original pack still works. Import additional maps, verify the pack updates and check manual pack import.
 - Move each data category separately. Compare file hashes, restart, check the active locations and confirm new saves go to the selected folder. Check cancellation, a full drive and a disconnected SD card. Remount the card and refresh before launching.
 - Check controller input, a map load, Home and resume, rotation and save persistence.
-- In portrait and landscape, check that **Link profile** shows its full border beside the logo and opens **Profiles** when tapped near the bottom. Repeat with larger text.
+- In portrait and landscape, check that **Link profile** shows its full border beside the logo and opens the scanner or code entry when tapped near the bottom. Repeat with larger text.
 - Check both QR and manual pairing with an Android-enabled account server. Deny camera access and verify manual entry. Verify cancellation and expiry, then link two profiles separately and check progress in each direction after closing the game.
 - Start a match using touch alone. Move, aim and fire together, pause, edit the layout, and check it after a restart. Connect a controller while touching the screen and verify that held actions stop. Disconnect the controller to restore the pad. Check motion aiming in both landscape orientations.
 - Check the first HD menu text, then play two movies with sound, including pause and resume. These exercise static objects stored in 32-bit game fields.
