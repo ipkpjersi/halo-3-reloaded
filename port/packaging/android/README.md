@@ -87,10 +87,12 @@ python3 -I -B port/build/tests/test_arm64.py
 
 To validate the Android shader conversion, put a C++17 compiler and `spirv-val` on PATH. Run `python3 port/packaging/android/tests/test_vulkan11.py` from the repository root. To check your own modules too, add `--xenos-modules DIR` when generating the pack and pass that directory to the test. Keep these modules outside the checkout.
 
-To test 16-bit texture selection and colour channels with the emulator's Vulkan capabilities, run
+To check tiled texture conversion against linear data, run the first test on an ARM64 host for NEON coverage. The second test checks 16-bit texture selection and colour channels with the emulator's Vulkan capabilities.
 
 ```bash
 mkdir -p build-pc/android-tests
+clang++ -std=c++17 -O2 -DHALO3_64BIT port/tools/tests/texture_tiling.cpp port/data/texture_convert.cpp -o build-pc/android-tests/texture_tiling
+build-pc/android-tests/texture_tiling
 clang++ -std=c++17 port/packaging/android/tests/Texture565Test.cpp -o build-pc/android-tests/texture565
 build-pc/android-tests/texture565
 ```

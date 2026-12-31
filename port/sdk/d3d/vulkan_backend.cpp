@@ -2723,10 +2723,10 @@ static void release_slice(s_vulkan_backend *backend, s_vulkan_memory_block *&lis
     }
 }
 
-static VkDeviceMemory allocate_texture_memory(s_vulkan_backend *backend, s_vulkan_image *image,
-                                               VkMemoryRequirements requirements)
+static VkDeviceMemory allocate_texture_memory(s_vulkan_backend *backend, s_vulkan_image *image)
 {
     uint32_t flags = 0;
+    VkMemoryRequirements requirements;
     VkMemoryDedicatedRequirements dedicated = {};
     dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS;
     PFN_vkGetImageMemoryRequirements2 get_requirements = backend->vk.vkGetImageMemoryRequirements2;
@@ -2739,6 +2739,8 @@ static VkDeviceMemory allocate_texture_memory(s_vulkan_backend *backend, s_vulka
         result.pNext = &dedicated;
         get_requirements(backend->device, &query, &result);
         requirements = result.memoryRequirements;
+    } else {
+        backend->vk.vkGetImageMemoryRequirements(backend->device, image->image, &requirements);
     }
     const uint32_t sampled_usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (get_requirements && !dedicated.requiresDedicatedAllocation && !dedicated.prefersDedicatedAllocation &&
@@ -3389,11 +3391,11 @@ extern "C" s_vulkan_image *vulkan_image_create(s_vulkan_backend *backend, const 
         free(image);
         return 0;
     }
+#ifdef HALO3_64BIT
+    image->memory = allocate_texture_memory(backend, image);
+#else
     VkMemoryRequirements requirements;
     vk.vkGetImageMemoryRequirements(backend->device, image->image, &requirements);
-#ifdef HALO3_64BIT
-    image->memory = allocate_texture_memory(backend, image, requirements);
-#else
     uint32_t flags = 0;
     image->memory = allocate_memory(backend, requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &flags);

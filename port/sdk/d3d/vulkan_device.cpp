@@ -8903,6 +8903,12 @@ void PORT_MS_ABI port_vk_set_depth_stencil(const s_port_vk_surface *surface)
 // A range for the render thread's next xe_apply_placements (any thread).
 void queue_placed(const void *base, uint32_t size, uint32_t streamed)
 {
+#ifdef __ANDROID__
+    // Area changes can fill the queue before the next draw. The recording
+    // worker can apply a complete batch instead of discarding every mesh.
+    if (g_record_worker && __atomic_load_n(&g_placed_count, __ATOMIC_RELAXED) == k_placed_capacity)
+        xe_apply_placements();
+#endif
     placed_lock();
     if (g_placed_count < k_placed_capacity) {
         g_placed[g_placed_count].base = base;
@@ -8915,17 +8921,60 @@ void queue_placed(const void *base, uint32_t size, uint32_t streamed)
     placed_unlock();
 }
 
+#ifdef __ANDROID__
+// Both page and buffer notifications only use an address and size. Keep them behind all
+// published packets and ahead of later draws without making the pager wait
+// for unrelated work. The worker marks each slot done under the same monitor.
+static bool record_placement(s_record_range range, bool streamed)
+{
+    s_record_client client;
+    if (!client.admitted || record_gpu_write(range, nullptr))
+        return false;
+    record_wait_reads(range, streamed ? "streamed-page" : "placed-buffer");
+    struct s_page {
+        s_record_request request;
+        s_placed_range range;
+    };
+    static s_page pages[32];
+    static unsigned next;
+    port_gpu_monitor_lock(g_record.monitor);
+    s_page &page = pages[next];
+    if (page.request.command.run && !page.request.done) {
+        port_gpu_monitor_unlock(g_record.monitor);
+        return false; // full, use the synchronous mailbox
+    }
+    next = (next + 1) % (sizeof(pages) / sizeof(pages[0]));
+    page.range = { range.base, range.size, streamed };
+    page.request = {{[](const void *data) {
+        const auto &r = *static_cast<const s_placed_range *>(data);
+        if (r.streamed) port_vk_memory_streamed(r.base, r.size);
+        else port_vk_memory_placed(r.base, r.size);
+        record_finish_export_invalidation();
+    }, &page.range, 0}, record_head(), nullptr, false};
+    record_enqueue_request(&page.request);
+    port_gpu_monitor_unlock(g_record.monitor);
+    return true;
+}
+#endif
+
 void PORT_MS_ABI port_vk_memory_placed(const void *base, uint32_t size)
 {
+    if (!base || !size)
+        return;
     if (record_remote()) {
         resource_touch_changed();
         record_drop_export_hints();
+#ifdef __ANDROID__
+        if (g_android_emulator && !record_owner() && !port_campaign_can_service_network() &&
+            record_placement({base, size}, false))
+            return;
+#endif
         return record_dispatch([=] {
             port_vk_memory_placed(base, size);
             record_finish_export_invalidation();
         });
     }
-    if (g_started <= 0 || base == 0 || size == 0)
+    if (g_started <= 0)
         return;
     queue_placed(base, size, 0);
     resource_touch_changed();
@@ -9056,41 +9105,6 @@ void PORT_MS_ABI port_vk_texels_written(const void *base, uint32_t size)
     }
 }
 
-#ifdef __ANDROID__
-// A page notification only uses its address and size. Keep it behind all
-// published packets and ahead of later draws without making the pager wait
-// for unrelated work. The worker marks each slot done under the same monitor.
-static bool record_streamed_page(s_record_range range)
-{
-    s_record_client client;
-    if (!client.admitted || record_gpu_write(range, nullptr))
-        return false;
-    record_wait_reads(range, "streamed-page");
-    struct s_page {
-        s_record_request request;
-        s_record_range range;
-    };
-    static s_page pages[32];
-    static unsigned next;
-    port_gpu_monitor_lock(g_record.monitor);
-    s_page &page = pages[next];
-    if (page.request.command.run && !page.request.done) {
-        port_gpu_monitor_unlock(g_record.monitor);
-        return false; // full, use the synchronous mailbox
-    }
-    next = (next + 1) % (sizeof(pages) / sizeof(pages[0]));
-    page.range = range;
-    page.request = {{[](const void *data) {
-        const auto &r = *static_cast<const s_record_range *>(data);
-        port_vk_memory_streamed(r.base, r.size);
-        record_finish_export_invalidation();
-    }, &page.range, 0}, record_head(), nullptr, false};
-    record_enqueue_request(&page.request);
-    port_gpu_monitor_unlock(g_record.monitor);
-    return true;
-}
-#endif
-
 // Both maps record addresses (a texture's first texels): those inside the rewritten range stop holding. A value of 0
 // is "no record" for both (an open-addressing key is never removed). A few dozen records, a few pages a second. The
 // render thread also drops cached geometry and exports over the range at its next draw (xe_apply_placements).
@@ -9108,7 +9122,7 @@ void PORT_MS_ABI port_vk_memory_streamed(const void *base, uint32_t size)
             return record_sync(invalidate, true);
 #endif
 #ifdef __ANDROID__
-        if (g_android_emulator && !record_owner() && record_streamed_page({base, size}))
+        if (g_android_emulator && !record_owner() && record_placement({base, size}, true))
             return;
 #endif
         return record_dispatch(invalidate);
@@ -14703,6 +14717,10 @@ s_xe_export *xe_export_for(const void *base, uint32_t size, uint32_t texture, ui
     if (e != 0) {
         report(key_of(base) ^ 0x78657870u, "an exported range overlapping another export (a separate copy is made)");
     }
+    // A first export can precede the first draw. Stage its initial contents
+    // with the frame, just like the grow path above.
+    if (!begin_frame())
+        return 0;
     e = g_xe_exports.push();
     if (e == 0)
         return 0;

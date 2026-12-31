@@ -52,8 +52,8 @@ struct s_vulkan_retire_list {
 
 /* Each frame slot's staging ring: the staging memory of the uploads the frame records ahead of its commands (a new
  * texture's levels, a buffer's first contents), reused once the slot's fence has signalled. A texture the game first
- * draws mid-frame then costs no staging allocation (a driver call and fresh pages to fault in for every texture). An
- * occasional streaming burst borrows up to four extra pages from the buffer pool until the slot's fence signals. */
+ * draws mid-frame then costs no staging allocation (a driver call and fresh pages to fault in for every texture). A
+ * streaming burst borrows extra pages on demand until the slot's fence signals. */
 #define VULKAN_STAGING_RING_BYTES (32u << 20)
 #define VULKAN_STAGING_OVERFLOW_BYTES (16u << 20)
 struct s_vulkan_staging_page {
@@ -117,7 +117,13 @@ struct s_vulkan_frame {
     bool trace_passes, trace_full, trace_overflow, trace_upgrade_attempted;
     struct s_vulkan_gpu_pass_span *pass_trace_spans; /* allocated only when HALO3_GPU_PASS_TRACE is on */
     struct s_vulkan_staging_page staging_ring;
+#ifdef __ANDROID__
+    // Area changes can stage 115 MiB in one frame. Two extra pages on
+    // demand avoid mapping hundreds of small buffers after the first 96 MiB.
+    struct s_vulkan_staging_page staging_overflow[6];
+#else
     struct s_vulkan_staging_page staging_overflow[4];
+#endif
 };
 
 #define VULKAN_NO_IMAGE 0xffffffffu
