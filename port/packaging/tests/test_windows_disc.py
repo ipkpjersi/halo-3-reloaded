@@ -140,11 +140,33 @@ class DiscLocation(unittest.TestCase):
         shaders = self.renderer_install()
         config = self.user / "halo3.ini"
         config.write_text("[display]\nrenderer = d3d11\n[other]\nrenderer=auto\n", encoding="utf-8-sig")
-        self.check(self.disc, "--play", "--config", str(config), TEST_RENDERER="d3d11", TEST_DXBC="1")
+        self.check(self.disc, "--play", "--config", str(config), TEST_RENDERER="d3d11", TEST_DXBC="1",
+                   TEST_MANAGED_RENDERER="1")
         stamp = (shaders / "halo3_shaders_dxbc.pack").stat().st_mtime_ns
         self.check(self.disc, "--play", "--config", str(config), "--renderer", "d3d12",
-                   TEST_RENDERER="d3d12", TEST_DXIL="1", TEST_DXBC="1")
+                   TEST_RENDERER="d3d12", TEST_DXIL="1", TEST_DXBC="1", TEST_OVERRIDE="1")
         self.assertEqual(stamp, (shaders / "halo3_shaders_dxbc.pack").stat().st_mtime_ns)
+
+    def test_failed_dxil_is_retried_on_explicit_launch(self):
+        shaders = self.renderer_install()
+        config = self.user / "halo3.ini"
+        config.write_text("[display]\nrenderer = d3d12\n")
+        args = ("--play", "--config", str(config))
+        self.check(self.disc, *args, TEST_RENDERER="d3d12", TEST_DX_FAIL="1")
+        self.assertTrue((shaders / "dxil.txt").read_text().startswith("failed|"))
+        self.check(self.disc, *args, TEST_RENDERER="d3d12", TEST_DXIL="1", TEST_MANAGED_RENDERER="1")
+        self.assertTrue((shaders / "dxil.txt").read_text().startswith("ok|"))
+
+    def test_repair_rejected_dxil_once(self):
+        shaders = self.renderer_install()
+        args = ("--play", "--renderer", "d3d12")
+        self.check(self.disc, *args, TEST_RENDERER="d3d12", TEST_DXIL="1")
+        pack = shaders / "halo3_shaders_dxil.pack"
+        stamp = pack.stat().st_mtime_ns
+        self.check(self.disc, *args, TEST_RENDERER="d3d12", TEST_DXIL="1", TEST_REPAIR_DXIL="1")
+        self.assertGreater(pack.stat().st_mtime_ns, stamp)
+        self.check(self.disc, *args, TEST_RENDERER="d3d12", TEST_REPAIR_DXIL="1", TEST_DX_FAIL="1")
+        self.assertTrue((shaders / "dxil.txt").read_text().startswith("failed|"))
 
     def test_renderer_opengl(self):
         shaders = self.renderer_install()

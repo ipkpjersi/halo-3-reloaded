@@ -557,6 +557,10 @@ def check_world_sync(path):
 
 def run(root):
     contract()
+    assert gd.symptom("GPU_ERROR", [4, 1, 0, 0]) == "dx12_pack_missing_or_invalid"
+    assert gd.symptom("GPU_ERROR", [4, 2, 0, 0]) == "dx12_wrong_shader_format"
+    assert gd.symptom("GPU_ERROR", [4, -6, 0, 0]) == "dx12_unsupported"
+    assert gd.symptom("GPU_ERROR", [3, -3, 1000, 1]) == "graphics_error"
     check_teleports()
     compile_probes(root)
 

@@ -7,9 +7,11 @@
 static char ini[CONFIG_TEXT_MAX];
 static int writes;
 static const char *launch_name, *launch_value;
+static const char *launcher_renderer;
 
 const char *port_config_host_getenv(const char *name)
 {
+    if (strcmp(name, "HALO3_LAUNCHER_RENDERER") == 0) return launcher_renderer;
     return launch_name && strcmp(name, launch_name) == 0 ? launch_value : 0;
 }
 int port_config_host_setenv(const char *name, const char *value) { (void)name; (void)value; return 1; }

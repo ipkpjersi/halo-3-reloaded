@@ -116,6 +116,8 @@ typedef struct {
     int     renderer_from_env; // HALO3_RENDERER was set before the launcher ran (--renderer, the environment)
     int     custom_shader_pack;
     int requested_abi;
+    int built_dxil; // one managed DX12 build attempt per launch, even if Vulkan asks for another ABI
+    int repair_dxil;
     int     custom_dxil_pack; // HALO3_SHADER_PACK_DXIL was set before the launcher ran: setup leaves D3D12 alone
     int     custom_dxbc_pack; // HALO3_SHADER_PACK_DXBC was set before the launcher ran: setup leaves D3D11 alone
     int     custom_dx10_pack; // HALO3_SHADER_PACK_DX10 was set before the launcher ran: setup leaves D3D10 alone
@@ -1125,7 +1127,11 @@ static int direct_pack_current(int kind, int allow_failed, wchar_t *pack) {
 
 static int dxil_pack_current(void) {
     wchar_t pack[PATH_CAP];
-    return !dxil_pack_wanted() || direct_pack_current(PACK_DXIL, 1, pack);
+    if (!dxil_pack_wanted()) return 1;
+    // A failed build used to satisfy every subsequent explicit DX12 request, indefinitely.
+    // Auto still honours that stamp. Never loop if the compiler fails again.
+    return !g_cfg.repair_dxil && direct_pack_current(PACK_DXIL,
+        g_cfg.built_dxil || selected_renderer() != RENDERER_D3D12, pack);
 }
 
 static int dxbc_pack_current(void) {
@@ -1865,6 +1871,7 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
     for (int i = 0; i < PACK_COUNT; ++i) {
         const int kind = k_build_order[i], dxil = kind == PACK_DXIL;
         if (!build_direct[kind]) continue;
+        if (dxil) g_cfg.built_dxil = 1;
         wchar_t pack_dir[PATH_CAP], maps[PATH_CAP], shaderpack[PATH_CAP], marketplace[PATH_CAP], dxc[PATH_CAP], work[PATH_CAP], jobs[32];
         wchar_t stamp_text[128];
         parent_dir(g_cfg.shader_pack, pack_dir, PATH_CAP);
@@ -1948,6 +1955,7 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
     }
     if (disc_changed) wcscpy(g_cfg.saved_disc_path, preference);
     g_cfg.rebuild_shaders = 0;
+    g_cfg.repair_dxil = 0;
     if (repair_mode) repair_complete(1);
     else ui_set_status(prepare_only || g_cfg.requested_abi || preparing_shaders ? 100 : 0, 0, L"Ready to Play",
                   direct_build_failed[PACK_DXIL] ? L"The Direct3D 12 shaders could not be built (setup.log has why): the game uses Vulkan."
@@ -2262,11 +2270,14 @@ static int launch_game_once(int managed_abi) {
         g_cfg.custom_shader_pack || managed_abi == XE_ABI_VERSION_BINDLESS || managed_abi == XE_ABI_VERSION_VIEWS ? g_cfg.shader_pack : NULL);
     SetEnvironmentVariableW(L"HALO3_MANAGED_SHADER_ABI", !managed_abi || g_cfg.requested_abi ? NULL :
         managed_abi == XE_ABI_VERSION_VIEWS ? L"7" : managed_abi == XE_ABI_VERSION_BINDLESS ? L"6" : L"5");
+    int can_repair_dxil = 0;
     if (!g_cfg.custom_dxil_pack) {
         wchar_t dxil[PATH_CAP];
         int have = !g_cfg.custom_shader_pack && direct_pack_current(PACK_DXIL, 0, dxil);
         SetEnvironmentVariableW(L"HALO3_SHADER_PACK_DXIL", have ? dxil : NULL);
+        can_repair_dxil = have && !g_cfg.built_dxil && selected_renderer() == RENDERER_D3D12 && dxil_pack_wanted();
     }
+    SetEnvironmentVariableW(L"HALO3_REPAIR_DXIL", can_repair_dxil ? L"1" : NULL);
     if (!g_cfg.custom_dxbc_pack) {
         wchar_t dxbc[PATH_CAP];
         int have = !g_cfg.custom_shader_pack && direct_pack_current(PACK_DXBC, 0, dxbc);
@@ -2294,6 +2305,8 @@ static int launch_game_once(int managed_abi) {
 
     if (!g_cfg.renderer_from_env)
         SetEnvironmentVariableW(L"HALO3_RENDERER", k_renderer_values[g_cfg.renderer]);
+    SetEnvironmentVariableW(L"HALO3_LAUNCHER_RENDERER",
+        g_cfg.renderer_from_env ? NULL : k_renderer_values[g_cfg.renderer]);
     SetEnvironmentVariableW(L"HALO3_REQUEST_DIRECT_PACKS",
         !prepare_fallback && !g_cfg.custom_shader_pack && selected_renderer() == RENDERER_AUTO ? L"1" : NULL);
 
@@ -2367,6 +2380,10 @@ static int launch_game_once(int managed_abi) {
     if (log_file != INVALID_HANDLE_VALUE) CloseHandle(log_file);
 
     if (exit_code == H3_REQUEST_DIRECT_PACKS && !prepare_fallback) return (int)exit_code;
+    if (exit_code == H3_REQUEST_DXIL_REPAIR && can_repair_dxil) {
+        g_cfg.repair_dxil = 1;
+        return (int)exit_code;
+    }
     if (h3_shader_retry((int)exit_code, managed_abi, g_cfg.requested_abi)) return (int)exit_code;
     ULONGLONG elapsed = GetTickCount64() - t0;
     if (!g_cfg.headless && exit_code != 0) {
@@ -2435,6 +2452,11 @@ static int launch_game(void) {
     if (prepare_direct_packs()) return 1;
     int abi = g_cfg.custom_shader_pack ? 0 : shader_pack_abi(g_cfg.shader_pack);
     int code = launch_game_once(abi);
+    if (code == H3_REQUEST_DXIL_REPAIR && g_cfg.repair_dxil) {
+        // The header passed setup but the game's full shader-pack reader rejected the contents.
+        if (prepare_direct_packs()) return 1;
+        code = launch_game_once(abi);
+    }
     int target = h3_shader_retry(code, abi, g_cfg.requested_abi);
     if (target) {
         // Keep the last known pack until all staged output and repair hashes validate.

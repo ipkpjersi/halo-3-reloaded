@@ -41,6 +41,15 @@ int wmain(int argc, wchar_t **argv) {
         if (getenv("TEST_RENDERER")) {
             const char *renderer = getenv("HALO3_RENDERER");
             assert(renderer && !strcmp(renderer, getenv("TEST_RENDERER")));
+            if (getenv("TEST_MANAGED_RENDERER")) {
+                const char *managed = getenv("HALO3_LAUNCHER_RENDERER");
+                assert(managed && !strcmp(managed, renderer));
+            }
+            if (getenv("TEST_OVERRIDE")) assert(!getenv("HALO3_LAUNCHER_RENDERER"));
+            if (getenv("TEST_REPAIR_DXIL") && getenv("HALO3_REPAIR_DXIL")) {
+                assert(getenv("HALO3_SHADER_PACK_DXIL"));
+                return H3_REQUEST_DXIL_REPAIR;
+            }
             if (!strcmp(renderer, "auto") && getenv("HALO3_REQUEST_DIRECT_PACKS"))
                 return H3_REQUEST_DIRECT_PACKS;
             assert(!!getenv("HALO3_SHADER_PACK_DXBC") == !!getenv("TEST_DXBC"));

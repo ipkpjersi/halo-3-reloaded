@@ -44,6 +44,17 @@ static port_setting_descriptor k_display_rows[] = {
     { PORT_SETTING_VARIABLE_REFRESH, "Variable Refresh",
       "For G-SYNC and FreeSync. Shows each frame when it is ready, just below your display's limit. Use Fullscreen.",
       { "0", "1" }, { "Off", "On" } },
+#if !defined(__ANDROID__)
+    { PORT_SETTING_RENDERER, "Renderer", "Choose the graphics API for the next launch. Auto selects a compatible renderer.",
+#if defined(_WIN32)
+      { "auto", "vulkan", "d3d12", "d3d11", "d3d10", "opengl" },
+      { "Auto", "Vulkan", "Direct3D 12", "Direct3D 11", "Direct3D 10", "OpenGL" } },
+#elif defined(__APPLE__)
+      { "auto", "vulkan" }, { "Auto", "Vulkan" } },
+#else
+      { "auto", "vulkan", "opengl" }, { "Auto", "Vulkan", "OpenGL" } },
+#endif
+#endif
     { PORT_DISPLAY_BRIGHTNESS, "Brightness", "Adjust how light or dark the picture looks.",
       { "0", "1", "2", "3", "4" }, { "Darkest", "Darker", "Default", "Brighter", "Brightest" } },
     { PORT_DISPLAY_SUBTITLES, "Subtitles", "Auto shows subtitles when the cinematic audio and game languages differ.",
@@ -682,6 +693,25 @@ static void setting_item(const port_setting_descriptor *row, port_settings_row *
             item->enabled = 0;
             copy(locked_why, why_capacity, "Set Resolution to Original (1152x640) to change Resolution Scale.");
         }
+    }
+    if (row->setting == PORT_SETTING_RENDERER) {
+        const char *active = port_config_active_renderer();
+        const char *reason = port_config_renderer_fallback();
+        if (active && !same_text(active, item->detail)) {
+            append(item->detail, sizeof(item->detail), " (");
+            append(item->detail, sizeof(item->detail), active);
+            append(item->detail, sizeof(item->detail), " active)");
+        }
+        if (reason && !restart) {
+            copy(item->hint, sizeof(item->hint), reason);
+            if (!item->enabled) append(item->hint, sizeof(item->hint), " Renderer set by a launch option.");
+        } else if (item->enabled) {
+            copy(item->hint, sizeof(item->hint), row->about);
+        }
+        if (item->enabled)
+            append(item->hint, sizeof(item->hint), restart ? " Restart Halo 3 to apply the change."
+                                                          : " Changes require a restart.");
+        return;
     }
     if (!item->enabled) return;
     copy(item->hint, sizeof(item->hint), row->about);
