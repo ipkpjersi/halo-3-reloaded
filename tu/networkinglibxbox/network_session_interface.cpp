@@ -5,6 +5,9 @@
 #include "networking/campaign_netcode_setting.h"
 #include "interface/gui_game_mode_types.h"
 #endif
+#if (!defined(_XBOX) || defined(__clang__)) && defined(PORT_ANDROID)
+extern "C" void __cdecl port_vk_prewarm_map(int map_id);
+#endif
 #include "networking/logic/network_search_types.h"
 #include "networking/online/online_url_version.h"
 #include "networking/online/online_xenon.h"
@@ -2983,6 +2986,10 @@ void network_session_interface_update_local_state()
           map_index = *parameters->coop_insertion_point.get();
       }
       if (map && map->map_id != -1 && map->scenario_path[0]) {
+#if (!defined(_XBOX) || defined(__clang__)) && defined(PORT_ANDROID)
+        // Also covers Resume Solo Game, which bypasses the lobby screen.
+        port_vk_prewarm_map(map->map_id);
+#endif
         bool map_loaded = false;
         s_network_session_interface_map_id current_map_id = network_session_interface_map_get_id(map);
         g_last_network_map = current_map_id.value;

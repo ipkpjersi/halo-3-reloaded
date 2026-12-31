@@ -2,6 +2,7 @@
 // initializers; the C library through gpu_crt.h; Vulkan through vulkan_mini.h and the loader opened at run time.
 #ifdef __ANDROID__
 #include "vulkan_bc.h"
+#include <pthread.h>
 #include "vulkan_565.h"
 #include "vulkan_spirv_11.h"
 #endif
@@ -4400,6 +4401,13 @@ extern "C" VkDescriptorSetLayout vulkan_descriptor_set_layout_get(s_vulkan_backe
     return entry.layout;
 }
 
+#ifdef __ANDROID__
+// Layout handles live until device destruction. Only the render thread adds
+// entries, but an insertion can move the array while a worker wraps a pipeline.
+// Protect the copy and the insertion, never the Vulkan driver call.
+static pthread_mutex_t s_layout_table = PTHREAD_MUTEX_INITIALIZER;
+#endif
+
 static const s_vulkan_pipeline_layout_entry *find_pipeline_layout(const s_vulkan_backend *backend,
                                                                    VkPipelineLayout layout)
 {
@@ -4450,8 +4458,15 @@ VkPipelineLayout vulkan_pipeline_layout_with_push(s_vulkan_backend *backend,
         vulkan_log(backend, "vulkan: vkCreatePipelineLayout failed: %s", vulkan_result_string(result));
         return VK_NULL_HANDLE;
     }
-    if (cache_insert(&backend->pipeline_layouts, &backend->pipeline_layout_count, &backend->pipeline_layout_capacity,
-                     &backend->pipeline_layout_index, entry) == 0) {
+#ifdef __ANDROID__
+    pthread_mutex_lock(&s_layout_table);
+#endif
+    const bool inserted = cache_insert(&backend->pipeline_layouts, &backend->pipeline_layout_count,
+                                       &backend->pipeline_layout_capacity, &backend->pipeline_layout_index, entry) != 0;
+#ifdef __ANDROID__
+    pthread_mutex_unlock(&s_layout_table);
+#endif
+    if (!inserted) {
         backend->vk.vkDestroyPipelineLayout(backend->device, entry.layout, 0);
         return VK_NULL_HANDLE;
     }
@@ -4509,11 +4524,17 @@ static s_vulkan_pipeline *make_pipeline(s_vulkan_backend *backend, VkPipeline ha
     pipeline->layout = layout;
     pipeline->bind_point = bind_point;
     pipeline->null_binding = null_binding;
+#ifdef __ANDROID__
+    pthread_mutex_lock(&s_layout_table);
+#endif
     const s_vulkan_pipeline_layout_entry *entry = find_pipeline_layout(backend, layout);
     if (entry != 0) {
         pipeline->set_count = entry->set_count;
         memcpy(pipeline->set_layouts, entry->set_layouts, sizeof(pipeline->set_layouts));
     }
+#ifdef __ANDROID__
+    pthread_mutex_unlock(&s_layout_table);
+#endif
     return pipeline;
 }
 

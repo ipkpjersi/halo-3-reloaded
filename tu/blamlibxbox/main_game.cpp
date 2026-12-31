@@ -2,6 +2,9 @@
 // blamlibxbox/main_game.obj: from the records 0xd5310 0x198e00 0x199618 0x199b30 0x1b5590 0x1e3358 0x1e3508 0x1e35b0 0x1e38b8 0x1e3a10 0x1e3e38 0x1e3f70 0x1e4018 0x1e40f8 0x1e4188 0x1e4238 0x1e4320 0x1e43f0 0x1e45b0 0x1e4640 0x1e4708 0x1e4770 0x1f06c0 0x580c08
 // @flags /TP /O2 /Oc
 #include "main/main_game_externs.h"
+#if (!defined(_XBOX) || defined(__clang__)) && defined(PORT_ANDROID)
+extern "C" void __cdecl port_vk_prewarm_map(int map_id);
+#endif
 #include "shell/utility_drive.h"
 #include "interface/user_interface_squad_session.h"
 #include "effects/effects.h"
@@ -881,6 +884,9 @@ long g_main_game_previous_game_mode;
 // @address 0x1f3988 main_game_load_map
 extern "C" unsigned char main_game_load_map(game_options *options)
 {
+#if (!defined(_XBOX) || defined(__clang__)) && defined(PORT_ANDROID)
+    port_vk_prewarm_map(options->map_id);
+#endif
     bool result = false;
     long phase = 0;
     char *path = options->scenario_path;

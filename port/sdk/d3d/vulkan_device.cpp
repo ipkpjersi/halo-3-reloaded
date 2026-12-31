@@ -116,6 +116,10 @@ uint32_t g_port_vk_resource_touch_epoch = 1; // atomic: the pager and render thr
 
 namespace {
 
+#ifdef __ANDROID__
+int g_requested_map;
+#endif
+
 // Vulkan pipeline wrappers read the layout table. Let workers compile in parallel and exclude operations that can
 // add a layout (including lazy image passes). Library compilation and optimization use only raw handles. The other
 // backends have no such table (prewarm_layouts_shared): with the lock, every image pass of a frame there waited for
@@ -6752,6 +6756,7 @@ void *pipeline_cache_load(const char *file_name, uint32_t *out_size)
 #ifdef __ANDROID__
         if (g_android_emulator && header.size > k_emulator_cache_limit) {
             // Replay the learned keys. A successful smaller snapshot can replace this file.
+            device_log_text("emulator pipeline cache exceeds 256 MiB, using observed keys\n");
             fclose(file);
             return 0;
         }
@@ -6772,6 +6777,11 @@ void *pipeline_cache_load(const char *file_name, uint32_t *out_size)
     *out_size = header.size;
     g_pipeline_cache_written_size = header.size; // what the file already holds
     g_pipeline_cache_written_hash = header.hash;
+#ifdef __ANDROID__
+    char text[80];
+    snprintf(text, sizeof(text), "loaded Android pipeline cache (%u bytes)\n", header.size);
+    device_log_text(text);
+#endif
     return data;
 }
 
@@ -6818,6 +6828,10 @@ void android_save_emulator_cache(size_t size, uint32_t *last_size, uint32_t *las
     if (sized && port_host_rename_file(path, g_pipeline_cache_path) == 0) {
         *last_size = (uint32_t)written;
         *last_hash = hash;
+        char text[96];
+        snprintf(text, sizeof(text), "saved emulator pipeline cache (%u bytes%s)\n", *last_size,
+                 result == k_gpu_incomplete ? ", subset" : "");
+        device_log_text(text);
     } else {
         unlink(path);
         if (!valid || changed)
@@ -8139,6 +8153,14 @@ void PORT_MS_ABI port_vk_set_shadows(const s_port_vk_shadows *shadows)
     if (shadows != 0)
         g_shadows = *shadows;
 }
+
+#ifdef __ANDROID__
+void PORT_MS_ABI port_vk_prewarm_map(int map_id)
+{
+    // The lobby never waits for a worker or driver lock.
+    __atomic_store_n(&g_requested_map, map_id, __ATOMIC_RELAXED);
+}
+#endif
 
 void PORT_MS_ABI port_vk_shader_register(const void *object, uint32_t stage, const void *microcode, uint32_t size_bytes,
                              uint32_t words_in_host_order, uint64_t semantics)
@@ -16907,12 +16929,22 @@ t_list<s_xe_replay *> g_xe_async_jobs; // the draw thread's: monolithic pipeline
 s_map g_xe_async_index;                // hash -> head of collision chain (g_xe_async_jobs index + 1)
 
 void xe_key_cache_load();
+void xe_key_observe(s_xe_pipeline_key key);
 void xe_replay_promote(uint32_t xenos);
 void xe_key_cache_write(s_xe_key_file_header *file);
 s_gpu_pipeline *xe_replay_build(const s_xe_replay &job, bool worker = true);
 
 struct s_prewarm {
     uint32_t replay_head, replay_built, replay_used, replay_drawn; // drawn: built by the draw itself
+    uint32_t replay_end; // profile-only jobs beyond this point wait for their map
+#ifdef __ANDROID__
+    t_list<s_xe_replay *> selected;
+    uint32_t selected_head;
+    int selected_map;
+    uint32_t profile_jobs[k_xe_key_capacity]; // replay index + 1, zero if unsupported
+    const uint8_t *profile_lists;
+    uint32_t profile_count, profile_maps;
+#endif
     uint32_t seed_count;
     s_xe_replay *replay_urgent;
     s_xe_key_file_header *key_save;
@@ -16939,6 +16971,9 @@ struct s_prewarm {
     double worker_ms;
 };
 s_prewarm g_prewarm;
+#ifdef __ANDROID__
+void xe_select_profile(int map_id);
+#endif
 bool g_xe_libraries_on;    // the backend has pipeline libraries and the device uses them
 bool g_xe_dynamic_state;   // pipelines take cull / depth / stencil state when bound (libraries, or dynamic monolithic)
 bool g_xe_fast_link;       // graphicsPipelineLibraryFastLinking: link fast, optimize on a worker
@@ -17067,10 +17102,13 @@ s_prewarm_pending prewarm_pending()
     work.key_save = p.key_save != 0;
     work.draw_part = p.urgent.count != 0;
     work.map_key = p.promoted_head < p.promoted.count;
+#ifdef __ANDROID__
+    work.map_key |= p.selected_head < p.selected.count;
+#endif
     work.map_part = p.queue_head < p.queue.count;
     work.cache_save = p.save_requested != 0;
     work.optimize = p.optimize_head < p.optimize.count;
-    work.other_key = p.replay_head < g_xe_replay.count;
+    work.other_key = p.replay_head < p.replay_end;
     return work;
 }
 
@@ -17108,6 +17146,9 @@ void prewarm_worker(void *)
         }
         if (work == k_prewarm_draw_key || work == k_prewarm_map_key || work == k_prewarm_other_key) {
             s_xe_replay &job = work == k_prewarm_draw_key  ? *p.replay_urgent
+#ifdef __ANDROID__
+                               : p.selected_head < p.selected.count ? *p.selected.items[p.selected_head++]
+#endif
                                : work == k_prewarm_map_key ? *p.promoted.items[p.promoted_head++]
                                                            : g_xe_replay.items[p.replay_head++];
             p.replay_urgent = 0;
@@ -17236,7 +17277,10 @@ void prewarm_start()
         g_gpu->caps.kind == k_gpu_backend_d3d11 || g_gpu->caps.kind == k_gpu_backend_d3d10 ||
         g_gpu->caps.kind == k_gpu_backend_gl) {
         g_xe_link_layout_monitor = port_gpu_monitor_create();
+#ifndef __ANDROID__
+        // Android's Vulkan backend synchronizes its layout table internally.
         g_xe_layouts_shared = g_xe_link_layout_monitor != 0 && prewarm_layouts_shared(g_gpu->caps.kind);
+#endif
         if (g_xe_link_layout_monitor != 0)
             xe_key_cache_load();
     }
@@ -17246,7 +17290,7 @@ void prewarm_start()
             g_prewarm.thread_count++;
     }
     if (g_prewarm.thread_count == 0) {
-        g_prewarm.replay_head = g_xe_replay.count;
+        g_prewarm.replay_head = g_prewarm.replay_end;
         port_gpu_monitor_destroy(g_prewarm.monitor);
         g_prewarm.monitor = 0;
     }
@@ -17282,6 +17326,10 @@ void prewarm_stop()
     map_free(&g_xe_async_index);
     p.async.release();
     p.promoted.release();
+#ifdef __ANDROID__
+    p.selected.release();
+    __atomic_store_n(&g_requested_map, 0, __ATOMIC_RELAXED);
+#endif
     free(g_xe_replay_vs_head);
     free(g_xe_replay_ps_head);
     free(g_xe_shader_registered);
@@ -17336,6 +17384,11 @@ void prewarm_frame()
     if (p.monitor == 0)
         return;
     port_gpu_monitor_lock(p.monitor);
+#ifdef __ANDROID__
+    const int map = __atomic_load_n(&g_requested_map, __ATOMIC_RELAXED);
+    if (map != p.selected_map)
+        xe_select_profile(map);
+#endif
     for (uint32_t i = 0; i < p.optimized.count; i++)
         gpu_pipeline_replace(g_gpu, p.optimized.items[i].pipeline, p.optimized.items[i].result);
     p.optimized_count += p.optimized.count;
@@ -17799,16 +17852,16 @@ uint32_t xe_vertex_module(const s_shader_pack_xenos &vs, const s_gpu_graphics_st
 
 // Both exact-pack files and the portable seed go through the same device, state
 // and shader checks. Only a successful lookup of the entire key can serve a draw.
-void xe_queue_replay(s_xe_pipeline_key key, bool monolithic)
+s_xe_replay *xe_queue_replay(s_xe_pipeline_key key, bool monolithic)
 {
     monolithic |= xe_keys_without_state();
     if ((!g_xe_libraries_on && !monolithic) || !xe_key_resolve_formats(key.state))
-        return;
+        return nullptr;
     if (g_xe_dynamic_state && monolithic)
         gpu_graphics_state_static_key(g_gpu, &key.state, &key.state);
     s_shader_pack_xenos vs, ps;
     if (!xe_replay_shaders(key, &vs, &ps))
-        return;
+        return nullptr;
     if ((vs.flags & k_shader_pack_xenos_mesh_layout_no_clip) && key.kind != k_xe_pipeline_vertex)
         key.state.fragcoord_offset[1] = 1;
     if (key.pixel != SHADER_PACK_NOT_FOUND)
@@ -17824,12 +17877,12 @@ void xe_queue_replay(s_xe_pipeline_key key, bool monolithic)
     }
     const uint32_t hash = xe_hash_words(&key, sizeof(key));
     const uint32_t map_key = hash != 0 ? hash : 1u;
-    if (xe_replay_find(key, map_key) != 0)
-        return;
+    if (s_xe_replay *existing = xe_replay_find(key, map_key))
+        return existing;
     uint32_t *head = map_slot(&g_xe_replay_index, map_key, true);
     s_xe_replay *job = head != 0 ? g_xe_replay.push() : 0;
     if (job == 0)
-        return;
+        return nullptr;
     *job = {};
     job->key = key;
     job->next = *head;
@@ -17838,6 +17891,7 @@ void xe_queue_replay(s_xe_pipeline_key key, bool monolithic)
     job->pixel_module = xe_pixel_module(key.pixel != SHADER_PACK_NOT_FOUND ? &ps : nullptr, key.state);
     if (g_xe_libraries_on)
         xe_pipeline_parts(key.kind, job->vertex_module, job->pixel_module, key.extra, key.state, job->parts);
+    return job;
 }
 
 bool xe_key_cache_add(const s_xe_key_file_header &file, uint32_t size, bool seed)
@@ -18076,6 +18130,106 @@ void xe_replay_promote(uint32_t xenos)
     prewarm_unlock();
 }
 
+#ifdef __ANDROID__
+// See android_profiles.py. Indices survive g_xe_replay growing during startup.
+// Nothing in the extra table enters the global walk or shader registration lists.
+static const uint8_t k_android_profiles[] = {
+#include "pipeline_maps_android.bin.inc"
+};
+
+void xe_index_profiles()
+{
+    s_prewarm &p = g_prewarm;
+    if (!g_xe_dynamic_state || g_gpu->caps.kind != k_gpu_backend_vulkan)
+        return;
+    struct s_entry { uint32_t vs_lo, vs_hi, ps_lo, ps_hi, kind, state; };
+    uint32_t header[3];
+    if (sizeof(k_android_profiles) < sizeof(header))
+        return;
+    memcpy(header, k_android_profiles, sizeof(header));
+    const uint32_t count = header[0], states = header[1];
+    if (count > k_xe_key_capacity || states > count ||
+        sizeof(header) + count * sizeof(s_entry) + states * sizeof(s_gpu_graphics_state) > sizeof(k_android_profiles))
+        return;
+    const uint8_t *entries = k_android_profiles + sizeof(header);
+    const uint8_t *state_data = entries + count * sizeof(s_entry);
+    p.profile_lists = state_data + states * sizeof(s_gpu_graphics_state);
+    p.profile_count = count;
+    p.profile_maps = header[2];
+    for (uint32_t i = 0; i < count; i++) {
+        p.profile_jobs[i] = 0;
+        s_entry e;
+        memcpy(&e, entries + i * sizeof(e), sizeof(e));
+        if (e.state >= states || e.kind > k_xe_pipeline_points)
+            continue;
+        s_xe_pipeline_key key = {};
+        key.kind = e.kind;
+        s_shader_pack_xenos vs;
+        key.vertex = shader_pack_find_xenos(g_pack, k_shader_pack_stage_vertex, e.vs_lo, e.vs_hi, &vs);
+        if (key.vertex == SHADER_PACK_NOT_FOUND)
+            continue;
+        key.pixel = SHADER_PACK_NOT_FOUND;
+        if (e.ps_lo || e.ps_hi) {
+            key.pixel = shader_pack_find_xenos(g_pack, k_shader_pack_stage_pixel, e.ps_lo, e.ps_hi, nullptr);
+            if (key.pixel == SHADER_PACK_NOT_FOUND)
+                continue;
+        }
+        memcpy(&key.state, state_data + e.state * sizeof(key.state), sizeof(key.state));
+        if (key.kind == k_xe_pipeline_rectangles)
+            key.state.topology = g_xe_rect_tess ? k_gpu_topology_patch_list : k_gpu_topology_triangle_list;
+        if (xe_kind_has_extra_shader(key.kind))
+            key.extra = key.kind == k_xe_pipeline_rectangles ? shader_pack_xenos_rect_gs(g_pack, vs.vs_outputs)
+                                                             : shader_pack_xenos_point_gs(g_pack);
+        if (s_xe_replay *job = xe_queue_replay(key, true))
+            p.profile_jobs[i] = uint32_t(job - g_xe_replay.items) + 1;
+    }
+}
+
+// Under the worker monitor. A new selection supersedes pending hints only.
+// A worker already building one of them finishes and publishes it as usual.
+void xe_select_profile(int map_id)
+{
+    s_prewarm &p = g_prewarm;
+    p.selected_head = p.selected.count = 0;
+    p.selected_map = map_id;
+    const uint8_t *list = p.profile_lists;
+    const uint8_t *end = k_android_profiles + sizeof(k_android_profiles);
+    if (!list || map_id < 0)
+        return;
+    for (uint32_t m = 0; m < p.profile_maps; m++) {
+        uint32_t header[2];
+        if (size_t(end - list) < sizeof(header))
+            return;
+        memcpy(header, list, sizeof(header));
+        list += sizeof(header);
+        if (header[1] > size_t(end - list) / sizeof(uint32_t))
+            return;
+        if (header[0] != uint32_t(map_id)) {
+            list += header[1] * sizeof(uint32_t);
+            continue;
+        }
+        for (uint32_t i = 0; i < header[1]; i++) {
+            uint32_t index;
+            memcpy(&index, list + i * sizeof(index), sizeof(index));
+            if (index >= p.profile_count || !p.profile_jobs[index])
+                continue;
+            s_xe_replay *job = &g_xe_replay.items[p.profile_jobs[index] - 1];
+            if (job->status != k_xe_replay_queued)
+                continue;
+            if (s_xe_replay **slot = p.selected.push())
+                *slot = job;
+        }
+        if (p.selected.count && p.thread_count)
+            port_gpu_monitor_broadcast(p.monitor);
+        char text[128];
+        snprintf(text, sizeof(text), "pipeline profile: map %d, %u pending of %u hints\n",
+                 map_id, p.selected.count, header[1]);
+        device_log_text(text);
+        return;
+    }
+}
+#endif
+
 constexpr uint64_t k_particle_update = xe_particle_layout::update_hash, k_particle_spawn = 0xc9c5cf035d1f7f5bull;
 constexpr uint64_t k_water_factors = 0x18c3b2dc019d7b74ull;
 
@@ -18188,6 +18342,11 @@ void xe_key_cache_load()
     if (update != SHADER_PACK_NOT_FOUND) xe_prewarm_shader(update);
     free(file);
     xe_replay_index_shaders();
+    g_prewarm.replay_end = g_xe_replay.count;
+#ifdef __ANDROID__
+    xe_index_profiles();
+    xe_select_profile(0); // extra startup observations before the first lobby
+#endif
     // OpenGL: only the keys of shaders the game registers (the loading map's). A program is compiled from text and its
     // binary kept: all of them would take minutes and hundreds of megabytes.
     if (xe_keys_without_state() && g_xe_shader_registered != 0)
@@ -18278,6 +18437,12 @@ s_gpu_pipeline *xe_replay_draw(s_xe_replay *job, long long stats_started)
         g_prewarm.replay_drawn++;
     }
     prewarm_unlock();
+#ifdef __ANDROID__
+    // A different map's hint can match a real draw. If it was still queued,
+    // let the normal per-device cache learn it for the next startup walk.
+    if (pipeline && job >= g_xe_replay.items + g_prewarm.replay_end)
+        xe_key_observe(job->key);
+#endif
     if (pipeline != 0)
         pipeline_stats_end(stats_started);
     if (started != 0) {
@@ -18433,7 +18598,7 @@ const char *pipeline_prewarm_status()
         snprintf(text + length, sizeof(text) - length,
                  "; observed links %u queued, %u built, %u used; %u map keys promoted (%u pending); %u keys saved; "
                  "%u links built by the draw",
-                 g_xe_replay.count - p.replay_head, p.replay_built, p.replay_used, p.promoted.count,
+                 p.replay_end - p.replay_head, p.replay_built, p.replay_used, p.promoted.count,
                  p.promoted_pending, p.key_saved, p.replay_drawn);
     }
     prewarm_unlock();

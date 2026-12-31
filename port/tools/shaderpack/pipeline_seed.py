@@ -31,8 +31,8 @@ def shader_table(path):
             raise ValueError(f"{path}: truncated pack header")
         header = struct.unpack("<26I", raw)
         magic, version, header_size, length, abi = header[:5]
-        if magic != 0x50533348 or (version, header_size) not in ((3, 104), (4, 116)) or abi != 5:
-            raise ValueError(f"{path}: expected a v3 or DXIL v4 ABI 5 pack")
+        if magic != 0x50533348 or (version, header_size, abi) not in ((3, 104, 5), (3, 128, 6), (4, 116, 5)):
+            raise ValueError(f"{path}: expected a v3 ABI 5/6 or DXIL v4 ABI 5 pack")
         if version == 4:
             tail = src.read(12)
             if len(tail) != 12 or tail[:4] != b"DXIL":
@@ -47,6 +47,8 @@ def shader_table(path):
     if len(data) != end or zlib.crc32(memoryview(data)[header_size:]) != header[21]:
         raise ValueError(f"{path}: corrupt shader table")
     mapping = bytearray(struct.pack("<6I", version, abi, header[5], header[7], header[22], header[23]))
+    if abi == 6:
+        mapping.extend(struct.pack("<I", header[21]))  # xe_key_pack_signature
     table = []
     for i in range(header[7]):
         row = struct.unpack_from("<IIIBBBBIIIII", data, header[8] + i * 60)
