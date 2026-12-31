@@ -87,6 +87,14 @@ python3 -I -B port/build/tests/test_arm64.py
 
 To validate the Android shader conversion, put a C++17 compiler and `spirv-val` on PATH. Run `python3 port/packaging/android/tests/test_vulkan11.py` from the repository root. To check your own modules too, add `--xenos-modules DIR` when generating the pack and pass that directory to the test. Keep these modules outside the checkout.
 
+To test 16-bit texture selection and colour channels with the emulator's Vulkan capabilities, run
+
+```bash
+mkdir -p build-pc/android-tests
+clang++ -std=c++17 port/packaging/android/tests/Texture565Test.cpp -o build-pc/android-tests/texture565
+build-pc/android-tests/texture565
+```
+
 ## Check the installer, storage and touch controls
 
 The JDK-only checks use synthetic inputs. From the repository root run

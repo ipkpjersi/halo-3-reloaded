@@ -466,6 +466,7 @@ struct s_vulkan_backend {
     uint32_t geometry;         /* geometryShader is on */
 #ifdef __ANDROID__
     bool has_bc;
+    VkFormat texture_565;
 #endif
     uint32_t clip_distance;    /* shaderClipDistance is on */
     uint32_t xenos_requested;  /* the creator asked for them */

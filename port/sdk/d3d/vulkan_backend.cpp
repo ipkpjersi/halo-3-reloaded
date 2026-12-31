@@ -2,6 +2,7 @@
 // initializers; the C library through gpu_crt.h; Vulkan through vulkan_mini.h and the loader opened at run time.
 #ifdef __ANDROID__
 #include "vulkan_bc.h"
+#include "vulkan_565.h"
 #include "vulkan_spirv_11.h"
 #endif
 #include "vulkan_internal.h"
@@ -915,6 +916,7 @@ static VkResult create_device(s_vulkan_backend *backend)
     backend->geometry = enabled.features.features.geometryShader != 0;
 #ifdef __ANDROID__
     backend->has_bc = enabled.features.features.textureCompressionBC != 0;
+    backend->texture_565 = vulkan_565_format(backend->vk.vkGetPhysicalDeviceFormatProperties, backend->physical_device);
 #endif
     backend->clip_distance = enabled.features.features.shaderClipDistance != 0;
     backend->full_draw_index = enabled.features.features.fullDrawIndexUint32 != 0;
@@ -3304,6 +3306,23 @@ static uint32_t format_aspect(uint32_t format)
     }
 }
 
+// Keep the logical format for uploads and descriptor queries. Both 565 layouts
+// use the same two bytes per texel. Only the Vulkan image and its views differ.
+static VkFormat image_format(const s_vulkan_backend *backend, uint32_t format, VkComponentMapping *components = nullptr)
+{
+#ifdef __ANDROID__
+    if (format == VK_FORMAT_B5G6R5_UNORM_PACK16) {
+        if (components && backend->texture_565 == VK_FORMAT_R5G6B5_UNORM_PACK16)
+            vulkan_swap_565(*components);
+        return backend->texture_565;
+    }
+#else
+    (void)backend;
+    (void)components;
+#endif
+    return (VkFormat)format;
+}
+
 extern "C" s_vulkan_image *vulkan_image_create(s_vulkan_backend *backend, const s_vulkan_image_desc *desc)
 {
     s_vulkan_functions &vk = backend->vk;
@@ -3335,7 +3354,14 @@ extern "C" s_vulkan_image *vulkan_image_create(s_vulkan_backend *backend, const 
     create.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     create.flags = image_create_flags(*desc);
     create.imageType = desc->view_type == VK_IMAGE_VIEW_TYPE_3D ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
-    create.format = (VkFormat)desc->format;
+    create.format = image_format(backend, desc->format);
+#ifdef __ANDROID__
+    if (create.format == VK_FORMAT_UNDEFINED) {
+        vulkan_log(backend, "vulkan: no supported texture format for %u", desc->format);
+        free(image);
+        return 0;
+    }
+#endif
     create.extent.width = desc->width;
     create.extent.height = desc->height;
     create.extent.depth = image->desc.depth;
@@ -3378,12 +3404,12 @@ extern "C" s_vulkan_image *vulkan_image_create(s_vulkan_backend *backend, const 
         view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         view.image = image->image;
         view.viewType = (VkImageViewType)desc->view_type;
-        view.format = (VkFormat)desc->format;
         view.components.r = (VkComponentSwizzle)(desc->swizzle & 0xffu);
         view.components.g = (VkComponentSwizzle)((desc->swizzle >> 8) & 0xffu);
         view.components.b = (VkComponentSwizzle)((desc->swizzle >> 16) & 0xffu);
         view.components.a = (VkComponentSwizzle)(desc->swizzle >> 24);
         view.subresourceRange.aspectMask = image->aspect;
+        view.format = image_format(backend, desc->format, &view.components);
         view.subresourceRange.levelCount = image->desc.mip_levels;
         view.subresourceRange.layerCount = image->desc.array_layers;
         result = vk.vkCreateImageView(backend->device, &view, 0, &image->view);
@@ -3483,7 +3509,6 @@ extern "C" VkImageView vulkan_image_array_view(s_vulkan_backend *backend, s_vulk
     view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     view.image = image->image;
     view.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-    view.format = (VkFormat)image->desc.format;
     if (image->sampled_view != VK_NULL_HANDLE) {
         view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
         view.components.r = view.components.g = view.components.b = view.components.a = VK_COMPONENT_SWIZZLE_R;
@@ -3494,6 +3519,7 @@ extern "C" VkImageView vulkan_image_array_view(s_vulkan_backend *backend, s_vulk
         view.components.b = (VkComponentSwizzle)((image->desc.swizzle >> 16) & 0xffu);
         view.components.a = (VkComponentSwizzle)(image->desc.swizzle >> 24);
     }
+    view.format = image_format(backend, image->desc.format, &view.components);
     view.subresourceRange.levelCount = image->desc.mip_levels;
     view.subresourceRange.layerCount = image->desc.array_layers;
     if (backend->vk.vkCreateImageView(backend->device, &view, 0, &image->array_view) != VK_SUCCESS)
@@ -3519,12 +3545,12 @@ extern "C" VkImageView vulkan_image_swizzled_view(s_vulkan_backend *backend, s_v
     view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     view.image = image->image;
     view.viewType = (VkImageViewType)image->desc.view_type;
-    view.format = (VkFormat)image->desc.format;
     view.components.r = (VkComponentSwizzle)(swizzle & 0xffu);
     view.components.g = (VkComponentSwizzle)((swizzle >> 8) & 0xffu);
     view.components.b = (VkComponentSwizzle)((swizzle >> 16) & 0xffu);
     view.components.a = (VkComponentSwizzle)(swizzle >> 24);
     view.subresourceRange.aspectMask = image->aspect;
+    view.format = image_format(backend, image->desc.format, &view.components);
     view.subresourceRange.levelCount = image->desc.mip_levels;
     view.subresourceRange.layerCount = image->desc.array_layers;
     if (backend->vk.vkCreateImageView(backend->device, &view, 0, &image->swizzled_view) != VK_SUCCESS)
