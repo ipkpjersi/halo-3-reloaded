@@ -74,6 +74,7 @@ void PORT_MS_ABI port_vk_set_shadows(const struct s_port_vk_shadows *shadows);
 
 #ifdef __ANDROID__
 void PORT_MS_ABI port_vk_prewarm_map(int map_id);
+void PORT_MS_ABI port_vk_prewarm_gameplay(int playing);
 #endif
 
 #define PORT_VK_STAGE_VERTEX 0u

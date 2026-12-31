@@ -126,6 +126,16 @@ int main()
     for (uint32_t kind = 0; kind < 16; kind++)
         if (kind != k_gpu_backend_vulkan)
             check(!prewarm_layouts_shared(kind), "image passes elsewhere do not wait for a compile");
+    s_prewarm_pending work = {};
+    work.other_key = work.map_key = true;
+    prewarm_emulator(work, true, 0);
+    check(work.map_key && !work.other_key, "prepare the selected map without replaying unrelated history");
+    work.other_key = work.draw_key = work.key_save = true;
+    prewarm_emulator(work, false, k_emulator_upload_batch);
+    check(!work.map_key && !work.other_key && work.draw_key && work.key_save, "uploads only pause speculative keys");
+    work.map_key = work.other_key = true;
+    prewarm_emulator(work, false, 0);
+    check(work.map_key && work.other_key, "the menu resumes the remaining history");
     order();
     other_maps_last();
     draws();

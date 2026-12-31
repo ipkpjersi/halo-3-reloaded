@@ -118,6 +118,9 @@ namespace {
 
 #ifdef __ANDROID__
 int g_requested_map;
+int g_android_playing;
+bool g_android_emulator;
+uint32_t g_emulator_uploads;
 #endif
 
 // Vulkan pipeline wrappers read the layout table. Let workers compile in parallel and exclude operations that can
@@ -4748,6 +4751,10 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
         image_desc.mip_levels = reflection_layout(*reflection, reflection_offset, &reflection_bytes);
     }
     const long long create_started = g_frame_trace.on ? frame_stats_now() : 0;
+#ifdef __ANDROID__
+    if (g_android_emulator)
+        __atomic_add_fetch(&g_emulator_uploads, 1u, __ATOMIC_RELAXED);
+#endif
     entry->image = gpu_image_create(g_gpu, &image_desc);
     if (create_started != 0)
         g_frame_trace.texture_create_ms += frame_stats_ms(create_started, frame_stats_now());
@@ -6671,9 +6678,7 @@ gpu_result create_swapchain(bool allow_offscreen = true)
 }
 
 #ifdef __ANDROID__
-// The emulator transfers the entire Vulkan cache over the guest/host bridge.
-static bool g_android_emulator;
-// Both sides buffer the transfer. Apply the same budget to old caches and new snapshots.
+// The guest and host both buffer the entire cache during a transfer.
 constexpr uint32_t k_emulator_cache_limit = 256u * 1024u * 1024u;
 void pipeline_cache_save(bool wait);
 
@@ -8159,6 +8164,11 @@ void PORT_MS_ABI port_vk_prewarm_map(int map_id)
 {
     // The lobby never waits for a worker or driver lock.
     __atomic_store_n(&g_requested_map, map_id, __ATOMIC_RELAXED);
+}
+
+void PORT_MS_ABI port_vk_prewarm_gameplay(int playing)
+{
+    __atomic_store_n(&g_android_playing, playing, __ATOMIC_RELAXED);
 }
 #endif
 
@@ -17109,6 +17119,11 @@ s_prewarm_pending prewarm_pending()
     work.cache_save = p.save_requested != 0;
     work.optimize = p.optimize_head < p.optimize.count;
     work.other_key = p.replay_head < p.replay_end;
+#ifdef __ANDROID__
+    if (g_android_emulator)
+        prewarm_emulator(work, p.selected_map > 0 && p.profile_lists,
+                         __atomic_load_n(&g_emulator_uploads, __ATOMIC_RELAXED));
+#endif
     return work;
 }
 
@@ -17169,10 +17184,11 @@ void prewarm_worker(void *)
             port_gpu_monitor_broadcast(p.monitor);
 #ifdef __ANDROID__
             // The emulator serializes pipeline creation with video uploads. Yield the driver
-            // after a slow compile. Cache hits can run back to back and urgent work wakes us.
+            // longer during gameplay so the renderer gets several frames between
+            // slow compiles. Cache hits run back to back and urgent work wakes us.
             if (started && !p.quit && !p.replay_urgent && !p.save_requested &&
                 xe_ticks_ms(started, xe_ticks()) > 2.0)
-                port_gpu_monitor_wait_for(p.monitor, 6);
+                port_gpu_monitor_wait_for(p.monitor, __atomic_load_n(&g_android_playing, __ATOMIC_RELAXED) ? 64 : 6);
 #endif
             continue;
         }
@@ -17329,6 +17345,7 @@ void prewarm_stop()
 #ifdef __ANDROID__
     p.selected.release();
     __atomic_store_n(&g_requested_map, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_emulator_uploads, 0u, __ATOMIC_RELAXED);
 #endif
     free(g_xe_replay_vs_head);
     free(g_xe_replay_ps_head);
@@ -17386,8 +17403,13 @@ void prewarm_frame()
     port_gpu_monitor_lock(p.monitor);
 #ifdef __ANDROID__
     const int map = __atomic_load_n(&g_requested_map, __ATOMIC_RELAXED);
-    if (map != p.selected_map)
+    const bool changed = map != p.selected_map;
+    if (changed)
         xe_select_profile(map);
+    if (g_android_emulator &&
+        (__atomic_exchange_n(&g_emulator_uploads, 0u, __ATOMIC_RELAXED) >= k_emulator_upload_batch ||
+         (changed && map <= 0)))
+        port_gpu_monitor_broadcast(p.monitor);
 #endif
     for (uint32_t i = 0; i < p.optimized.count; i++)
         gpu_pipeline_replace(g_gpu, p.optimized.items[i].pipeline, p.optimized.items[i].result);
