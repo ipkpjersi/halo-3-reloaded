@@ -4,10 +4,10 @@
 #include <string.h>
 #include "../../sdk/runtime/port_config.c"
 
+static const char *launcher_renderer;
 static char ini[CONFIG_TEXT_MAX];
 static int writes;
 static const char *launch_name, *launch_value;
-static const char *launcher_renderer;
 
 const char *port_config_host_getenv(const char *name)
 {
