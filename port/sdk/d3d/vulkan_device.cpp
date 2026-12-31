@@ -17660,9 +17660,9 @@ bool xe_key_cache_add(const s_xe_key_file_header &file, uint32_t size, bool seed
 }
 
 #ifdef __ANDROID__
-// First frag explosion on Last Resort. Match the guest pixel programs, never
-// pack-local indices. The seed supplies the paired vertex shader and state.
-bool xe_grenade_effect(uint64_t pixel)
+// Match the guest pixel programs, never pack-local indices. The seed
+// supplies the paired vertex shader and state for each early effect.
+bool xe_android_early_effect(uint64_t pixel)
 {
     switch (pixel) {
     case 0xe94db6064cd987e1ull: // decals
@@ -17674,6 +17674,7 @@ bool xe_grenade_effect(uint64_t pixel)
     case 0xb322230a6fceb866ull:
     case 0x590197033e685501ull:
     case 0xff39e31e6504a685ull: // lens flare
+    case 0x22bf3a52c9214ef5ull: // Snowbound first encounter
         return true;
     default:
         return false;
@@ -17731,7 +17732,11 @@ void xe_queue_seed_table(const uint8_t *seed, size_t size, e_xe_seed_mode mode =
         // Menu, lobby and the first common gameplay draws in observed order.
         // A full seed walk competes with live texture uploads for the driver.
         constexpr uint32_t startup_entries = 224;
-        if (i >= startup_entries && !xe_grenade_effect((uint64_t(e.ps_hi) << 32) | e.ps_lo))
+        const uint64_t pixel = (uint64_t(e.ps_hi) << 32) | e.ps_lo;
+        // The first encounter on Snowbound can request all three variants in one frame.
+        const bool snowbound = pixel == 0x907bb68d34ca10beull || pixel == 0x526fdfdf3f6c9be9ull ||
+                               pixel == 0x5b41eb3ceb88966dull;
+        if (i >= startup_entries && !snowbound && !xe_android_early_effect(pixel))
             continue;
         // Library keys omit the same fields dynamic Vulkan pipelines set at draw time.
         monolithic |= g_xe_dynamic_state && !g_xe_libraries_on;
@@ -17773,6 +17778,14 @@ void xe_queue_seed_table(const uint8_t *seed, size_t size, e_xe_seed_mode mode =
         }
 #endif
         xe_queue_replay(key, monolithic);
+#ifdef __ANDROID__
+        // The portable observation writes RGB. The live pass also writes alpha.
+        // Queue both exact states without changing the draw's own write mask.
+        if (snowbound && key.state.blend[0].write_mask == 7) {
+            key.state.blend[0].write_mask = 15;
+            xe_queue_replay(key, monolithic);
+        }
+#endif
     }
 #if defined(HALO3_NATIVE_METAL)
     if (native_metal) {
