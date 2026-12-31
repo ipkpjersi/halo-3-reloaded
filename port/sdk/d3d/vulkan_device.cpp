@@ -17728,10 +17728,10 @@ void xe_queue_seed_table(const uint8_t *seed, size_t size, e_xe_seed_mode mode =
         }
         bool monolithic = (e.kind & k_xe_key_monolithic) != 0;
 #ifdef __ANDROID__
-        // Extend the menu batch through the multiplayer lobby. Avoid
-        // compiling every map while the intro is playing.
-        constexpr uint32_t lobby_entries = 144;
-        if (i >= lobby_entries && !xe_grenade_effect((uint64_t(e.ps_hi) << 32) | e.ps_lo))
+        // Menu, lobby and the first common gameplay draws in observed order.
+        // A full seed walk competes with live texture uploads for the driver.
+        constexpr uint32_t startup_entries = 224;
+        if (i >= startup_entries && !xe_grenade_effect((uint64_t(e.ps_hi) << 32) | e.ps_lo))
             continue;
         // Library keys omit the same fields dynamic Vulkan pipelines set at draw time.
         monolithic |= g_xe_dynamic_state && !g_xe_libraries_on;
