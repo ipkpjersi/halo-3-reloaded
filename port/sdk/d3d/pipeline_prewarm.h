@@ -37,6 +37,13 @@ static inline void prewarm_emulator(s_prewarm_pending &work, bool map_selected, 
         work.map_key = false;
 }
 
+// gfxstream serializes the guest's next Vulkan call behind a slow compile.
+// Keep a large map queue moving, then give the lobby a frame between jobs.
+constexpr unsigned prewarm_emulator_delay(bool playing, uint32_t remaining)
+{
+    return playing ? 64u : remaining > 256u ? 6u : 16u;
+}
+
 enum e_prewarm_work {
     k_prewarm_idle,
     k_prewarm_draw_key,

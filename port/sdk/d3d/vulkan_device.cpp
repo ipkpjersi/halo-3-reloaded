@@ -6686,7 +6686,9 @@ static void retire_android_surface()
 {
     if (port_android_surface_retiring()) {
         release_android_surface();
-        if (g_android_emulator && !gpu_device_lost(g_gpu))
+        // Android can recreate the surface during startup. Don't transfer a
+        // large, partial driver cache while the first frames are still loading.
+        if (g_android_emulator && g_presented >= 120 && !gpu_device_lost(g_gpu))
             pipeline_cache_save(false);
         port_write_error("port: Android presentation surface released\n");
     }
@@ -9054,6 +9056,41 @@ void PORT_MS_ABI port_vk_texels_written(const void *base, uint32_t size)
     }
 }
 
+#ifdef __ANDROID__
+// A page notification only uses its address and size. Keep it behind all
+// published packets and ahead of later draws without making the pager wait
+// for unrelated work. The worker marks each slot done under the same monitor.
+static bool record_streamed_page(s_record_range range)
+{
+    s_record_client client;
+    if (!client.admitted || record_gpu_write(range, nullptr))
+        return false;
+    record_wait_reads(range, "streamed-page");
+    struct s_page {
+        s_record_request request;
+        s_record_range range;
+    };
+    static s_page pages[32];
+    static unsigned next;
+    port_gpu_monitor_lock(g_record.monitor);
+    s_page &page = pages[next];
+    if (page.request.command.run && !page.request.done) {
+        port_gpu_monitor_unlock(g_record.monitor);
+        return false; // full, use the synchronous mailbox
+    }
+    next = (next + 1) % (sizeof(pages) / sizeof(pages[0]));
+    page.range = range;
+    page.request = {{[](const void *data) {
+        const auto &r = *static_cast<const s_record_range *>(data);
+        port_vk_memory_streamed(r.base, r.size);
+        record_finish_export_invalidation();
+    }, &page.range, 0}, record_head(), nullptr, false};
+    record_enqueue_request(&page.request);
+    port_gpu_monitor_unlock(g_record.monitor);
+    return true;
+}
+#endif
+
 // Both maps record addresses (a texture's first texels): those inside the rewritten range stop holding. A value of 0
 // is "no record" for both (an open-addressing key is never removed). A few dozen records, a few pages a second. The
 // render thread also drops cached geometry and exports over the range at its next draw (xe_apply_placements).
@@ -9069,6 +9106,10 @@ void PORT_MS_ABI port_vk_memory_streamed(const void *base, uint32_t size)
 #if defined(__APPLE__) || defined(__ANDROID__)
         if (!record_owner() && port_campaign_can_service_network())
             return record_sync(invalidate, true);
+#endif
+#ifdef __ANDROID__
+        if (g_android_emulator && !record_owner() && record_streamed_page({base, size}))
+            return;
 #endif
         return record_dispatch(invalidate);
     }
@@ -17187,8 +17228,11 @@ void prewarm_worker(void *)
             // longer during gameplay so the renderer gets several frames between
             // slow compiles. Cache hits run back to back and urgent work wakes us.
             if (started && !p.quit && !p.replay_urgent && !p.save_requested &&
-                xe_ticks_ms(started, xe_ticks()) > 2.0)
-                port_gpu_monitor_wait_for(p.monitor, __atomic_load_n(&g_android_playing, __ATOMIC_RELAXED) ? 64 : 6);
+                xe_ticks_ms(started, xe_ticks()) > 2.0) {
+                const bool playing = __atomic_load_n(&g_android_playing, __ATOMIC_RELAXED) != 0;
+                const uint32_t remaining = p.selected.count - p.selected_head;
+                port_gpu_monitor_wait_for(p.monitor, prewarm_emulator_delay(playing, remaining));
+            }
 #endif
             continue;
         }

@@ -5,12 +5,14 @@
         --out port/data/pipeline_maps_android.bin
 
 Capture each map with a clean key cache. The last argument is the number of
-keys saved before entering the map. These form the startup profile. Supply gameplay captures
+keys saved before entering the map. These come first in the startup profile,
+followed by draws observed on multiple maps. Supply gameplay captures
 with --history PACK KEYS to fill gaps. The map scan only suggests combinations
 previously drawn together. Runtime still resolves and validates the entire key.
 """
 
 import argparse
+from collections import Counter
 from pathlib import Path
 import struct
 import subprocess
@@ -54,6 +56,13 @@ def profiles(maps, captures, history):
     lists = {mid: {} for mid in maps}
     for mid, keys in captures:
         lists.setdefault(mid, {}).update(dict.fromkeys(keys))
+    if 0 in lists:
+        # Count distinct maps, not repeated captures of the same route. Keep
+        # predictions out of startup and let a new map supersede the tail.
+        shared = Counter(key for mid, draws in lists.items() if mid for key in draws)
+        for key, count in shared.items():
+            if count > 1:
+                lists[0][key] = None
     for key in history:
         vs, ps = key[:2]
         matches = [mid for mid, shaders in maps.items() if vs in shaders and ps in shaders]

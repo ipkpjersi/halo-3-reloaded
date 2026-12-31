@@ -136,6 +136,10 @@ int main()
     work.map_key = work.other_key = true;
     prewarm_emulator(work, false, 0);
     check(work.map_key && work.other_key, "the menu resumes the remaining history");
+    check(prewarm_emulator_delay(true, 0) == 64, "slow compiles yield longest during play");
+    check(prewarm_emulator_delay(false, 40) > prewarm_emulator_delay(false, 600),
+          "give the lobby more frames as the selected queue runs down");
+    check(prewarm_emulator_delay(false, 600) == 6, "keep large first-use queues moving while loading");
     order();
     other_maps_last();
     draws();

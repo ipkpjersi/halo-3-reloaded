@@ -30,6 +30,15 @@ class AndroidProfilesTest(unittest.TestCase):
         self.assertEqual(table, [b, a, c])
         self.assertEqual(lists, {400: [b, a, c], 3010: [a, b]})
 
+    def test_startup_uses_repeated_draws_only_after_the_menu(self):
+        menu, a, b, c, guess = [(1, i, 0, bytes(308)) for i in range(2, 7)]
+        maps = {330: {1, 2, 3, 4, 5, 6}, 340: {1, 2, 3, 4}, 400: {1, 3, 4}}
+        captures = [(0, [menu]), (330, [a, b, c]), (330, [c]), (340, [b, a])]
+        _, lists = decode(profiles(maps, captures, [guess]))
+        self.assertEqual(lists[0], [menu, a, b])
+        self.assertEqual(lists[330], [a, b, c, guess])
+        self.assertEqual(lists[340], [b, a])
+
     def test_dynamic_state_and_bounds(self):
         data = struct.pack("<IIQQII", 1, 1, 1, 2, 0x80000001, 0) + bytes([1]) * 308
         vs, ps, kind, state = next(portable(data))
