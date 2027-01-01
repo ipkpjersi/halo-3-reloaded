@@ -3,9 +3,9 @@
 The functions and the resolve's own choice between the two are taken from the renderer's source and run on small
 images in memory, beside a model that always copies. No game or graphics device is used.
 """
+import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[3]
@@ -25,7 +25,8 @@ def function(signature):
 
 hand_over = cut("constexpr uint32_t k_shadow_map_logical_target", ";") + ";\n"
 hand_over += "".join(function(sig) for sig in (
-    "void exchange_resolve_images(", "bool can_exchange_resolve_images(",
+    "void exchange_resolve_images(", "static bool using_native_metal(",
+    "bool metal_option(", "bool can_exchange_resolve_images(",
     "bool can_exchange_shadow_maps(", "void snapshot_sampleable(",
     "static bool hand_over_shadow_map("))
 choice = cut("const bool at_origin = ", "for (uint32_t i = 0; i < fill; i++) {")
@@ -40,7 +41,7 @@ fixture = r"""
 
 constexpr uint32_t k_side = 8;
 enum { k_undefined, k_attachment, k_sampled };
-enum { k_gpu_backend_vulkan, k_gpu_backend_d3d11, k_gpu_backend_d3d12, k_gpu_backend_other };
+enum { k_gpu_backend_vulkan, k_gpu_backend_d3d11, k_gpu_backend_d3d12, k_gpu_backend_metal, k_gpu_backend_other };
 struct s_gpu_backend { struct { int kind; } caps; };
 struct s_gpu_image_desc { uint32_t width, height, usage; };
 struct s_gpu_image { s_gpu_image_desc desc; int layout; uint32_t texels[k_side][k_side]; };
@@ -73,8 +74,10 @@ static void resolve(s_target_entry *source, s_texture_entry *entry, int x0, int 
     """ + choice + r"""
 }
 
-int main()
+int main(int argc, char **argv)
 {
+    CHECK(argc == 2);
+    const bool metal_handoff = std::strcmp(argv[1], "enabled") == 0;
     std::mt19937 random(1);
     auto pick = [&](uint32_t n) { return (uint32_t)(random() % n); };
     enum { shadow, other_surface, cpu_read, different_images, scaled_fill, no_content };
@@ -90,10 +93,14 @@ int main()
         {k_gpu_backend_d3d12, shadow, true},
         {k_gpu_backend_d3d11, no_content, false},
         {k_gpu_backend_d3d12, no_content, false},
+        {k_gpu_backend_metal, shadow, false},
     };
     for (const auto &[backend, variant, eligible] : cases) {
         device.caps.kind = backend;
         g_vk = device.caps.kind == k_gpu_backend_vulkan ? &device : nullptr;
+        // Metal can hand over colour resolves, but its shadow maps must still be copied.
+        if (backend == k_gpu_backend_metal)
+            CHECK(can_exchange_resolve_images() == metal_handoff);
         for (uint32_t run = 0; run < 200; ++run) {
             s_gpu_image images[2] = {}, model_surface = {}, model_texture = {};
             for (s_gpu_image &image : images)
@@ -156,5 +163,11 @@ with tempfile.TemporaryDirectory() as folder:
     program.write_text(fixture, encoding="utf-8")
     binary = program.with_suffix(".exe")
     subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
-                    str(program), "-o", str(binary)], check=True)
-    sys.exit(subprocess.run([str(binary)]).returncode)
+                    "-DHALO3_NATIVE_METAL", "-D_CRT_SECURE_NO_WARNINGS", str(program), "-o", str(binary)], check=True)
+    # The renderer caches the Metal option on first use. Give each setting a fresh process.
+    env = os.environ.copy()
+    env.pop("HALO3_METAL_RESOLVE_HANDOFF", None)
+    subprocess.run([str(binary), "enabled"], env=env, check=True)
+    for value, expected in (("0", "disabled"), ("1", "enabled")):
+        env["HALO3_METAL_RESOLVE_HANDOFF"] = value
+        subprocess.run([str(binary), expected], env=env, check=True)
