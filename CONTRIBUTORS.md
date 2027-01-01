@@ -15,6 +15,6 @@ These are the people behind the community changes we've shipped in Halo 3 Reload
 | [@wkdwilliams](https://github.com/wkdwilliams) | The [original macOS port](https://github.com/summers-aaron/halo-3/pull/32) that the Reloaded Mac builds are based on |
 | [@summers-aaron](https://github.com/summers-aaron) | [Fixed mipmaps on narrow textures](https://github.com/summers-aaron/halo-3/blob/v0.14.0/port/sdk/d3d/xgraphics.cpp#L173-L182), including the hazard stripes on Last Resort |
 
-Halo 3 Reloaded builds on [Aaron Summers's Halo 3 port](https://github.com/summers-aaron/halo-3). See the [project background](README.md#about-this-project) and [licence](LICENSE) for the original work and its terms.
+Halo 3 Reloaded builds on [Aaron Summers's Halo 3 port](https://github.com/summers-aaron/halo-3). We adapted [@carrapido](https://github.com/carrapido)'s [menu panel alignment fix for 16:10 displays](https://github.com/summers-aaron/halo-3/pull/179) from that project. See the [project background](README.md#about-this-project) and [licence](LICENSE) for the original work and its terms.
 
 If we've missed someone or described their work incorrectly, please [open an issue](https://github.com/madebyjordan/halo-3-reloaded/issues/new/choose) with a link to the contribution.
