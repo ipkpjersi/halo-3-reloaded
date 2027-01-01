@@ -211,6 +211,7 @@ void record(const c_game_results *results)
         line.deaths = statistic_value(statistics.game_statistics[_game_results_statistic_deaths]);
         line.assists = statistic_value(statistics.game_statistics[_game_results_statistic_assists]);
         line.bot = port_is_virtual_bot_xuid(xuid) ? 1 : 0;
+        line.difficulty = line.bot ? port_bot_difficulty_of_xuid(xuid) : 0;
         line.local = local ? 1 : 0;
         if (!local || line.bot || game->local_count >= PORT_SERVICE_RECORD_LOCAL)
             continue;

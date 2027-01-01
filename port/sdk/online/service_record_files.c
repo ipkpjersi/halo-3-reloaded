@@ -207,6 +207,13 @@ static void sr_int_array(sr_text *t, const int *values, int count)
 
 // ---- one game as JSON ----
 
+// A bot's Bot Difficulty as the game names it; "" for Auto and for people.
+static const char *sr_difficulty_name(int difficulty)
+{
+    static const char *const k_names[] = { "", "easy", "normal", "heroic", "legendary", "mythic" };
+    return difficulty > 0 && difficulty < (int)(sizeof(k_names) / sizeof(k_names[0])) ? k_names[difficulty] : "";
+}
+
 static void sr_game_json(sr_text *t, const port_service_record_game *g, const char *image)
 {
     sr_put(t, "{", 1);
@@ -286,6 +293,9 @@ static void sr_game_json(sr_text *t, const port_service_record_game *g, const ch
         sr_str(t, ",");
         sr_key(t, "bot");
         sr_int(t, p->bot);
+        sr_str(t, ",");
+        sr_key(t, "difficulty");
+        sr_json_string(t, sr_difficulty_name(p->difficulty));
         sr_str(t, ",");
         sr_key(t, "me");
         sr_int(t, p->local);
