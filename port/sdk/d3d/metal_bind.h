@@ -17,6 +17,7 @@
 #define PORT_D3D_METAL_BIND_H
 
 #include "metal_internal.h"
+#include "metal_vertex_fetch.h"
 #include <vector>
 
 // ---- layouts (the handles of the universal Xenos layout) ----
@@ -65,7 +66,17 @@ struct MetalShaderModule {
         id<MTLFunction> function;
     };
     std::vector<Variant> variants;
+    struct FixedLibrary {
+        uint32_t mask;
+        uint32_t point_size;
+        id<MTLLibrary> library;
+    };
+    std::vector<FixedLibrary> fixed_libraries;
+    uint32_t fixed_elements = 0;
+    uint32_t native_elements = 0;
 };
+
+struct PsoJob;
 
 // s_gpu_pipeline.
 struct MetalPipeline {
@@ -88,7 +99,29 @@ struct MetalPipeline {
     const MetalArgLayout *layouts[2][2] = {};
     uint32_t threads = k_metal_compute_threads;
     uint64_t hashes[2] = {};            // vertex (or kernel) / fragment module hash (diagnostics)
+    const PsoJob *job = nullptr;
 };
+
+struct MetalVertexInput {
+    const xe_vertex_fetch *fetch = nullptr;
+    uint32_t generation = 0;
+    uint32_t vertex_end = 0;
+    const s_gpu_buffer *streams[k_metal_vertex_streams] = {};
+};
+
+struct MetalFixedPipeline {
+    id<MTLRenderPipelineState> render;
+    uint32_t native_streams = 0;
+};
+
+inline uint32_t metal_mixed_hash(uint64_t a, uint64_t b)
+{
+    return (uint32_t)(((a * 2654435761ull ^ b) * 11400714819323198485ull) >> 32);
+}
+
+bool metal_has_native_elements(const MetalPipeline &pipeline);
+
+MetalFixedPipeline metal_fixed_pipeline(MetalBackend &b, const MetalPipeline &pipeline, const MetalVertexInput &input);
 
 // gpu_pipeline_handle: a compute pipeline not yet adopted (pipeline libraries are not supported: caps).
 struct MetalPipelineHandle {

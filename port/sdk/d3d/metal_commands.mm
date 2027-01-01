@@ -10,6 +10,7 @@
 #import <Metal/Metal.h>
 #import <Foundation/Foundation.h>
 #include "metal_bind.h"
+#include "metal_pass_trace.h"
 #include "gpu_fastpath.h"
 #include "../../shaders/xenos_spirv_abi.h"
 #include <atomic>
@@ -88,6 +89,16 @@ struct RenderCache {
     __unsafe_unretained id<MTLBuffer> resident[8];
     uint32_t resident_count = 0;
     uint32_t serial = 0;
+    __unsafe_unretained id<MTLBuffer> vertex_buffers[k_metal_vertex_streams];
+    NSUInteger vertex_offsets[k_metal_vertex_streams] = {};
+};
+
+constexpr uint32_t k_index_range_entries = 4096;
+struct IndexRangeEntry {
+    uint64_t serial = 0;
+    NSUInteger offset = 0;
+    uint32_t count = 0;
+    MetalIndexRange range = {};
 };
 
 struct ComputeCache {
@@ -105,8 +116,9 @@ struct Bound {
     uint32_t offsets[k_max_dynamic] = {};
 };
 
+constexpr uint32_t k_utility_color_load = 3;
 struct UtilityKey {
-    uint32_t kind;                      // 0 clear, 1 copy, 2 copy from depth
+    uint32_t kind;                      // 0 clear, 1 copy, 2 copy from depth, k_utility_color_load + e_gpu_color_load
     uint32_t colors[GPU_MAX_COLOR_ATTACHMENTS];
     uint32_t mask;
     uint32_t depth, stencil;
@@ -177,7 +189,11 @@ struct MetalCommandState {
     std::unordered_set<const MetalBuffer *> resident_buffers;
     uint32_t residency_dirty = 0;
     uint32_t residency_reported = 0;
+    MetalVertexInput vertex_input;
+    const MetalBuffer *index_source = nullptr;
+    IndexRangeEntry index_ranges[k_index_range_entries];
     // per-frame counters (HALO3_METAL_STATS logs them with the core's timings)
+    uint32_t draws_fixed = 0, draws_native = 0;
     uint32_t draws = 0, draws_skipped = 0, passes = 0, passes_skipped = 0, blits = 0, dispatches = 0, clears = 0, copies = 0;
     // reports
     uint32_t reported_draw = 0, reported_memory = 0, reported_copy = 0, reported_clear = 0, reported_vertex = 0;
@@ -389,6 +405,7 @@ id<MTLBlitCommandEncoder> blit_encoder(MetalBackend &b, MetalCommandState &c, id
                                                    : encoder.label;
     }
     c.blits++;
+    metal_note_copy(b, destination);
     return encoder;
 }
 
@@ -688,7 +705,7 @@ id<MTLRenderCommandEncoder> render_encoder(MetalBackend &b, MetalCommandState &c
     c.pass_pending = 0;
     if (!b.rendering || !b.recording || b.command_buffer == nil || b.compute_encoder != nil || b.blit_encoder != nil)
         return nil;
-    id<MTLRenderCommandEncoder> encoder = [b.command_buffer renderCommandEncoderWithDescriptor:c.pass];
+    id<MTLRenderCommandEncoder> encoder = metal_new_render_encoder(b, c.pass, c.color_count != 0 ? "render_pass" : "depth_pass");
     if (encoder == nil) {
         metal_log(b, "metal: no render encoder (%ux%u)", b.rendering_width, b.rendering_height);
         return nil;
@@ -726,8 +743,8 @@ void op_cmd_end_rendering(s_gpu_backend *gpu)
     c.render = RenderCache{};
 }
 
-void op_cmd_begin_rendering(s_gpu_backend *gpu, s_gpu_image *const *colors, uint32_t color_count, s_gpu_image *depth,
-                            const s_gpu_clear *clear)
+void begin_rendering(s_gpu_backend *gpu, s_gpu_image *const *colors, uint32_t color_count, s_gpu_image *depth,
+                     const s_gpu_clear *clear, uint32_t overwritten_slots)
 {
     MetalBackend &b = metal(gpu);
     MetalCommandState &c = cstate(b);
@@ -761,7 +778,8 @@ void op_cmd_begin_rendering(s_gpu_backend *gpu, s_gpu_image *const *colors, uint
         a.level = 0;
         a.slice = 0;
         const bool cleared = (flags & k_gpu_clear_color) != 0 && (clear->color_mask & (1u << i)) != 0;
-        const bool discard = (flags & k_gpu_discard_color) != 0 && (clear->color_mask & (1u << i)) != 0;
+        const bool discard = ((flags & k_gpu_discard_color) != 0 && (clear->color_mask & (1u << i)) != 0) ||
+                             (overwritten_slots & (1u << i)) != 0;
         a.loadAction = cleared ? MTLLoadActionClear : discard ? MTLLoadActionDontCare : MTLLoadActionLoad;
         a.storeAction = MTLStoreActionStore;
         if (cleared)
@@ -803,10 +821,17 @@ void op_cmd_begin_rendering(s_gpu_backend *gpu, s_gpu_image *const *colors, uint
     c.scissor[3] = (int32_t)height;
     // The encoder is made by the pass's first draw or clear (render_encoder): a pass that only loads and stores its
     // attachments and draws nothing (ended by a copy, a helper pass or the next pass) costs no tile load / store of
-    // full-size attachments. A pass whose load action clears is made now, as the clear is its whole effect.
+    // full-size attachments. A pass whose load action clears is made now, as the clear is its whole effect; so is one
+    // that draws its load (op_cmd_begin_rendering_with_load).
     c.pass_pending = 1;
     if (flags & (k_gpu_clear_color | k_gpu_clear_depth | k_gpu_clear_stencil))
         render_encoder(b, c);
+}
+
+void op_cmd_begin_rendering(s_gpu_backend *gpu, s_gpu_image *const *colors, uint32_t color_count, s_gpu_image *depth,
+                            const s_gpu_clear *clear)
+{
+    begin_rendering(gpu, colors, color_count, depth, clear, 0);
 }
 
 void op_cmd_set_viewport(s_gpu_backend *gpu, float x, float y, float width, float height, float min_depth,
@@ -907,6 +932,21 @@ bool utility_ready(MetalBackend &b, MetalCommandState &c)
     return true;
 }
 
+void set_utility_functions(MetalBackend &b, MetalCommandState &c, uint32_t kind, MTLRenderPipelineDescriptor *d)
+{
+    if (kind >= k_utility_color_load) {
+        const MetalColorLoadFunctions load = metal_color_load_functions(b, kind - k_utility_color_load);
+        d.vertexFunction = load.vertex;
+        d.fragmentFunction = load.fragment;
+        d.label = load.fragment.name;
+        return;
+    }
+    d.vertexFunction = [c.utility newFunctionWithName:kind == 0 ? @"h3_util_clear_vs" : @"h3_util_copy_vs"];
+    d.fragmentFunction = [c.utility newFunctionWithName:kind == 0   ? @"h3_util_clear_fs"
+                                                        : kind == 1 ? @"h3_util_copy_fs"
+                                                                    : @"h3_util_copy_depth_fs"];
+}
+
 id<MTLRenderPipelineState> utility_pso(MetalBackend &b, MetalCommandState &c, const UtilityKey &key)
 {
     auto found = c.utility_psos.find(key);
@@ -915,10 +955,7 @@ id<MTLRenderPipelineState> utility_pso(MetalBackend &b, MetalCommandState &c, co
     if (!utility_ready(b, c))
         return nil;
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
-    d.vertexFunction = [c.utility newFunctionWithName:key.kind == 0 ? @"h3_util_clear_vs" : @"h3_util_copy_vs"];
-    d.fragmentFunction = [c.utility newFunctionWithName:key.kind == 0   ? @"h3_util_clear_fs"
-                                                        : key.kind == 1 ? @"h3_util_copy_fs"
-                                                                        : @"h3_util_copy_depth_fs"];
+    set_utility_functions(b, c, key.kind, d);
     for (uint32_t i = 0; i < GPU_MAX_COLOR_ATTACHMENTS; i++) {
         d.colorAttachments[i].pixelFormat = (MTLPixelFormat)key.colors[i];
         d.colorAttachments[i].writeMask = (key.mask & (1u << i)) ? MTLColorWriteMaskAll : MTLColorWriteMaskNone;
@@ -1077,7 +1114,7 @@ bool copy_draw(MetalBackend &b, MetalCommandState &c, MetalImage *source, int32_
     pass.colorAttachments[0].slice = layer;
     pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    id<MTLRenderCommandEncoder> encoder = [b.command_buffer renderCommandEncoderWithDescriptor:pass];
+    id<MTLRenderCommandEncoder> encoder = metal_new_render_encoder(b, pass, "copy_draw");
     if (encoder == nil)
         return false;
     if (g_debug_label > 0)
@@ -1102,8 +1139,107 @@ bool copy_draw(MetalBackend &b, MetalCommandState &c, MetalImage *source, int32_
     [encoder setFragmentTexture:tex atIndex:0];
     [encoder setFragmentSamplerState:c.point_sampler atIndex:0];
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+    metal_note_shader_work(b, 0);
     [encoder endEncoding];
     return true;
+}
+
+bool keeps_every_bit_when_drawn(uint32_t gpu_format)
+{
+    switch (gpu_format) {
+    case k_gpu_format_r8g8b8a8_unorm:
+    case k_gpu_format_b8g8r8a8_unorm:
+    case k_gpu_format_a2b10g10r10_unorm:
+    case k_gpu_format_r16g16b16a16_unorm:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool can_load_from(const MetalImage &source, const MetalImage &target, uint32_t mode)
+{
+    const s_gpu_image_desc &from = source.desc, &to = target.desc;
+    return keeps_every_bit_when_drawn(from.format) && keeps_every_bit_when_drawn(to.format) &&
+           (mode != k_gpu_color_load_copy || from.format == to.format) && from.width == to.width &&
+           from.height == to.height && source.texture.textureType == MTLTextureType2D && from.mip_levels == 1 &&
+           from.swizzle == 0 && (source.texture.usage & MTLTextureUsageShaderRead) != 0;
+}
+
+bool pass_covers(s_gpu_image *const *colors, uint32_t color_count, const MetalImage *depth, const MetalImage &target)
+{
+    const auto covers = [&](const MetalImage *attachment) {
+        return attachment == nullptr ||
+               (attachment->desc.width >= target.desc.width && attachment->desc.height >= target.desc.height);
+    };
+    for (uint32_t i = 0; i < color_count; i++)
+        if (!covers(metal_image(colors[i])))
+            return false;
+    return covers(depth);
+}
+
+bool attaches(s_gpu_image *const *colors, uint32_t color_count, const s_gpu_image *image)
+{
+    for (uint32_t i = 0; i < color_count; i++)
+        if (colors[i] == image)
+            return true;
+    return false;
+}
+
+UtilityKey color_load_key(s_gpu_image *const *colors, uint32_t color_count, const MetalImage *depth,
+                          const s_gpu_color_load &load)
+{
+    UtilityKey key = {};
+    key.kind = k_utility_color_load + load.mode;
+    key.mask = 1u << load.slot;
+    for (uint32_t i = 0; i < color_count; i++)
+        key.colors[i] = colors[i] != nullptr ? (uint32_t)metal_image(colors[i])->texture.pixelFormat : 0u;
+    if (depth != nullptr && (depth->format.flags & k_metal_format_depth) != 0)
+        key.depth = (uint32_t)depth->texture.pixelFormat;
+    if (depth != nullptr && (depth->format.flags & k_metal_format_stencil) != 0)
+        key.stencil = (uint32_t)depth->texture.pixelFormat;
+    return key;
+}
+
+uint32_t op_loads_color_inside_pass(s_gpu_backend *gpu, s_gpu_image *const *colors, uint32_t color_count,
+                                    s_gpu_image *depth, const s_gpu_color_load *load)
+{
+    MetalBackend &b = metal(gpu);
+    if (!load || !load->source || load->mode > k_gpu_color_load_pwl_encode || load->source == depth ||
+        b.occlusion_active || color_count > GPU_MAX_COLOR_ATTACHMENTS || load->slot >= color_count ||
+        colors[load->slot] == nullptr || attaches(colors, color_count, load->source))
+        return 0;
+    const MetalImage &target = *metal_image(colors[load->slot]);
+    if (!can_load_from(*metal_image(load->source), target, load->mode) ||
+        !pass_covers(colors, color_count, metal_image(depth), target))
+        return 0;
+    return utility_pso(b, cstate(b), color_load_key(colors, color_count, metal_image(depth), *load)) != nil;
+}
+
+void draw_color_load(MetalBackend &b, MetalCommandState &c, id<MTLRenderPipelineState> pso, id<MTLTexture> source,
+                     id<MTLTexture> target)
+{
+    id<MTLRenderCommandEncoder> encoder = render_encoder(b, c);
+    if (encoder == nil || pso == nil)
+        return;
+    [encoder setRenderPipelineState:pso];
+    c.render.pso = pso;
+    [encoder setDepthStencilState:c.no_depth];
+    c.render.depth_stencil = c.no_depth;
+    [encoder setFragmentTexture:source atIndex:0];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    metal_note_helper(b, pso.label.UTF8String, source, target);
+}
+
+void op_cmd_begin_rendering_with_load(s_gpu_backend *gpu, s_gpu_image *const *colors, uint32_t color_count,
+                                      s_gpu_image *depth, const s_gpu_clear *clear, const s_gpu_color_load *load)
+{
+    MetalBackend &b = metal(gpu);
+    MetalCommandState &c = cstate(b);
+    begin_rendering(gpu, colors, color_count, depth, clear, 1u << load->slot);
+    const UtilityKey key = color_load_key(colors, color_count, metal_image(depth), *load);
+    draw_color_load(b, c, utility_pso(b, c, key), metal_image(load->source)->texture,
+                    metal_image(colors[load->slot])->texture);
 }
 
 // ---- copies ----
@@ -1238,6 +1374,7 @@ void op_cmd_copy_buffer(s_gpu_backend *gpu, s_gpu_buffer *source, uint32_t sourc
         return;
     [blit copyFromBuffer:metal_buffer(source)->buffer sourceOffset:source_offset
                 toBuffer:metal_buffer(destination)->buffer destinationOffset:destination_offset size:size];
+    metal_buffer(destination)->content_serial = next_content_serial();
     blit_done(c, blit);
 }
 
@@ -1284,6 +1421,7 @@ void op_cmd_copy_image_to_buffer(s_gpu_backend *gpu, s_gpu_image *image_handle, 
                sourceSize:MTLSizeMake(width, height, 1) toBuffer:metal_buffer(buffer)->buffer
         destinationOffset:offset destinationBytesPerRow:row destinationBytesPerImage:row * rows
                   options:depth ? MTLBlitOptionDepthFromDepthStencil : MTLBlitOptionNone];
+    metal_buffer(buffer)->content_serial = next_content_serial();
     blit_done(c, blit);
 }
 
@@ -1331,6 +1469,17 @@ void op_cmd_bind_pipeline(s_gpu_backend *gpu, const s_gpu_pipeline *pipeline, co
     else
         b.stats.pipelines++;
     bound.pipeline = p; // state: the pipeline's own (whole pipelines keyed on the full state)
+    c.vertex_input.fetch = nullptr;
+}
+
+void op_cmd_xenos_vertex_input(s_gpu_backend *gpu, const xe_vertex_fetch *fetch, uint32_t generation,
+                               s_gpu_buffer *const *streams)
+{
+    MetalVertexInput &input = cstate(metal(gpu)).vertex_input;
+    input.fetch = fetch;
+    input.generation = generation;
+    input.vertex_end = 0;
+    memcpy(input.streams, streams, sizeof(input.streams));
 }
 
 void bind_group(MetalBackend &b, Bound &bound, uint32_t set, gpu_bind_group group, uint32_t offset_count,
@@ -1390,6 +1539,7 @@ void op_cmd_bind_index_buffer(s_gpu_backend *gpu, const s_gpu_buffer *buffer, ui
     MetalBackend &b = metal(gpu);
     MetalCommandState &c = cstate(b);
     id<MTLBuffer> m = buffer != nullptr ? metal_buffer(buffer)->buffer : nil;
+    c.index_source = buffer != nullptr ? metal_buffer(buffer) : nullptr;
     const MTLIndexType type = index_type == k_gpu_index_uint32 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;
     if (c.index_buffer == m && c.index_offset == offset && c.index_type == type) {
         b.stats.index_buffers_skipped++;
@@ -1407,6 +1557,52 @@ void op_cmd_xenos_bind_memory(s_gpu_backend *gpu, const s_gpu_pipeline *, s_gpu_
     MetalBackend &b = metal(gpu);
     if (report_once(cstate(b).reported_memory))
         metal_log(b, "metal: memory views bound for Xenos shaders that read by address (ignored)");
+}
+
+bool vertex_buffer_offset(const MetalVertexInput &input, uint32_t stream, NSUInteger *offset)
+{
+    if (input.streams[stream] == nullptr)
+        return false;
+    const MetalBuffer &buffer = *metal_buffer(input.streams[stream]);
+    const xe_vertex_stream &source = input.fetch->stream[stream];
+    const uint64_t address = (uint64_t)source.address_hi << 32 | source.address_lo;
+    if (address < buffer.gpu_address || source.size_bytes > buffer.buffer.length ||
+        address - buffer.gpu_address > buffer.buffer.length - source.size_bytes)
+        return false;
+    *offset = (NSUInteger)(address - buffer.gpu_address);
+    return true;
+}
+
+bool bind_vertex_streams(RenderCache &rc, id<MTLRenderCommandEncoder> encoder, const MetalVertexInput &input,
+                         uint32_t streams)
+{
+    NSUInteger offsets[k_metal_vertex_streams];
+    for (uint32_t s = 0; s < k_metal_vertex_streams; s++)
+        if ((streams & (1u << s)) != 0 && !vertex_buffer_offset(input, s, &offsets[s]))
+            return false;
+    for (uint32_t s = 0; s < k_metal_vertex_streams; s++) {
+        if ((streams & (1u << s)) == 0)
+            continue;
+        id<MTLBuffer> buffer = metal_buffer(input.streams[s])->buffer;
+        if (rc.vertex_buffers[s] != buffer)
+            [encoder setVertexBuffer:buffer offset:offsets[s] atIndex:k_metal_vertex_buffer_base + s];
+        else if (rc.vertex_offsets[s] != offsets[s])
+            [encoder setVertexBufferOffset:offsets[s] atIndex:k_metal_vertex_buffer_base + s];
+        rc.vertex_buffers[s] = buffer;
+        rc.vertex_offsets[s] = offsets[s];
+    }
+    return true;
+}
+
+id<MTLRenderPipelineState> draw_pipeline_state(MetalBackend &b, MetalCommandState &c,
+                                               id<MTLRenderCommandEncoder> encoder, const MetalPipeline &pipeline)
+{
+    const MetalFixedPipeline fixed = metal_fixed_pipeline(b, pipeline, c.vertex_input);
+    if (fixed.render == nil || !bind_vertex_streams(c.render, encoder, c.vertex_input, fixed.native_streams))
+        return pipeline.render;
+    uint32_t &draws = fixed.native_streams != 0 ? c.draws_native : c.draws_fixed;
+    draws++;
+    return fixed.render;
 }
 
 // Everything a draw needs set on the render encoder; false when it must be skipped.
@@ -1427,9 +1623,10 @@ bool prepare_draw(MetalBackend &b, MetalCommandState &c, id<MTLRenderCommandEnco
     apply_viewport_scissor(b, c, encoder, &empty);
     if (empty)
         return false;
-    if (rc.pso != p->render) {
-        [encoder setRenderPipelineState:p->render];
-        rc.pso = p->render;
+    id<MTLRenderPipelineState> render = draw_pipeline_state(b, c, encoder, *p);
+    if (rc.pso != render) {
+        [encoder setRenderPipelineState:render];
+        rc.pso = render;
     }
     if (rc.depth_stencil != p->depth_stencil && p->depth_stencil != nil) {
         [encoder setDepthStencilState:p->depth_stencil];
@@ -1611,6 +1808,7 @@ bool tess_convert_factors(MetalBackend &b, MetalCommandState &c, uint32_t patche
         [encoder updateFence:c.fence];
         c.fence_pending = 1;
         c.dispatches++;
+        metal_note_shader_work(b, 0);
     }
     metal_end_encoders(b);
     c.computing = ComputeCache{};
@@ -1643,6 +1841,7 @@ void draw_patches(MetalBackend &b, MetalCommandState &c, uint32_t index_count, u
         return;
     }
     c.draws++;
+    metal_note_shader_work(b, p->hashes[1]);
     c.tess_draws++;
     c.tess_patches += patches;
     if (g_debug_label > 0 && g_debug_text.size() < 2000) {
@@ -1655,6 +1854,39 @@ void draw_patches(MetalBackend &b, MetalCommandState &c, uint32_t index_count, u
            instanceCount:instance_count baseInstance:first_instance];
 }
 
+bool needs_vertex_end(const MetalCommandState &c)
+{
+    const MetalPipeline *pipeline = c.graphics.pipeline;
+    if (c.vertex_input.fetch == nullptr || pipeline == nullptr || pipeline->render == nil)
+        return false;
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return metal_has_native_elements(*pipeline);
+}
+
+MetalIndexRange index_range(MetalCommandState &c, NSUInteger offset, uint32_t count)
+{
+    const MetalBuffer &buffer = *c.index_source;
+    const uint32_t *indices = (const uint32_t *)((const uint8_t *)buffer.contents + offset);
+    if (buffer.memory_usage != k_gpu_memory_gpu)
+        return metal_index_range(indices, count);
+    IndexRangeEntry &entry =
+        c.index_ranges[metal_mixed_hash(buffer.content_serial, offset ^ (uint64_t)count << 32) % k_index_range_entries];
+    if (entry.serial != buffer.content_serial || entry.offset != offset || entry.count != count)
+        entry = {buffer.content_serial, offset, count, metal_index_range(indices, count)};
+    return entry.range;
+}
+
+uint32_t indexed_vertex_end(MetalCommandState &c, uint32_t count, uint32_t first_index, int32_t vertex_offset)
+{
+    const NSUInteger offset = c.index_offset + (NSUInteger)first_index * sizeof(uint32_t);
+    if (!c.index_source || !c.index_source->contents || offset % sizeof(uint32_t) != 0 ||
+        c.index_type != MTLIndexTypeUInt32 || offset + (NSUInteger)count * sizeof(uint32_t) > c.index_buffer.length)
+        return 0;
+    const MTLPrimitiveType primitive = c.graphics.pipeline->primitive;
+    const bool is_strip = primitive == MTLPrimitiveTypeTriangleStrip || primitive == MTLPrimitiveTypeLineStrip;
+    return metal_vertex_end(index_range(c, offset, count), vertex_offset, is_strip);
+}
+
 void op_cmd_draw(s_gpu_backend *gpu, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex,
                  uint32_t first_instance)
 {
@@ -1664,12 +1896,15 @@ void op_cmd_draw(s_gpu_backend *gpu, uint32_t vertex_count, uint32_t instance_co
         c.draws_skipped++; // patches come from a factor (index) buffer: cmd_draw_indexed
         return;
     }
+    if (needs_vertex_end(c) && first_vertex <= UINT32_MAX - vertex_count)
+        c.vertex_input.vertex_end = first_vertex + vertex_count;
     id<MTLRenderCommandEncoder> encoder = vertex_count != 0 && instance_count != 0 ? render_encoder(b, c) : nil;
     if (encoder == nil || vertex_count == 0 || instance_count == 0 || !prepare_draw(b, c, encoder)) {
         c.draws_skipped++;
         return;
     }
     c.draws++;
+    metal_note_shader_work(b, c.graphics.pipeline->hashes[1]);
     if (g_debug_label > 0 && g_debug_text.size() < 2000) {
         char t[80]; snprintf(t, sizeof(t), "[%llx/%llx n%u i%u]", (unsigned long long)c.graphics.pipeline->hashes[0] & 0xffff,
                              (unsigned long long)c.graphics.pipeline->hashes[1], vertex_count, instance_count);
@@ -1689,6 +1924,8 @@ void op_cmd_draw_indexed(s_gpu_backend *gpu, uint32_t index_count, uint32_t inst
             draw_patches(b, c, index_count, instance_count, first_index, first_instance);
         return;
     }
+    if (needs_vertex_end(c) && c.index_buffer != nil)
+        c.vertex_input.vertex_end = indexed_vertex_end(c, index_count, first_index, vertex_offset);
     id<MTLRenderCommandEncoder> encoder =
         index_count != 0 && instance_count != 0 && c.index_buffer != nil ? render_encoder(b, c) : nil;
     if (encoder == nil || index_count == 0 || instance_count == 0 || c.index_buffer == nil ||
@@ -1697,6 +1934,7 @@ void op_cmd_draw_indexed(s_gpu_backend *gpu, uint32_t index_count, uint32_t inst
         return;
     }
     c.draws++;
+    metal_note_shader_work(b, c.graphics.pipeline->hashes[1]);
     const uint32_t size = c.index_type == MTLIndexTypeUInt32 ? 4u : 2u;
     if (g_debug_label > 0 && g_debug_text.size() < 2000) {
         char t[80]; snprintf(t, sizeof(t), "[%llx/%llx x%u i%u]", (unsigned long long)c.graphics.pipeline->hashes[0] & 0xffff,
@@ -1767,6 +2005,7 @@ void dispatch_groups(s_gpu_backend *gpu, uint32_t groups_x, uint32_t groups_y, u
             g->resident_version = g->version;
         }
     c.dispatches++;
+    metal_note_shader_work(b, p->hashes[0]);
     [encoder dispatchThreadgroups:MTLSizeMake(groups_x, groups_y, groups_z)
             threadsPerThreadgroup:MTLSizeMake(p->threads, 1, 1)];
     // An export batch publishes one fence when the encoder closes.
@@ -1895,6 +2134,7 @@ void metal_commands_frame_begin(MetalBackend &b, uint32_t slot)
     c.graphics.groups[0] = c.graphics.groups[1] = nullptr;
     c.compute.groups[0] = c.compute.groups[1] = nullptr;
     c.index_buffer = nil;
+    c.index_source = nullptr;
     c.fence_pending = 0;
     residency_commit(b, c);
 }
@@ -1993,6 +2233,11 @@ void metal_commands_frame_end(MetalBackend &b, uint32_t)
         metal_log(b, "metal: frame %llu: %u tessellated draws, %u patches, %u passes resumed for their factors",
                   (unsigned long long)b.timings.frames + 1, c.tess_draws, c.tess_patches, c.tess_resumed);
     if (b.stats_log && (b.timings.frames + 1) % 120 == 0)
+        metal_log(b, "metal: frame %llu: vertex fetch: %u native draws, %u fixed, %u generic",
+                  (unsigned long long)b.timings.frames + 1, c.draws_native, c.draws_fixed,
+                  c.draws - c.draws_native - c.draws_fixed);
+    c.draws_native = c.draws_fixed = 0;
+    if (b.stats_log && (b.timings.frames + 1) % 120 == 0)
         metal_log(b, "metal: %u export batches, %u intra-batch barriers", c.export_batches, c.export_barriers);
     c.export_batches = c.export_barriers = 0;
     c.passes = c.passes_skipped = c.draws = c.draws_skipped = c.dispatches = c.blits = 0;
@@ -2058,7 +2303,10 @@ void metal_commands_fill_ops(s_gpu_backend_ops &o)
     o.cmd_bind_vertex_buffer = op_cmd_bind_vertex_buffer;
     o.cmd_bind_index_buffer = op_cmd_bind_index_buffer;
     o.cmd_xenos_bind_memory = op_cmd_xenos_bind_memory;
+    o.cmd_xenos_vertex_input = op_cmd_xenos_vertex_input;
     o.cmd_draw = op_cmd_draw;
+    o.loads_color_inside_pass = op_loads_color_inside_pass;
+    o.cmd_begin_rendering_with_load = op_cmd_begin_rendering_with_load;
     o.cmd_draw_indexed = op_cmd_draw_indexed;
     o.cmd_dispatch = op_cmd_dispatch;
     o.cmd_memory_barrier = op_cmd_memory_barrier;

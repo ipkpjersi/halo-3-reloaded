@@ -416,6 +416,12 @@ id<MTLSamplerState> metal_sampler_state(const MetalBackend &b, gpu_sampler sampl
     return e != nullptr ? e->sampler : nil;
 }
 
+uint64_t next_content_serial()
+{
+    static std::atomic<uint64_t> s_serial{0};
+    return s_serial.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
 namespace {
 
 gpu_view view_handle(uint64_t handle) { return (gpu_view)(uintptr_t)handle; }
@@ -453,6 +459,7 @@ s_gpu_buffer *op_buffer_create(s_gpu_backend *gpu, uint32_t size, uint32_t usage
         delete out;
         return nullptr;
     }
+    out->content_serial = next_content_serial();
     __atomic_fetch_add(&b.stats.memory_allocations, 1u, __ATOMIC_RELAXED);
     return reinterpret_cast<s_gpu_buffer *>(out);
 }
@@ -484,9 +491,10 @@ gpu_result transfer(s_gpu_backend *gpu, s_gpu_buffer *buffer, uint32_t offset, v
         return k_gpu_error;
     }
     uint8_t *mapped = (uint8_t *)b->contents + offset;
-    if (upload)
+    if (upload) {
         memcpy(mapped, data, size);
-    else
+        b->content_serial = next_content_serial();
+    } else
         memcpy(data, mapped, size);
     return k_gpu_ok;
 }

@@ -1043,6 +1043,10 @@ extern "C" {
 unsigned char g_rasterizer_in_ui_shell;
 }
 
+#if defined(HALO3_64BIT) && (!defined(_XBOX) || defined(__clang__))
+extern "C" int __cdecl port_d3d_single_tile_menu();
+#endif
+
 // @address 0x157500 ?update_tiling_configuration@c_rasterizer@@CAXXZ
 void c_rasterizer::update_tiling_configuration()
 {
@@ -1054,7 +1058,11 @@ void c_rasterizer::update_tiling_configuration()
         configuration_changed = true;
     }
     long configuration = c_rasterizer::g_tiling_configuration_debug;
+#if defined(HALO3_64BIT) && (!defined(_XBOX) || defined(__clang__))
+    if (g_rasterizer_in_ui_shell && !port_d3d_single_tile_menu())
+#else
     if (g_rasterizer_in_ui_shell)
+#endif
         configuration = _tiling_config_1152x640_4xmsaa_4_tiles;
     if (c_rasterizer::g_tiling_configuration != configuration)
     {
