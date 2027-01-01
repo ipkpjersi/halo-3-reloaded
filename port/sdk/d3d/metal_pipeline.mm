@@ -3,7 +3,7 @@
 // universal Xenos layout, render / compute pipeline states from s_gpu_graphics_state (cached by what Metal bakes into
 // them), the argument buffer layout of every function (metal_bind.h) and an MTLBinaryArchive pipeline cache.
 //
-// Performance: Metal prewarms recorded keys and optional portable seeds. Unseen keys build on demand. A render pipeline
+// Performance: Metal prewarms recorded keys and portable menu pipelines. Unseen keys build on demand. A render pipeline
 // state is shared by every s_gpu_graphics_state that differs only in what an encoder sets (depth / stencil / cull /
 // bias / stencil reference / blend constants).
 //   - No compile on the draw thread: MSL libraries, function specializations and render pipeline states are built by
@@ -124,7 +124,7 @@ struct MetalPipelineState {
     // pipeline jobs and the workers (lock)
     std::unordered_map<PsoKey, PsoJob *, PsoKeyHash, PsoKeyEqual> jobs;
     std::unordered_map<const struct MetalPipeline *, PsoJob *> pending; // pipelines waiting for their job
-    std::deque<PsoJob *> urgent_queue, prewarm_queue;
+    std::deque<PsoJob *> urgent_queue, prewarm_queue, library_queue;
     uint32_t workers = 0, worker_limit = 3;
     uint32_t demand_outstanding = 0;    // urgent jobs not yet finished
     uint64_t demand_started_ns = 0;     // when demand_outstanding last left 0
@@ -1611,7 +1611,7 @@ void run_job(MetalBackend &b, PsoJob &job)
                   (double)(now - s.prewarm_started_ns) * 1e-6);
 }
 
-// A worker: runs urgent jobs first, then the prewarm, until both queues are empty.
+// Menu pipelines can arrive after the archive scan. Leave speculative vertex libraries until last.
 void worker_loop(MetalBackend &b)
 {
     MetalPipelineState &s = *b.pipeline_state;
@@ -1619,7 +1619,8 @@ void worker_loop(MetalBackend &b)
         os_unfair_lock_lock(&s.lock);
         PsoJob *job = nullptr;
         if (!s.prewarm_cancel.load()) {
-            std::deque<PsoJob *> &q = !s.urgent_queue.empty() ? s.urgent_queue : s.prewarm_queue;
+            auto &q = !s.urgent_queue.empty() ? s.urgent_queue :
+                      !s.prewarm_queue.empty() ? s.prewarm_queue : s.library_queue;
             if (!q.empty()) {
                 job = q.front();
                 q.pop_front();
@@ -1669,6 +1670,8 @@ PsoJob *job_for(MetalBackend &b, MetalPipelineState &s, const PsoKey &key, Metal
             if (s.demand_outstanding++ == 0)
                 s.demand_started_ns = job->queued_ns;
             s.urgent_queue.push_back(job);
+        } else if (key.topology_class == k_module_key) {
+            s.library_queue.push_back(job);
         } else {
             s.prewarm_queue.push_back(job);
         }

@@ -84,6 +84,12 @@ within each viewport before the HUD is drawn. Off keeps the original look. FXAA 
 in high-contrast foliage but can soften fine detail. These modes do not change the saved frame cap.
 Keep generated libraries and caches private and out of source control.
 
+To test the handoff from the opening movie, run
+`HALO3_TEST_MENU_STARTUP=1 python3 port/build/macos/test_metal.py MetalMenuStartupTest` after `prepare`.
+It starts offline with a temporary cold Metal cache, presses A during the intro and checks how long
+menu draws wait for compilation. The game normally prepares the first 96 portable pipeline entries
+during startup. `HALO3_METAL_SEED=0` disables those entries for comparison and `1` requests the full list.
+
 ### Manual build with fallback
 
 Follow the build prerequisites above and keep the usual MoltenVK library and shader pack for fallback.
