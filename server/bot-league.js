@@ -276,6 +276,22 @@ function refreshBank(context, root, folder, now) {
     return true;
 }
 
+// Only the offline scorer may wait here. A Windows reader can briefly block
+// replacement of stats.json between two games finishing together. Retry the
+// file writes with the already calculated ratings, never the game itself.
+function retryLocalWrite(write) {
+    for (let attempt = 0; ; ++attempt) {
+        try {
+            return write();
+        } catch (e) {
+            if (process.platform !== 'win32' || attempt >= 12 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code))
+                throw e;
+            const delay = Math.min(10 * 2 ** attempt, 500);
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+        }
+    }
+}
+
 // The Windows worker keeps each original result. The local standings are
 // provisional. Only game results travel to the service, never local totals.
 function bank(context, root, result, now = Date.now()) {
@@ -293,13 +309,13 @@ function bank(context, root, result, now = Date.now()) {
                 throw Error('Conflicting saved scoreboards');
         } else {
             const tmp = file + '.tmp';
-            fs.writeFileSync(tmp, JSON.stringify(result), { mode: 0o600, flush: true });
-            fs.renameSync(tmp, file);
+            retryLocalWrite(() => fs.writeFileSync(tmp, JSON.stringify(result), { mode: 0o600, flush: true }));
+            retryLocalWrite(() => fs.renameSync(tmp, file));
         }
         if (apply(result, now, context, true) === 'busy')
             throw Error('Unexpected active match in local standings');
     }
-    if (refreshed || result) context.flush();
+    if (refreshed || result) retryLocalWrite(() => context.flush());
     const files = new Set(fs.readdirSync(folder));
     return nextJob(now, id => files.has(id + '.json'));
 }

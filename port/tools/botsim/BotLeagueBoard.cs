@@ -72,9 +72,12 @@ internal sealed class BotStandings
         if (stamp == modified && now.Date == day && !Unavailable) return;
         var stats = new Dictionary<string, Dictionary<string, object>>();
         if (File.Exists(file)) {
+            // Release the standings file before parsing all 1,000 profiles.
+            string text;
             using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (var reader = new StreamReader(stream))
-                stats = json.Deserialize<Dictionary<string, Dictionary<string, object>>>(reader.ReadToEnd());
+                text = reader.ReadToEnd();
+            stats = json.Deserialize<Dictionary<string, Dictionary<string, object>>>(text);
             if (stats == null) throw new InvalidDataException("Missing standings");
         }
         string prefix = (now.Date - new DateTime(1970, 1, 1)).Days.ToString(CultureInfo.InvariantCulture) + "-";
