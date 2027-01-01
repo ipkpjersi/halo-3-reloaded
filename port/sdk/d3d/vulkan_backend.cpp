@@ -7870,11 +7870,28 @@ extern "C" uint32_t vulkan_cmd_fxaa(s_vulkan_backend *backend, s_vulkan_image *s
     return backend->image_passes[pass].failed == 0 ? 1u : 0u;
 }
 
-extern "C" uint32_t vulkan_cmd_smaa(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *edges,
-                                    s_vulkan_image *weights, s_vulkan_image *destination, s_vulkan_buffer *parameters,
-                                    uint32_t parameters_offset, uint32_t width, uint32_t height)
+extern "C" uint32_t vulkan_cmd_smaa_weights(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *edges,
+                                            s_vulkan_image *weights, s_vulkan_buffer *parameters,
+                                            uint32_t parameters_offset, uint32_t width, uint32_t height)
 {
-    if (source == 0 || edges == 0 || weights == 0 || destination == 0 || parameters == 0 ||
+    if (source == 0 || edges == 0 || weights == 0 || parameters == 0)
+        return 0;
+    image_pass(backend, "vulkan_cmd_smaa_edge", k_vulkan_image_pass_smaa_edge, k_aa_smaa_edge_spirv,
+               sizeof(k_aa_smaa_edge_spirv), source, edges, parameters, parameters_offset, k_vulkan_aa_parameters_size,
+               width, height);
+    if (backend->image_passes[k_vulkan_image_pass_smaa_edge].failed != 0)
+        return 0;
+    image_pass(backend, "vulkan_cmd_smaa_weight", k_vulkan_image_pass_smaa_weight, k_aa_smaa_weight_spirv,
+               sizeof(k_aa_smaa_weight_spirv), edges, weights, parameters, parameters_offset,
+               k_vulkan_aa_parameters_size, width, height);
+    return backend->image_passes[k_vulkan_image_pass_smaa_weight].failed == 0 ? 1u : 0u;
+}
+
+extern "C" uint32_t vulkan_cmd_smaa_blend(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *weights,
+                                          s_vulkan_image *destination, s_vulkan_buffer *parameters,
+                                          uint32_t parameters_offset, uint32_t width, uint32_t height)
+{
+    if (source == 0 || weights == 0 || destination == 0 || parameters == 0 ||
         (destination->desc.usage & VK_IMAGE_USAGE_STORAGE_BIT) == 0)
         return 0;
     uint32_t blend_pass;
@@ -7891,16 +7908,6 @@ extern "C" uint32_t vulkan_cmd_smaa(s_vulkan_backend *backend, s_vulkan_image *s
     } else {
         return 0;
     }
-    image_pass(backend, "vulkan_cmd_smaa_edge", k_vulkan_image_pass_smaa_edge, k_aa_smaa_edge_spirv,
-               sizeof(k_aa_smaa_edge_spirv), source, edges, parameters, parameters_offset, k_vulkan_aa_parameters_size,
-               width, height);
-    if (backend->image_passes[k_vulkan_image_pass_smaa_edge].failed != 0)
-        return 0;
-    image_pass(backend, "vulkan_cmd_smaa_weight", k_vulkan_image_pass_smaa_weight, k_aa_smaa_weight_spirv,
-               sizeof(k_aa_smaa_weight_spirv), edges, weights, parameters, parameters_offset,
-               k_vulkan_aa_parameters_size, width, height);
-    if (backend->image_passes[k_vulkan_image_pass_smaa_weight].failed != 0)
-        return 0;
     image_pass2(backend, "vulkan_cmd_smaa_blend", blend_pass, blend_spirv, blend_spirv_size, source, weights,
                 destination, parameters, parameters_offset, k_vulkan_aa_parameters_size, width, height);
     return backend->image_passes[blend_pass].failed == 0 ? 1u : 0u;

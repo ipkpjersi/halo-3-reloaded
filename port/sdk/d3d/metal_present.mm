@@ -1566,22 +1566,23 @@ extern "C" uint32_t metal_cmd_antialias(s_gpu_backend *gpu, s_gpu_image *source,
                               uint32_t offset, uint32_t width, uint32_t height)
 {
     MetalBackend &b = metal(gpu);
-    const char *name = edges ? "SMAA" : "FXAA";
-    if (!source || !destination || !buffer_range(b, name, params, offset, 16))
+    const char *name = weights ? "SMAA" : "FXAA";
+    if (!source || (!destination && !(edges && weights)) || !buffer_range(b, name, params, offset, 32))
         return 0;
     id<MTLBuffer> buffer = metal_buffer(params)->buffer;
     id<MTLTexture> src = pass_source(b, name, metal_image(source));
-    id<MTLTexture> dst = pass_destination(b, name, metal_image(destination));
-    if (!edges)
-        return run_kernel(b, name, k_kernel_fxaa, src, dst, nil, buffer, offset, width, height);
-    if (!weights)
-        return 0;
-    id<MTLTexture> e = pass_destination(b, name, metal_image(edges));
-    id<MTLTexture> w = pass_destination(b, name, metal_image(weights));
     // Helper dispatches share a serial encoder. Each step reads the previous step's output.
-    return run_kernel(b, name, k_kernel_smaa_edge, src, e, nil, buffer, offset, width, height) &&
-           run_kernel(b, name, k_kernel_smaa_weight, e, w, nil, buffer, offset, width, height) &&
-           run_kernel(b, name, k_kernel_smaa_blend, src, dst, w, buffer, offset, width, height);
+    if (edges) {
+        id<MTLTexture> e = pass_destination(b, name, metal_image(edges));
+        id<MTLTexture> w = pass_destination(b, name, metal_image(weights));
+        return run_kernel(b, name, k_kernel_smaa_edge, src, e, nil, buffer, offset, width, height) &&
+               run_kernel(b, name, k_kernel_smaa_weight, e, w, nil, buffer, offset, width, height);
+    }
+    id<MTLTexture> dst = pass_destination(b, name, metal_image(destination));
+    if (!weights)
+        return run_kernel(b, name, k_kernel_fxaa, src, dst, nil, buffer, offset, width, height);
+    id<MTLTexture> w = pass_destination(b, name, metal_image(weights));
+    return run_kernel(b, name, k_kernel_smaa_blend, src, dst, w, buffer, offset, width, height);
 }
 
 void metal_present_fill_ops(s_gpu_backend_ops &o)

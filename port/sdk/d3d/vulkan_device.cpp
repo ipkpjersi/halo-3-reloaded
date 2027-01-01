@@ -20295,34 +20295,47 @@ void PORT_MS_ABI port_vk_apply_antialiasing(int x0, int y0, int x1, int y1)
         materialize_pending_7e3_for_owner(target);
     end_pass();
 
+    // a float target holds linear light times 2^its exponent bias: the shaders work on shares of white
+    const bool linear_light = target->host_format == k_gpu_format_r16g16b16a16_sfloat;
+    auto pow2 = [](int32_t exponent) -> float {
+        const uint32_t bits = (uint32_t)(127 + (exponent < -32 ? -32 : exponent > 31 ? 31 : exponent)) << 23;
+        float value = 1.0f;
+        memcpy(&value, &bits, 4);
+        return value;
+    };
+
+    uint32_t aa_offset = 0;
+    bool aa_ready = false;
     if (run_aa) {
-        uint32_t params_offset = 0;
-        int32_t *params = (int32_t *)ring_alloc(16u, 256u, &params_offset);
+        struct s_aa_params {
+            int32_t rect[4];
+            float light[4];
+        } *params = (s_aa_params *)ring_alloc(sizeof(s_aa_params), 256u, &aa_offset);
         if (params != 0) {
-            params[0] = rx0;
-            params[1] = ry0;
-            params[2] = rw;
-            params[3] = rh;
-            bool ok = false;
+            params->rect[0] = rx0;
+            params->rect[1] = ry0;
+            params->rect[2] = rw;
+            params->rect[3] = rh;
+            params->light[0] = linear_light ? pow2(-target->color_exp_bias) : 0.0f;
+            params->light[1] = params->light[2] = params->light[3] = 0.0f;
+            aa_ready = true;
+        }
+        // SMAA finds the edges before the sharpening, whose dark and bright rims would hide their steps
+        if (aa_ready && aa_mode == 2u) {
 #if defined(HALO3_NATIVE_METAL)
-            if (using_native_metal()) {
-                ok = metal_cmd_antialias(g_gpu, target->image, dst, edges, weights, ring_buffer(), params_offset,
-                                         (uint32_t)rw, (uint32_t)rh);
-            } else
+            if (using_native_metal())
+                aa_ready = metal_cmd_antialias(g_gpu, target->image, 0, edges, weights, ring_buffer(), aa_offset,
+                                               (uint32_t)rw, (uint32_t)rh) != 0;
+            else
 #endif
-            if (aa_mode == 1u) {
-                ok = gpu_fp_fxaa(g_vk, target->image, dst, ring_buffer(), params_offset, (uint32_t)rw, (uint32_t)rh);
-            } else if (aa_mode == 2u) {
-                ok = gpu_fp_smaa(g_vk, target->image, edges, weights, dst, ring_buffer(), params_offset, (uint32_t)rw,
-                                 (uint32_t)rh);
-            }
-            if (ok)
-                commit_pass(dst);
+                aa_ready = gpu_fp_smaa_weights(g_vk, target->image, edges, weights, ring_buffer(), aa_offset,
+                                               (uint32_t)rw, (uint32_t)rh);
         }
     }
 
+    // Sharpening comes before the smoothing: after it, it would bring the steps back.
     if (run_cas) {
-        s_gpu_image *cas_dst = g_aa_scratch.image;
+        s_gpu_image *cas_dst = dst;
         if (cas_dst != 0 && cas_dst != target->image) {
             uint32_t cas_offset = 0;
             struct s_cas_params {
@@ -20335,14 +20348,6 @@ void PORT_MS_ABI port_vk_apply_antialiasing(int x0, int y0, int x1, int y1)
                 cas_params->rect[2] = rw;
                 cas_params->rect[3] = rh;
                 cas_params->params[0] = cas_mode == 3u ? 0.95f : cas_mode == 2u ? 0.60f : 0.25f;
-                // a float target holds linear light times 2^its exponent bias: the shader works on shares of white
-                const bool linear_light = target->host_format == k_gpu_format_r16g16b16a16_sfloat;
-                auto pow2 = [](int32_t exponent) -> float {
-                    const uint32_t bits = (uint32_t)(127 + (exponent < -32 ? -32 : exponent > 31 ? 31 : exponent)) << 23;
-                    float value = 1.0f;
-                    memcpy(&value, &bits, 4);
-                    return value;
-                };
                 cas_params->params[1] = linear_light ? pow2(-target->color_exp_bias) : 0.0f;
                 cas_params->params[2] = linear_light ? pow2(target->color_exp_bias) : 0.0f;
                 cas_params->params[3] = 0.0f;
@@ -20350,6 +20355,25 @@ void PORT_MS_ABI port_vk_apply_antialiasing(int x0, int y0, int x1, int y1)
                     commit_pass(cas_dst);
             }
         }
+    }
+
+    if (aa_ready) {
+        // sharpening may have taken dst as the target's backing
+        s_gpu_image *aa_dst = g_aa_scratch.image;
+        bool ok = false;
+#if defined(HALO3_NATIVE_METAL)
+        if (using_native_metal())
+            ok = metal_cmd_antialias(g_gpu, target->image, aa_dst, 0, weights, ring_buffer(), aa_offset, (uint32_t)rw,
+                                     (uint32_t)rh) != 0;
+        else
+#endif
+        if (aa_mode == 1u)
+            ok = gpu_fp_fxaa(g_vk, target->image, aa_dst, ring_buffer(), aa_offset, (uint32_t)rw, (uint32_t)rh);
+        else if (aa_mode == 2u)
+            ok = gpu_fp_smaa_blend(g_vk, target->image, weights, aa_dst, ring_buffer(), aa_offset, (uint32_t)rw,
+                                   (uint32_t)rh);
+        if (ok)
+            commit_pass(aa_dst);
     }
 }
 
