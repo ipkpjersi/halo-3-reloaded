@@ -53,7 +53,7 @@
 #include "cseries/crt_xdk.h"
 #include "multithreading/synchronization_types.h"
 #include "game/game.h"
-#if defined(PORT_MACOS)
+#if (!defined(_XBOX) || defined(__clang__)) && (defined(PORT_MACOS) || defined(PORT_ANDROID))
 #include "game/game_simulation_types.h"
 #endif
 #include "interface/gui_screens/scoreboard/gui_screen_scoreboard.h"
@@ -185,7 +185,7 @@ struct s_window_manager_static_render_data
     s_depth_sorted_render_widget render_list[384];
     long current_count;
 };
-#if defined(PORT_MACOS)
+#if (!defined(_XBOX) || defined(__clang__)) && (defined(PORT_MACOS) || defined(PORT_ANDROID))
 // The font cache lock, but able to give up instead of waiting.
 class window_manager_render_font_cache_lock
 {
@@ -2178,7 +2178,7 @@ void c_window_manager::update(unsigned long current_ui_milliseconds)
             s_last_ui_render_height = cur_ui_h;
         }
 #endif
-#if defined(PORT_MACOS)
+#if (!defined(_XBOX) || defined(__clang__)) && (defined(PORT_MACOS) || defined(PORT_ANDROID))
         const game_options &options = tls_game_globals()->options;
         const bool wait_for_fonts = options.game_mode != 1 || options.game_playback != 0 ||
             (options.game_simulation != _game_simulation_synchronous_client &&
@@ -2188,8 +2188,8 @@ void c_window_manager::update(unsigned long current_ui_milliseconds)
         {
             for (long screen_index = 0; screen_index < screenCount(screen_stacks, (e_window_index)window_index); screen_index++)
             {
-#if defined(PORT_MACOS)
-                // Metal pipeline compilation can hold the font cache through a texture lock.
+#if (!defined(_XBOX) || defined(__clang__)) && (defined(PORT_MACOS) || defined(PORT_ANDROID))
+                // Pipeline compilation can hold the font cache through a texture lock.
                 // Keep the previous widget render data until the next game frame can refresh it.
                 window_manager_render_font_cache_lock font_lock(wait_for_fonts);
                 if (!font_lock.acquired())

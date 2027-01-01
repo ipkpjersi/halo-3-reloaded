@@ -72,6 +72,8 @@
 
 <!-- standalone-downloads:end -->
 
+**Android Preview** for beta.19 targets ARM64 devices running Android 9 or later with Vulkan 1.1 or newer. [Set up the Android APK](port/packaging/android/README.md).
+
 > **Back up your saves before switching versions.** Loading a beta checkpoint in an older release can overwrite your progress.
 
 ## Get playing

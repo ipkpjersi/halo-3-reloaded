@@ -45,6 +45,18 @@ void port_gpu_monitor_destroy(s_port_gpu_monitor *monitor)
 void port_gpu_monitor_lock(s_port_gpu_monitor *monitor) { pthread_mutex_lock(&monitor->mutex); }
 void port_gpu_monitor_unlock(s_port_gpu_monitor *monitor) { pthread_mutex_unlock(&monitor->mutex); }
 void port_gpu_monitor_wait(s_port_gpu_monitor *monitor) { pthread_cond_wait(&monitor->condition, &monitor->mutex); }
+#ifdef __ANDROID__
+// Android's monotonic wait uses an absolute deadline, unlike the relative Darwin wait.
+void port_gpu_monitor_wait_for(s_port_gpu_monitor *monitor, unsigned int milliseconds)
+{
+    struct timespec deadline;
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    deadline.tv_nsec += (long)(milliseconds % 1000u) * 1000000L;
+    deadline.tv_sec += milliseconds / 1000u + deadline.tv_nsec / 1000000000L;
+    deadline.tv_nsec %= 1000000000L;
+    pthread_cond_timedwait_monotonic_np(&monitor->condition, &monitor->mutex, &deadline);
+}
+#endif
 void port_gpu_monitor_broadcast(s_port_gpu_monitor *monitor) { pthread_cond_broadcast(&monitor->condition); }
 
 struct s_thread_start {

@@ -222,6 +222,7 @@ static void null_close(void) {}
 
 static void open_null(port_audio_sink *sink, unsigned channels)
 {
+    *sink = (port_audio_sink){0};
     sink->name = "null";
     sink->channels = channels;
     sink->exact = 0;
@@ -304,6 +305,7 @@ static int open_wav(port_audio_sink *sink, const char *path, unsigned channels, 
         return 0;
     }
     g_wav_data_bytes = 0;
+    *sink = (port_audio_sink){0};
     sink->name = realtime ? "wavrt" : "wav";
     sink->channels = channels;
     sink->exact = !realtime;
@@ -340,8 +342,18 @@ static void drain_main(void)
             continue;
         }
         // a device (or the clock) takes a chunk every 5.3 ms whether or not the engine kept up
-        ring_read(buffer, CHUNK_FRAMES, 1);
-        if (!g_sink.write(buffer, CHUNK_FRAMES)) {
+        unsigned frames = CHUNK_FRAMES;
+#ifdef __ANDROID__
+        if (g_sink.buffered) {
+            frames = ring_read(buffer, CHUNK_FRAMES, 0);
+            if (!frames) {
+                port_audio_host_sleep_us(500);
+                continue;
+            }
+        } else
+#endif
+            ring_read(buffer, CHUNK_FRAMES, 1);
+        if (!g_sink.write(buffer, frames)) {
             if (port_audio_stop_requested())
                 break;
             g_sink.close();

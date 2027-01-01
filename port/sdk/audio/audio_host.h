@@ -9,6 +9,10 @@ typedef struct port_audio_sink {
     const char *name;
     unsigned channels;
     int exact;
+#ifdef __ANDROID__
+    // AAudio buffers the mixer output and fills underruns in its own callback.
+    int buffered;
+#endif
     int (*write)(const float *frames, unsigned count);
     void (*close)(void);
 } port_audio_sink;

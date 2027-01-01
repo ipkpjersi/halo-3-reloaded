@@ -13,7 +13,7 @@
 #define HALO3_64BIT 1
 #endif
 
-#if (defined(__x86_64__) && !defined(_WIN32)) || defined(PORT_MACOS_ARM64)
+#if (defined(__x86_64__) && !defined(_WIN32)) || defined(PORT_MACOS_ARM64) || (defined(__ANDROID__) && defined(__aarch64__))
 // z_inflate* live in halo3_sdk (Win64 ms_abi, LLP64 where uLong is 32-bit); match its z_stream layout and ABI.
 extern "C" {
 #define ZLIB_VERSION "1.1.4"

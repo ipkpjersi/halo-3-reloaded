@@ -486,7 +486,7 @@ void c_water_renderer::ripple_update()
     D3DDevice_SetRenderState_ColorWriteEnable(g_rasterizer_device, 15);
 
     if (!g_water_ripple_update_buffer_address) {
-#if (!defined(_XBOX) || defined(__clang__)) && defined(PORT_MACOS_ARM64)
+#if (!defined(_XBOX) || defined(__clang__)) && (defined(PORT_MACOS_ARM64) || defined(PORT_ANDROID))
         g_water_ripple_update_buffer_address = pointer_from_address(g_water_ripple_globals.vertex_buffer.get_d3d_buffer()->Format[0] & ~3u);
 #else
         g_water_ripple_update_buffer_address = c_rasterizer_vertex_buffer_factory_interface::write_lock(&g_water_ripple_globals.vertex_buffer);
@@ -1558,7 +1558,7 @@ extern "C" void water_renderer_ripple_add(unsigned long valid_event_count)
     {
         g_water_ripple_event_counts[buffer_index] = ripple_count;
         c_rasterizer_vertex_buffer *destination_buffer = &g_new_ripple_buffer[buffer_index];
-#if (!defined(_XBOX) || defined(__clang__)) && defined(PORT_MACOS_ARM64)
+#if (!defined(_XBOX) || defined(__clang__)) && (defined(PORT_MACOS_ARM64) || defined(PORT_ANDROID))
         // Only the stream address is needed. Locking the previous GPU export waits for an entire
         // frame and copies its particles to the CPU, which never reads them.
         void *address = pointer_from_address(destination_buffer->get_d3d_buffer()->Format[0] & ~3u);
@@ -1597,7 +1597,7 @@ extern "C" void water_renderer_ripple_add(unsigned long valid_event_count)
 
     if (!g_water_ripple_append_buffer_address)
     {
-#if (!defined(_XBOX) || defined(__clang__)) && defined(PORT_MACOS_ARM64)
+#if (!defined(_XBOX) || defined(__clang__)) && (defined(PORT_MACOS_ARM64) || defined(PORT_ANDROID))
         g_water_ripple_append_buffer_address = pointer_from_address(g_water_ripple_globals.vertex_buffer.get_d3d_buffer()->Format[0] & ~3u);
 #else
         g_water_ripple_append_buffer_address = c_rasterizer_vertex_buffer_factory_interface::write_lock(&g_water_ripple_globals.vertex_buffer);
@@ -1630,9 +1630,9 @@ extern "C" void water_renderer_ripple_add(unsigned long valid_event_count)
         D3DDevice_EndExport(device, 0, g_water_ripple_globals.vertex_buffer.get_d3d_buffer(), 0);
         WATER_RIPPLE_WRITE_INDEX = (new_ripple_count + WATER_RIPPLE_WRITE_INDEX) % 2048;
     }
-    // On Apple silicon, keep the CPU upload in slot 1 and the GPU destination in slot 0.
+    // On Apple silicon and Android, keep the CPU upload in slot 1 and the GPU destination in slot 0.
     // Each event batch replaces all active entries before they are appended to the ripple ring.
-#if !defined(PORT_MACOS_ARM64) || (defined(_XBOX) && !defined(__clang__))
+#if (!defined(PORT_MACOS_ARM64) && !defined(PORT_ANDROID)) || (defined(_XBOX) && !defined(__clang__))
     WATER_RIPPLE_BUFFER_INDEX = !WATER_RIPPLE_BUFFER_INDEX;
 #endif
 }

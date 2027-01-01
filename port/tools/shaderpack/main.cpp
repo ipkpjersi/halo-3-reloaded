@@ -200,7 +200,7 @@ int tool_main(Slice<Str> argv) {
         ok = ok && map_read_microcode(&m, &mc);
         if (!ok && !source->optional) tool_exit(2);
         if (ok) map_count++;
-        m.b.free_all(); // everything kept is cloned
+        map_close(&m); // everything kept is cloned
         temp_reset();
     }
     const char *tag = opts.xenos ? "--xenos" : "--dxil";
@@ -250,10 +250,14 @@ Str tool_version(Str tool) {
     return str_concat(r.out, r.err_text);
 }
 
-Slice<u8> compress9(Slice<u8> data) {
+Slice<u8> compress_module(Slice<u8> data, int level) {
     unsigned long bound = compressBound((unsigned long)data.len);
     u8 *out = (u8 *)mem_alloc(bound ? bound : 1);
     unsigned long out_len = bound;
-    if (compress2(out, &out_len, data.data, (unsigned long)data.len, 9) != 0) fail("zlib compress2 failed");
+    if (compress2(out, &out_len, data.data, (unsigned long)data.len, level) != 0) fail("zlib compress2 failed");
+#ifdef __ANDROID__
+    // Thousands of modules remain live until the final pack is written.
+    out = (u8 *)mem_realloc(out, out_len);
+#endif
     return Slice<u8>{out, (isize)out_len};
 }

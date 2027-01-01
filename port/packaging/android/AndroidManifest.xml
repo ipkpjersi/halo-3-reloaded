@@ -1,0 +1,21 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.madebyjordan.halo3reloaded">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00401000" android:required="true" />
+    <application android:label="Halo 3 Reloaded" android:icon="@mipmap/halo3" android:appCategory="game"
+        android:debuggable="false" android:allowBackup="false" android:extractNativeLibs="true" android:hasCode="true"
+        android:usesCleartextTraffic="false" android:theme="@style/LauncherTheme">
+        <activity android:name=".Halo3LauncherActivity" android:exported="true" android:launchMode="singleTop" android:alwaysRetainTaskState="true"
+            android:configChanges="keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".Halo3GameActivity" android:exported="false" android:process=":game" android:launchMode="singleTop"
+            android:screenOrientation="sensorLandscape" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <meta-data android:name="android.app.lib_name" android:value="halo3" />
+        </activity>
+    </application>
+</manifest>
