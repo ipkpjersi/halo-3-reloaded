@@ -112,8 +112,29 @@ try {
     const local = { ...ctx, matches: new Map(), stats: new Map(), flush() {} };
     const result = { ...first, finishedAt: now };
     assert.deepEqual(bank(local, root, null, now).job, jobs[0]);
+    // A Windows reader can lock stats.json after the scoreboard is archived.
+    // Retrying the save must not rate the same game again.
+    const locks = process.platform === 'win32' ? ['EPERM', 'EBUSY', 'EACCES'] : [];
+    let writes = 0, ratings = 0;
+    const busy = { ...local, rateCounted(players, rules) {
+        ++ratings;
+        return local.rateCounted(players, rules);
+    }, flush() {
+        const code = locks[writes++];
+        if (code) throw Object.assign(Error('stats.json locked'), { code });
+    } };
+    assert.deepEqual(bank(busy, root, result, now).job, jobs[1]);
+    assert.equal(writes, locks.length + 1);
+    assert.equal(ratings, 1);
+    for (const n of result.players) assert.deepEqual(local.stats.get(botId(n)).botLeagueBank, [result.id]);
     assert.deepEqual(bank(local, root, result, now).job, jobs[1]);
-    assert.deepEqual(bank(local, root, result, now).job, jobs[1]);
+    let failures = 0;
+    const full = { ...local, flush() {
+        ++failures;
+        throw Object.assign(Error('disk full'), { code: 'ENOSPC' });
+    } };
+    assert.throws(() => bank(full, root, result, now), { code: 'ENOSPC' });
+    assert.equal(failures, 1);
     assert.equal(local.stats.get(firstId)[11][1], 1);
     assert.throws(() => bank(local, root, { ...result, scores: [2, 4, 7, 25, 15, 2] }, now), /Conflicting/);
     assert.throws(() => bank(local, root, { ...result, finishedAt: now + 10 }, now));
