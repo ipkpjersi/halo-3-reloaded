@@ -862,6 +862,11 @@ static bool cache_files_has_scenario_globals(const s_cache_file_tags_header *hea
 #endif
 
 
+#if defined(HALO3_64BIT)
+// port/probe/extra/material_detail_skin.cpp: keeps Material Detail off faces
+void port_material_detail_map_loaded();
+#endif
+
 // @address 0x1b1140 ?scenario_tags_load@@YA_NPBD@Z
 bool scenario_tags_load(const char *scenario_path)
 {
@@ -995,6 +1000,9 @@ bool scenario_tags_load(const char *scenario_path)
                 s_exposed_variable::get_global_array()[1].m_address = global_tag_instances;
                 g_exposed_variable_list = s_exposed_variable::get_global_array();
                 g_cache_file_globals.tags_loaded = true;
+#if defined(HALO3_64BIT)
+                port_material_detail_map_loaded();
+#endif
                 scenario_index = cache_file_get_global_tag_index('scnr');
                 scenario_tags_apply_sound_fixes(cache_file_get_global_tag_index('matg'), scenario_index);
             }

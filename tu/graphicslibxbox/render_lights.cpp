@@ -426,10 +426,25 @@ void c_lights_view::submit_visibility_and_render(long light_index, float light_i
     light_datum *light = datum_get<light_datum>(light_data, light_index);
     const light_definition *definition = (const light_definition *)global_tag_instances[datum_index_to_absolute_index(light->definition_index)].definition;
     long target = c_rasterizer::render_globals.k_shadow_resolution;
+#if !defined(_XBOX) || defined(__clang__)
+    // The shader softens a light's shadow over a fixed number of texels, so a map sharper than the Xbox's 512 gives
+    // hard edges. Cutscenes are lit for the soft ones, on faces above all: keep the Xbox's size there, in a corner of
+    // the larger map.
+    const long full_target = target;
+    if (render_lights_cinematic_in_progress())
+        target = MIN(target, 512);
+    const float map_share = (float)target / (float)full_target;
+#endif
     if (!setup_shadow_camera_and_projection(&light->state, geometry, target, target))
         return;
 
     c_lights_view *state = this;
+#if !defined(_XBOX) || defined(__clang__)
+    for (long row = 0; row < 4; row++) {
+        state->texture_projection_matrix[row * 4] *= map_share;
+        state->texture_projection_matrix[row * 4 + 1] *= map_share;
+    }
+#endif
     render_lights_push_structure_marker();
     render_lights_push_object_marker();
     render_submit_visibility();
@@ -438,7 +453,11 @@ void c_lights_view::submit_visibility_and_render(long light_index, float light_i
     if (shadows) {
         c_view::begin(this);
         render_setup_window((const render_camera *)&state->rasterizer_camera, (const render_projection *)&state->rasterizer_projection);
+#if !defined(_XBOX) || defined(__clang__)
+        rasterizer_setup_targets_shadow_generate(1, target, target);
+#else
         rasterizer_setup_targets_shadow_generate(1, c_rasterizer::render_globals.k_shadow_resolution, c_rasterizer::render_globals.k_shadow_resolution);
+#endif
         c_object_renderer::render_shadows_generate(c_rasterizer::_z_buffer_mode_shadow_generate_dynamic_lights);
         structure_renderer_render_shadows_generate(c_rasterizer::_z_buffer_mode_shadow_generate_dynamic_lights);
         c_rasterizer::resolve_surface(c_rasterizer::_surface_shadow_1, 4, 0, 0, 0);
@@ -487,6 +506,9 @@ void c_lights_view::submit_visibility_and_render(long light_index, float light_i
     c_rasterizer::set_pixel_shader_constant(2, 1, &direction);
     real_vector4d gel_transform;
     gel_transform.i = gel_transform.j = 1.0f;
+#if !defined(_XBOX) || defined(__clang__)
+    gel_transform.i = gel_transform.j = 1.0f / map_share; // the light's pattern still covers all of it
+#endif
     gel_transform.k = light->gel_translation_u;
     gel_transform.l = light->gel_translation_v;
     c_rasterizer::set_pixel_shader_constant(5, 1, &gel_transform);

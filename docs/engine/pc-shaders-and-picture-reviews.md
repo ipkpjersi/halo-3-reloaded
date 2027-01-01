@@ -66,9 +66,11 @@ The game's own shaders do not know about this. [`vulkan_spirv_patch_reflections`
 
 ### Deeper bumps on surfaces up close (Material Detail)
 
-**Understood** · [`material_detail_endpoint`](../../port/sdk/d3d/material_detail.h#L6)
+**Understood** · [`material_detail_endpoint`](../../port/sdk/d3d/material_detail.h#L6), [`port_material_detail_texture_found`](../../port/probe/extra/material_detail_skin.cpp#L50)
 
 Many surfaces get their small bumps from a texture that says which way each spot faces. With "Enhanced", weak slopes in these textures are made stronger when they are loaded, and steep slopes are left almost alone. Only the four largest versions of a texture are changed, and most of all the largest, so the effect fades with distance.
+
+Faces, hands and hair are left as they are, since deeper bumps made skin look wet and creased. The game has its own way of shading living things, and every texture that a material of that kind uses is skipped. That also covers some aliens and the Flood.
 
 Only two kinds of bump texture are changed, from 128 pixels upward. The setting is "Original" by default and needs a restart.
 

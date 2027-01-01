@@ -40,7 +40,7 @@ While you are in the menu or play, the game prepares what probably comes next. T
 
 ### Opening a map file
 
-**Understood** · [`scenario_tags_load`](../../tu/blamlibxbox/cache_files.cpp#L866)
+**Understood** · [`scenario_tags_load`](../../tu/blamlibxbox/cache_files.cpp#L871)
 
 A map is checked before it is used. The beginning must be correct, the build must be one of those accepted and the size may not be over the limit for that kind of map: about 150 MB for multiplayer and 500 MB for campaign. After that the definitions are read to a fixed place in memory, and Bungie's signature over them is checked. If anything is wrong the map is not used. The game then also clears its note of which version its stored map copies belong to. On PC the setting for modded maps lifts the size limit and the signature check.
 
@@ -264,7 +264,7 @@ Plays the films of the menu and the story, and draws them over the screen. A fil
 
 ### Picking a picture from a set
 
-**Understood** · [`bitmap_group_get_bitmap_index_from_sequence`](../../tu/blamlibxbox/bitmap_group.cpp#L201)
+**Understood** · [`bitmap_group_get_bitmap_index_from_sequence`](../../tu/blamlibxbox/bitmap_group.cpp#L204)
 
 Several pictures can be kept together and be used as a series, for example for an animated icon. This finds the right one for a moment in the series.
 
