@@ -175,6 +175,7 @@ bool s_bot_now::begin()
     brain.difficulty = resolve_bot_difficulty(player_absolute_index, me->player_identifier);
     brain.skill_tier = brain.difficulty != _bot_difficulty_auto ? k_bot_difficulty_tier[brain.difficulty]
                                              : resolve_bot_skill_tier(player_absolute_index, me->player_identifier);
+    bot_log_difficulty(player_absolute_index, me, brain.difficulty, brain.skill_tier);
     if (now_tick < brain.wake_tick) {
         action->control_context = 1;
         action->control_context_identifier = (unsigned long)(my_unit->unit.control_context_identifier & 0xFu);
