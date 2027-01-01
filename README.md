@@ -179,6 +179,8 @@ Your gamertag, rank, stats and friends follow the profile. Campaign saves and se
 
 For individual frames in any mode, use **Copy Last 30 Seconds** or **Save Last 30 Seconds** soon after the drop. This window includes menus. Saving writes `performance.txt`. Each export replaces its own previous file and shows the location.
 
+For [per-frame timings and help interpreting the report](docs/engine/frame-profiling.md), use **Save Last 30 Seconds** with profiling enabled. On Direct3D 11, turn profiling on explicitly to include individual GPU passes. Automatic profiling keeps whole-frame GPU time.
+
 **Performance Overlay** defaults to **Off**. Choose **FPS**, **Frame Graph** for the last five seconds, or **Detailed**. CPU shows how much of your computer's total CPU capacity the game used. Draw shows CPU time on the rendering thread. GPU shows measured GPU time. Missing timings appear as **n/a**.
 
 </details>

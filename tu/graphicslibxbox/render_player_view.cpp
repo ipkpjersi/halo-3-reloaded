@@ -10,6 +10,9 @@
 // @address 0x8e66f0 g_rasterizer_device
 // @address 0x83f624 g_rasterizer_alpha_blend_mode
 #include "rasterizer/rasterizer_device_state.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "main/port_profile.h"
+#endif
 #include "game/player_control_globals.h"
 #include "rasterizer/rasterizer_surface_globals.h"
 // @address 0x74cd3a g_using_albedo_sampler
@@ -1819,9 +1822,22 @@ extern "C" void main_render_view(c_player_view *frame, long player_window_index)
     g_occlusion_query_globals.conditional_rendering_count = 0;
     frame->create_frame_textures(player_window_index);
     render_prepare_for_window(player_window_index, frame->user_index);
+#if !defined(_XBOX) || defined(__clang__)
+    port_profile_probe probe = {};
+    port_profile_step(&probe, pp_visibility);
+#endif
     view->compute_visibility();
+#if !defined(_XBOX) || defined(__clang__)
+    port_profile_step(&probe, pp_submit_visibility);
+#endif
     view->render_submit_visibility();
+#if !defined(_XBOX) || defined(__clang__)
+    port_profile_step(&probe, pp_view_draw);
+#endif
     view->render();
+#if !defined(_XBOX) || defined(__clang__)
+    port_profile_step(&probe, pp_none);
+#endif
     c_view::end();
     c_player_view::set_global_player_view(0);
 }

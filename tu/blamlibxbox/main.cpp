@@ -732,8 +732,9 @@ void process_published_game_state(bool render)
     g_main_render_timing_data->accum(g_main_gamestate_timing_data);
     if (render && main_rasterizer_thread_owns_device()) {
 #if !defined(_XBOX) || defined(__clang__)
-        render_interpolation_apply();
         port_profile_probe render_probe = {};
+        port_profile_step(&render_probe, pp_interpolation);
+        render_interpolation_apply();
         port_profile_step(&render_probe, pp_render);
 #endif
         main_render();

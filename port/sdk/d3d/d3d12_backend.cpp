@@ -1107,7 +1107,10 @@ bool wait_fence(s_d3d12 *d, ID3D12Fence *fence, uint64_t value, const char *wher
         return true;
     if (FAILED(fence->lpVtbl->SetEventOnCompletion(fence, value, d->event)))
         return false;
+    port_profile_probe probe = {};
+    port_profile_step(&probe, pp_wait_gpu);
     host_WaitForSingleObject(d->event, 0xffffffffu);
+    port_profile_step(&probe, pp_none);
     done = fence->lpVtbl->GetCompletedValue(fence);
     if (done == ~0ull) {
         report_device_removed(d, where);
@@ -4824,7 +4827,10 @@ gpu_result swapchain_acquire(s_d3d12 *d, uint32_t *out_image_index)
     // semaphore twice, and do not permanently disable pacing on a transient
     // WAIT_TIMEOUT (loading hitch / shader compile / Alt-Tab).
     if (d->latency_event && !d->latency_waited) {
+        port_profile_probe probe = {};
+        port_profile_step(&probe, pp_acquire);
         const uint32_t waited = host_WaitForSingleObject(d->latency_event, 1000);
+        port_profile_step(&probe, pp_none);
         if (waited == 0) {
             d->latency_waited = 1;
         } else if (waited != 258u /* WAIT_TIMEOUT */) {

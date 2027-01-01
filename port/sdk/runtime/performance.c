@@ -22,6 +22,7 @@ typedef struct {
     int gpu, map, mode;
     unsigned cpu, cpu_frames; // one total per half-second window, including on Windows
     unsigned process, window; // CPU time across all game threads and matching wall time, in us
+    unsigned cap;
     const char *pass;
     unsigned pass_us, pass_draws;
 } sample;
@@ -166,6 +167,7 @@ void port_profile_gpu(unsigned serial, const port_profile_pass *passes, unsigned
     // A synchronous readback can retire the first command buffer before
     // the frame presents. Later buffers retire against the saved range.
     if (serial > last_serial) attach_passes(&submitting, serial, passes, n, truncated);
+    else retire_passes(serial, passes, n, truncated);
     if (match.active)
         for (unsigned i = 0; i < pp_hitches; ++i)
             attach_passes(&deep.worst[i], serial, passes, n, truncated);
@@ -264,7 +266,7 @@ void port_perf_present(const port_perf_frame *f)
         .begin = f->begin_us, .pipeline = f->pipeline_us,
         .draw = f->begun && f->submit >= f->begun ? (unsigned)(f->submit - f->begun) : 0,
         .submit = (unsigned)(now - f->submit),
-        .mode = (int)(pair >> 32), .map = (int)pair};
+        .mode = (int)(pair >> 32), .map = (int)pair, .cap = f->cap};
     ++cpu_frames;
     if (now - cpu_start >= 500000) {
         const double cpu = thread_ms();
@@ -355,9 +357,9 @@ static void summary(char *out, size_t size, history *h)
         port_config_ambient_occlusion(), port_config_reflections());
 }
 
-static const char *save(history *h, const char *head, const profile_recent_log *profile)
+static const char *save(history *h, const char *head, const profile_snapshot *profile)
 {
-    const size_t capacity_bytes = 2048 + h->count * 224u + (profile ? pp_report_bytes : 0);
+    const size_t capacity_bytes = 2048 + h->count * 224u + (profile ? pp_report_bytes + profile->count * 352u : 0);
     char *file = (char *)malloc(capacity_bytes);
     if (!file) return "Not enough memory to save. Try Copy Last 30 Seconds.";
     size_t len = (size_t)snprintf(file, capacity_bytes,
@@ -374,7 +376,8 @@ static const char *save(history *h, const char *head, const profile_recent_log *
             s->map, s->mode, s->interval, s->draw, s->begin, s->pipeline, s->submit, s->gpu, s->cpu, s->cpu_frames,
             s->pass ? s->pass : "", s->pass_us, s->pass_draws, s->process, s->window);
     }
-    if (profile && !append_recent(file, capacity_bytes, &len, profile, recent(h, h->count - 1)->end, recent(h, 0)->end)) {
+    if (profile && (!append_rows(file, capacity_bytes, &len, h, profile) ||
+                    !append_recent(file, capacity_bytes, &len, &profile->log, recent(h, h->count - 1)->end, recent(h, 0)->end))) {
         free(file);
         return "Could not prepare the profiling report.";
     }
@@ -388,9 +391,9 @@ PORT_MS_ABI const char *port_perf_export(int save_file)
 {
     if (!port_perf_enabled()) return "Turn on Performance Profiling or the overlay, play for a few seconds, then try again.";
     const int snapshot = save_file && port_profile_enabled();
-    history *h = (history *)malloc(sizeof(history) + (snapshot ? sizeof(profile_recent_log) : 0));
+    history *h = (history *)malloc(sizeof(history) + (snapshot ? sizeof(profile_snapshot) + capacity * sizeof(profile_row) : 0));
     if (!h) return "Not enough memory for a performance report.";
-    profile_recent_log *profile = snapshot ? (profile_recent_log *)(h + 1) : NULL;
+    profile_snapshot *profile = snapshot ? (profile_snapshot *)(h + 1) : NULL;
     if (!enter()) {
         free(h);
         return "Performance data is busy. Try again.";

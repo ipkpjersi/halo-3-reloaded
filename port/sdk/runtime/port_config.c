@@ -1589,17 +1589,21 @@ static void resolve_auto(int setting, char out[PORT_CONFIG_VALUE])
     }
 }
 
-// The setting's value now, in `out` (under the lock, or before port_config_init: from its variable alone).
-static void current(int setting, char out[PORT_CONFIG_VALUE])
+// The setting before resolving "auto" (under the lock, or before port_config_init: from its variable alone).
+static void current_raw(int setting, char out[PORT_CONFIG_VALUE])
 {
     if (!__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE)) {
         const char *v = variable_of(setting);
         if (v == 0 || !normalize_string(setting, v, out))
             copy_string(out, PORT_CONFIG_VALUE, k_settings[setting].fallback);
-        resolve_auto(setting, out);
         return;
     }
     copy_string(out, PORT_CONFIG_VALUE, g_config.locked[setting] ? g_config.launch[setting] : g_config.value[setting]);
+}
+
+static void current(int setting, char out[PORT_CONFIG_VALUE])
+{
+    current_raw(setting, out);
     resolve_auto(setting, out);
 }
 
@@ -1763,16 +1767,27 @@ PORT_MS_ABI int port_config_variable_refresh(void)
 
 PORT_MS_ABI int port_config_frame_interpolation(void) { return flag_now(PORT_SETTING_FRAME_INTERPOLATION, 1); }
 
-PORT_MS_ABI int port_config_performance_profiling(void)
+// Bit 0 is the existing effective setting. Bit 1 distinguishes an explicit
+// request for profiling from the beta diagnostics default.
+static unsigned long profiling_flags(void)
 {
-    const unsigned long revision = (port_config_revision() + 1) << 1;
+    const unsigned long revision = (port_config_revision() + 1) << 2;
     unsigned long now = __atomic_load_n(&g_performance_profiling, __ATOMIC_RELAXED);
-    if ((now & ~1ul) != revision) {
-        now = revision | (flag_now(PORT_SETTING_PERFORMANCE_PROFILING, 0) > 0);
+    if ((now & ~3ul) != revision) {
+        char value[PORT_CONFIG_VALUE];
+        config_lock();
+        current_raw(PORT_SETTING_PERFORMANCE_PROFILING, value);
+        now = revision | (same(value, "1") ? 2ul : 0ul);
+        resolve_auto(PORT_SETTING_PERFORMANCE_PROFILING, value);
+        if (same(value, "1")) now |= 1ul;
+        config_unlock();
         __atomic_store_n(&g_performance_profiling, now, __ATOMIC_RELAXED);
     }
-    return (int)(now & 1);
+    return now;
 }
+
+PORT_MS_ABI int port_config_performance_profiling(void) { return (int)(profiling_flags() & 1); }
+PORT_MS_ABI int port_config_profiling_explicit(void) { return (int)((profiling_flags() >> 1) & 1); }
 
 PORT_MS_ABI int port_config_performance_overlay(void)
 {

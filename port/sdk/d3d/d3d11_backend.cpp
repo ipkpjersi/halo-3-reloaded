@@ -33,6 +33,8 @@
 
 #include "gpu_backend.h"
 #include "../runtime/diagnostics.h"
+#include "../runtime/performance.h"
+#include "../runtime/port_config.h"
 #include "gpu_crt.h"
 #include "bc_decode.h"
 #include "dxbc_rows.h"
@@ -410,6 +412,14 @@ struct s_occlusion_record {
     uint32_t query_count;
 };
 
+// Only allocated on a frame slot while detailed profiling is on.
+struct s_pass_pool {
+    ID3D11Query *begin[PORT_PROFILE_PASSES], *end[PORT_PROFILE_PASSES];
+    port_profile_pass passes[PORT_PROFILE_PASSES];
+    uint32_t allocated, count;
+    bool active, truncated;
+};
+
 struct s_frame {
     ID3D11Query *done;        // an event query ended after the frame's commands
     uint32_t serial;
@@ -425,6 +435,7 @@ struct s_frame {
     uint64_t *results;
     ID3D11Query *timestamp_disjoint, *timestamp_begin, *timestamp_end;
     uint32_t timestamps_written;
+    s_pass_pool *timings;
     uint32_t acquired;
 };
 
@@ -549,6 +560,7 @@ struct s_d3d11 {
     uint32_t depth_format;
     // frames
     s_frame frames[GPU_FRAMES_MAX];
+    s_pass_pool *timing; // the current recording only
     uint32_t frame_count, frame_index, frame_serial;
     uint32_t recording;
     // bindings
@@ -2157,18 +2169,107 @@ void group_release(s_d3d11 *d, s_group *group)
 
 // ---- frames ----
 
+void release_timings(s_pass_pool *&pool)
+{
+    if (!pool) return;
+    for (uint32_t i = 0; i < pool->allocated; ++i) {
+        release(pool->begin[i]);
+        release(pool->end[i]);
+    }
+    free(pool);
+    pool = nullptr;
+}
+
+// Grow a pair at a time on first use. Never wait for a timestamp or flush the immediate
+// context for profiling. A failed allocation only shortens the list for this slot.
+bool begin_timing(s_d3d11 *d, const char *kind, uint32_t width, uint32_t height, uint32_t format)
+{
+    s_pass_pool *p = d->timing;
+    if (!p || p->truncated) return false;
+    const uint32_t i = p->count;
+    if (p->active || i == PORT_PROFILE_PASSES) {
+        p->truncated = true;
+        return false;
+    }
+    if (i == p->allocated) {
+        D3D11_QUERY_DESC query = {D3D11_QUERY_TIMESTAMP, 0};
+        if (FAILED(d->device->lpVtbl->CreateQuery(d->device, &query, &p->begin[i])) ||
+            FAILED(d->device->lpVtbl->CreateQuery(d->device, &query, &p->end[i]))) {
+            release(p->begin[i]);
+            release(p->end[i]);
+            p->truncated = true;
+            return false;
+        }
+        ++p->allocated;
+    }
+    p->passes[i] = {kind, width, height, format, 0, 0};
+    d->context->lpVtbl->End(d->context, p->begin[i]);
+    p->active = true;
+    return true;
+}
+
+void end_timing(s_d3d11 *d)
+{
+    s_pass_pool *p = d->timing;
+    if (!p || !p->active) return;
+    d->context->lpVtbl->End(d->context, p->end[p->count++]);
+    p->active = false;
+}
+
+struct s_timed_pass {
+    s_d3d11 *device;
+    s_timed_pass(s_d3d11 *d, const char *kind, uint32_t width, uint32_t height, uint32_t format)
+        : device(begin_timing(d, kind, width, height, format) ? d : nullptr) {}
+    ~s_timed_pass() { if (device) end_timing(device); }
+};
+
+// The event following these timestamps has already signalled. The caller checked
+// the enclosing disjoint query, which supplies the frequency for this slot only.
+void retire_timings(s_d3d11 *d, s_frame &frame, uint64_t frequency)
+{
+    s_pass_pool *p = frame.timings;
+    if (!p || !port_profile_enabled()) return;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < p->count; ++i) {
+        uint64_t begin = 0, end = 0;
+        if (d->context->lpVtbl->GetData(d->context, p->begin[i], &begin, sizeof(begin), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
+            d->context->lpVtbl->GetData(d->context, p->end[i], &end, sizeof(end), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
+            end < begin) {
+            p->truncated = true;
+            continue;
+        }
+        const double us = (double)(end - begin) * 1000000.0 / (double)frequency;
+        if (us >= 4294967295.0) {
+            p->truncated = true;
+            continue;
+        }
+        port_profile_pass &pass = p->passes[count++];
+        pass = p->passes[i];
+        pass.us = (uint32_t)(us + 0.5);
+        if (pass.us > d->stats.timed_pass_us) {
+            d->stats.timed_pass = pass.kind;
+            d->stats.timed_pass_us = pass.us;
+            d->stats.timed_pass_draws = pass.draws;
+        }
+    }
+    if (count) port_profile_gpu(frame.serial, p->passes, count, p->truncated);
+}
+
+
 // Waits for a query's end (an event: the commands before it are done). False when the device is lost.
 bool wait_query(s_d3d11 *d, ID3D11Query *query)
 {
+    port_profile_probe probe = {};
     for (uint32_t spin = 0;; spin++) {
         uint32_t done = 0;
         const HRESULT result = d->context->lpVtbl->GetData(d->context, query, &done, sizeof(done), 0);
-        if (result == S_OK)
-            return true;
-        if (FAILED(result)) {
+        if (result == S_OK || FAILED(result)) {
+            if (probe.zone) port_profile_step(&probe, pp_none);
+            if (result == S_OK) return true;
             report_device_removed(d, "waiting for the GPU");
             return false;
         }
+        if (!spin) port_profile_step(&probe, pp_wait_gpu);
         host_Sleep(spin < 64u ? 0u : 1u);
     }
 }
@@ -2242,6 +2343,10 @@ gpu_result frame_begin(s_d3d11 *d)
     frame.result_count = frame.occlusion_records;
     frame.results_serial = frame.serial;
     if (frame.timestamps_written) {
+        d->stats.timed_pass = nullptr;
+        d->stats.timed_pass_us = d->stats.timed_pass_draws = 0;
+        d->stats.timed_serial = 0;
+        d->stats.gpu_frame_ms = -1.0f;
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint = {};
         uint64_t begin = 0, end = 0;
         if (d->context->lpVtbl->GetData(d->context, frame.timestamp_disjoint, &disjoint, sizeof(disjoint), 0) == S_OK &&
@@ -2250,6 +2355,7 @@ gpu_result frame_begin(s_d3d11 *d)
             !disjoint.Disjoint && disjoint.Frequency != 0 && end >= begin) {
             d->stats.gpu_frame_ms = (float)((double)(end - begin) * 1000.0 / (double)disjoint.Frequency);
             d->stats.timed_serial = frame.serial;
+            retire_timings(d, frame, disjoint.Frequency);
         }
         if (port_diag_enabled() && d->stats.gpu_frame_ms >= 0 && d->stats.gpu_frame_ms < 1000000.0f)
             PD_MAX(PM_GPU_WORST_US, (unsigned)(d->stats.gpu_frame_ms * 1000.0f));
@@ -2270,6 +2376,16 @@ gpu_result frame_begin(s_d3d11 *d)
     d->occlusion_running = 0;
     d->rendering = 0;
     if (frame.timestamp_disjoint != 0) {
+        // D3D11 needs two driver objects per pass. Keep the automatic beta
+        // profile on whole-frame timings, especially on integrated GPUs.
+        if (!d->level10 && port_profile_enabled() && port_config_profiling_explicit()) {
+            if (!frame.timings) frame.timings = (s_pass_pool *)calloc(1, sizeof(s_pass_pool));
+            d->timing = frame.timings;
+            if (d->timing) {
+                d->timing->count = 0;
+                d->timing->truncated = d->timing->active = false;
+            }
+        } else release_timings(frame.timings);
         d->context->lpVtbl->Begin(d->context, frame.timestamp_disjoint);
         d->context->lpVtbl->End(d->context, frame.timestamp_begin);
     }
@@ -2289,6 +2405,7 @@ gpu_result frame_end(s_d3d11 *d, uint32_t wait)
     occlusion_suspend(d);
     d->occlusion_active = 0;
     if (frame.timestamp_disjoint != 0) {
+        d->timing = nullptr;
         d->context->lpVtbl->End(d->context, frame.timestamp_end);
         d->context->lpVtbl->End(d->context, frame.timestamp_disjoint);
         frame.timestamps_written = 1;
@@ -3080,6 +3197,7 @@ void end_rendering(s_d3d11 *d)
                                                   d->stand_ins[i]->resource, 0, &area);
         d->stood_for[i] = 0;
     }
+    end_timing(d);
 }
 
 // The view to draw to for color target `i`, which is larger than the render area: its stand-in's, with its pixels.
@@ -3182,6 +3300,12 @@ void begin_rendering(s_d3d11 *d, s_gpu_image *const *colors_in, uint32_t color_c
     if (!sized) {
         log_text(d, "d3d11: begin rendering without attachments");
         return;
+    }
+    if (d->timing) {
+        uint32_t format = depth ? depth->desc.format : 0;
+        for (uint32_t i = 0; i < color_count; ++i)
+            if (d->colors[i]) { format = d->colors[i]->desc.format; break; }
+        begin_timing(d, color_count ? "render_pass" : "depth_pass", width, height, format);
     }
     for (uint32_t i = 0; i < color_count; i++)
         if (d->colors[i] != 0 && (d->colors[i]->desc.width != width || d->colors[i]->desc.height != height) &&
@@ -3400,6 +3524,7 @@ void draw_indexed(s_d3d11 *d, uint32_t index_count, uint32_t instance_count, uin
     }
     if (!prepare(d, k_gpu_bind_graphics, "gpu_cmd_draw_indexed"))
         return;
+    if (d->timing && d->timing->active) ++d->timing->passes[d->timing->count].draws;
     if (d->bind[0].pipeline->grid) { // (the indices are the patches' edge factors)
         uint32_t made = 0;
         do
@@ -3437,6 +3562,7 @@ void draw(s_d3d11 *d, uint32_t vertex_count, uint32_t instance_count, uint32_t f
     }
     if (!prepare(d, k_gpu_bind_graphics, "gpu_cmd_draw"))
         return;
+    if (d->timing && d->timing->active) ++d->timing->passes[d->timing->count].draws;
     if (d->bind[0].pipeline->grid) {
         uint32_t made = 0;
         do
@@ -3762,6 +3888,7 @@ void dispatch(s_d3d11 *d, uint32_t x, uint32_t y, uint32_t z)
         d->write_count = k_writes_unknown;
         return;
     }
+    s_timed_pass timer(d, "dispatch", x, y, z);
     if (prepare(d, k_gpu_bind_compute, "gpu_cmd_dispatch"))
         d->context->lpVtbl->Dispatch(d->context, x, y, z);
     d->write_count = k_writes_unknown;
@@ -4175,6 +4302,8 @@ void depth_copy_rects(s_d3d11 *d, s_image *source, s_image *destination, const s
                        source->desc.array_layers == destination->desc.array_layers;
     if (d->rendering)
         end_rendering(d);
+    s_timed_pass timer(d, gather ? "gather_depth" : whole ? "copy_depth" : "draw_depth_copy",
+                       destination->desc.width, destination->desc.height, destination->desc.format);
     if (whole) {
         unbind_targets(d);
         d->context->lpVtbl->CopyResource(d->context, destination->resource, source->resource);
@@ -4268,7 +4397,9 @@ void copy_image(s_d3d11 *d, s_image *source, int32_t source_x, int32_t source_y,
     }
     if (d->rendering)
         end_rendering(d); // either image may be the rendering's target
-    if (same_size && source->internal_format == destination->internal_format && source != destination) {
+    const bool exact = same_size && source->internal_format == destination->internal_format && source != destination;
+    s_timed_pass timer(d, exact ? "copy_image" : "blit_image", out_width, out_height, destination->desc.format);
+    if (exact) {
         // an exact copy (a blit of equal sizes and formats)
         int32_t sx = source_x, sy = source_y, dx = destination_x, dy = destination_y;
         uint32_t w = width, h = height;
@@ -4352,6 +4483,7 @@ void copy_rects(s_d3d11 *d, s_image *source, s_image *destination, const s_gpu_c
     }
     if (d->rendering)
         end_rendering(d);
+    s_timed_pass timer(d, "copy_rects", destination->desc.width, destination->desc.height, destination->desc.format);
     for (uint32_t i = 0; i < count; i++) {
         const s_gpu_copy_rect &r = rects[i];
         if (r.width == 0 || r.height == 0)
@@ -4481,6 +4613,7 @@ bool helper_pass(s_d3d11 *d, uint32_t helper, const char *name, ID3D11ShaderReso
         end_rendering(d);
     else
         unbind_targets(d);
+    s_timed_pass timer(d, name, width, height, destination->desc.format);
     if (constants != 0 && size != 0)
         write_dynamic(d, d->pass_buffer, constants, size, size);
     ID3D11DeviceContext *c = d->context;
@@ -4810,6 +4943,7 @@ void blit_to_swapchain(s_d3d11 *d, s_render_target *target)
             dst_y = (sh - dst_h) / 2u;
         }
     }
+    s_timed_pass timer(d, "present_blit", sw, sh, 0);
     bind_pass_targets(d, d->back_buffer, 0);
     if (dst_w < sw || dst_h < sh) {
         static const float k_black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
@@ -6204,6 +6338,7 @@ void backend_destroy(s_d3d11 *d)
             release(frame.occlusion_queries.items[q]);
         frame.occlusion_queries.release();
         release(frame.done);
+        release_timings(frame.timings);
         release(frame.timestamp_disjoint);
         release(frame.timestamp_begin);
         release(frame.timestamp_end);

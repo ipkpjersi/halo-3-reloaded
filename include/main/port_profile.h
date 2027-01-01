@@ -12,7 +12,8 @@ extern "C" {
 enum port_profile_zone {
     pp_none, pp_sim, pp_ai, pp_objects, pp_physics, pp_effects, pp_network, pp_audio,
     pp_render, pp_commands, pp_bots, pp_wait_render, pp_wait_record, pp_wait_gpu, pp_acquire,
-    pp_pacing, pp_lock, pp_mixer, pp_textures, pp_count
+    pp_pacing, pp_lock, pp_mixer, pp_textures, pp_pipeline_wait, pp_interpolation,
+    pp_visibility, pp_submit_visibility, pp_view_draw, pp_count
 };
 typedef struct port_profile_probe {
     unsigned long long wall, cpu, cycles, thread;

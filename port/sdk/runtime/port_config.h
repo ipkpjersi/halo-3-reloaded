@@ -185,6 +185,7 @@ unsigned long port_config_fps_cap(void); // 0 uncapped, 30..1000
 enum { PORT_PERF_OFF, PORT_PERF_FPS, PORT_PERF_GRAPH, PORT_PERF_DETAILED };
 PORT_MS_ABI int port_config_performance_overlay(void);
 PORT_MS_ABI int port_config_performance_profiling(void);
+PORT_MS_ABI int port_config_profiling_explicit(void); // enabled by the player or launch, not inherited from diagnostics
 PORT_MS_ABI int port_config_frame_interpolation(void);
 int port_config_vsync(void);        // -1 auto (on at 30 FPS, off above), 0 off, 1 on
 PORT_MS_ABI int port_config_variable_refresh(void); // 1: the display follows the game's frames (off by default)
