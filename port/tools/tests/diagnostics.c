@@ -67,6 +67,8 @@ int main(int argc, char **argv)
 {
     assert(argc == 3);
     test_build_prefix();
+    assert(incident_level(PD_GPU_ERROR, PD_DX12_STARTUP, PD_DX12_INVALID_PACK, 0, 0) == 1);
+    assert(incident_level(PD_GPU_ERROR, 3, -3, 1, 1) == 4);
     consent = atoi(argv[1]);
     locked = !strcmp(argv[2], "locked-revoke") || !strcmp(argv[2], "locked-enable");
     port_diag_boot();

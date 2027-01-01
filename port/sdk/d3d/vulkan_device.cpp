@@ -36,6 +36,7 @@
 #include "../../data/geometry_swap.h"
 #include "../../data/texture_convert.h"
 #include "material_detail.h"
+#include "../xam/guide_ingame.h"
 #include "../runtime/port_config.h"
 #include "../runtime/port_runtime.h"
 #include "../runtime/port_window.h"
@@ -7409,10 +7410,10 @@ void PORT_MS_ABI port_ui_atlas_write(unsigned x, unsigned y, unsigned width, uns
 static void report_unavailable_settings()
 {
     const bool vulkan = g_gpu->caps.kind == k_gpu_backend_vulkan;
-    const char *const other = vulkan ? "This graphics driver cannot do it." : "Needs Vulkan, chosen in the launcher.";
+    const char *const other = vulkan ? "This graphics driver cannot do it." : "Needs Vulkan. Choose it under Display > Renderer.";
     port_config_set_unavailable(PORT_SETTING_ANTIALIASING, g_vk || using_native_metal() ? 0 : other); // (port_vk_apply_antialiasing)
     port_config_set_unavailable(PORT_SETTING_REFLECTIONS, vulkan && g_xenos ? 0 : other); // (reflections.h)
-    const char *const effects = g_gpu->caps.scene_effects ? 0 : "Needs Vulkan or Direct3D 12, chosen in the launcher.";
+    const char *const effects = g_gpu->caps.scene_effects ? 0 : "Needs Vulkan or Direct3D 12. Choose it under Display > Renderer.";
     port_config_set_unavailable(PORT_SETTING_AMBIENT_OCCLUSION, effects);
     port_config_set_unavailable(PORT_SETTING_SHARPENING, effects);
 }
@@ -7430,7 +7431,8 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
     // for, else (unless HALO3_RENDERER_FALLBACK=0) the next that starts and takes the pack's module format. The log
     // lines until one is up carry the first one's name.
     uint32_t kinds[3];
-    const uint32_t kind_count = gpu_backend_candidates(gpu_renderer_requested(), kinds);
+    const uint32_t requested = gpu_renderer_requested();
+    const uint32_t kind_count = gpu_backend_candidates(requested, kinds);
     if (kind_count == 0) {
         g_log_name = "renderer";
         return fail("HALO3_RENDERER", "no renderer is available");
@@ -7537,6 +7539,11 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
     create.device_index = -1;
     const char *why = "no renderer";
     const char *what = "gpu_backend_create";
+    const char *fallback = "The selected renderer could not start. See halo3.log for details.";
+    if (requested == k_gpu_renderer_d3d12 && kinds[0] != k_gpu_backend_d3d12) {
+        fallback = "Direct3D 12 is unavailable on this system.";
+        PD_EVENT(PD_GPU_ERROR, PD_DX12_STARTUP, PD_DX12_UNAVAILABLE, 0, 0);
+    }
     for (uint32_t i = 0; i < kind_count && g_gpu == 0; i++) {
         const uint32_t kind = kinds[i];
         g_log_name = gpu_backend_name(kind);
@@ -7596,6 +7603,26 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
                         g_pack = shader_pack_open(installed);
                 }
             }
+            // With no DXIL pack the generic search can find Vulkan's pack instead.
+            // Validate before creating a DX12 device, and let setup repair its own
+            // cached pack once. A custom pack or a device failure never triggers a rebuild.
+            if (kind == k_gpu_backend_d3d12 &&
+                (!g_pack || shader_pack_module_format(g_pack) != SHADER_PACK_MODULE_FORMAT_DXIL)) {
+                why = g_pack ? "the shader pack does not contain DXIL" : shader_pack_last_error();
+                what = "Direct3D 12 shader pack";
+                const char *repair = getenv("HALO3_REPAIR_DXIL");
+                if (requested == k_gpu_renderer_d3d12 && repair && !strcmp(repair, "1")) {
+                    log_text("The cached Direct3D 12 shaders are invalid. Returning to setup.\n");
+                    shader_pack_close(g_pack);
+                    g_pack = 0;
+                    port_exit(H3_REQUEST_DXIL_REPAIR);
+                }
+                if (requested == k_gpu_renderer_d3d12) {
+                    fallback = "Direct3D 12 shaders are missing or invalid. Check setup.log and repair the installation.";
+                    PD_EVENT(PD_GPU_ERROR, PD_DX12_STARTUP, g_pack ? PD_DX12_WRONG_FORMAT : PD_DX12_INVALID_PACK, 0, 0);
+                }
+                continue;
+            }
             if (!g_pack) {
                 why = shader_pack_last_error();
                 what = "shader pack";
@@ -7648,6 +7675,13 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
             free(pipeline_cache_data);
             if (result != k_gpu_ok) {
                 why = gpu_result_string(result);
+                if (requested == k_gpu_renderer_d3d12 && kind == k_gpu_backend_d3d12) {
+                    PD_EVENT(PD_GPU_ERROR, PD_DX12_STARTUP, result, 0, 0);
+                    if (result == k_gpu_unsupported)
+                        fallback = "Direct3D 12 is unsupported by this device or driver. See halo3.log for details.";
+                    else if (result == k_gpu_out_of_memory)
+                        fallback = "Direct3D 12 ran out of memory during startup.";
+                }
                 g_gpu = 0;
                 continue;
             }
@@ -7728,7 +7762,7 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
     // Only the managed launcher can service this request. Give installed
     // backends the first chance and never retry a device loss at runtime.
     if (!g_gpu && kind_count > 1 && desktop_window_required() &&
-        gpu_renderer_requested() == k_gpu_renderer_auto &&
+        requested == k_gpu_renderer_auto &&
         ((!gpu_backend_shader_pack(k_gpu_backend_d3d12) && d3d12_runtime_installed()) ||
          !gpu_backend_shader_pack(k_gpu_backend_d3d11))) {
         const char *request = getenv("HALO3_REQUEST_DIRECT_PACKS");
@@ -7880,6 +7914,16 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
     if (g_frame_stats_window && caps.scene_effects)
         port_write_error(caps.compact_ao ? ", AO format RG16F" : ", AO format RGBA16F");
     port_write_error("\n");
+    // The renderer and backend enums share the same API IDs. Keep the requested
+    // preference intact so a fallback never becomes the player's saved choice.
+    const bool switched = requested != k_gpu_renderer_auto && requested != caps.kind;
+    port_config_report_renderer(caps.api_name, switched ? fallback : nullptr);
+    if (switched && desktop) {
+        char notice[96];
+        snprintf(notice, sizeof(notice), "Using %s this session", caps.api_name);
+        const char *title = requested == k_gpu_renderer_d3d12 ? "Direct3D 12 could not start" : "Renderer changed";
+        guide_toast_post(GUIDE_TOAST_NOTICE, title, notice, "", "Settings > Display > Renderer");
+    }
     report_unavailable_settings();
     record_start();
     __atomic_store_n(&g_started, 1, __ATOMIC_RELEASE);

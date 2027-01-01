@@ -14,6 +14,9 @@
 #define PD_BUCKETS 32u
 #define PD_MAGIC 0x58443348u /* H3DX */
 #define PD_VERSION 1u
+// GPU_ERROR stages 0..3 concern live frames. Stage 4 describes a DX12 startup
+// failure, with a negative gpu_result or one of the positive setup codes below.
+enum { PD_DX12_STARTUP = 4, PD_DX12_INVALID_PACK = 1, PD_DX12_WRONG_FORMAT = 2, PD_DX12_UNAVAILABLE = 3 };
 #define PD_PENDING 4
 // Keep sixteen windows of retained events locally. Older entries are transmitted only if
 // the previous acknowledgement did not cover them. The original 32 KiB page stays intact.

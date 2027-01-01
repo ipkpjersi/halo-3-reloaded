@@ -1464,6 +1464,15 @@ void port_config_init(void)
     else
         bindings_from_preset();
     // 4. the launch's values, and the variables it left unset from halo3.ini
+    // The Windows launcher also passes its ordinary menu choice through HALO3_RENDERER
+    // so setup and the game agree on the shader pack. Only explicit overrides lock the row.
+    if (g_config.locked[PORT_SETTING_RENDERER] && g_config.active) {
+        const char *managed = port_config_host_getenv("HALO3_LAUNCHER_RENDERER");
+        if (managed && same(managed, g_config.launch[PORT_SETTING_RENDERER])) {
+            copy_string(g_config.value[PORT_SETTING_RENDERER], PORT_CONFIG_VALUE, managed);
+            g_config.locked[PORT_SETTING_RENDERER] = 0;
+        }
+    }
     int applied = 0;
     for (int i = 0; i < PORT_SETTING_COUNT; i++) {
         if (g_config.locked[i])
@@ -1547,6 +1556,25 @@ const char *port_config_key(int setting) { return valid(setting) ? k_settings[se
 const char *port_config_variable(int setting) { return valid(setting) ? k_settings[setting].variable : ""; }
 int port_config_live(int setting) { return valid(setting) && k_settings[setting].live; }
 int port_config_locked(int setting) { return valid(setting) && g_config.locked[setting]; }
+
+static const char *g_active_renderer;
+static const char *g_renderer_fallback;
+
+void port_config_report_renderer(const char *api, const char *reason)
+{
+    __atomic_store_n(&g_renderer_fallback, reason, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_active_renderer, api, __ATOMIC_RELEASE);
+}
+
+PORT_MS_ABI const char *port_config_active_renderer(void)
+{
+    return __atomic_load_n(&g_active_renderer, __ATOMIC_ACQUIRE);
+}
+
+const char *port_config_renderer_fallback(void)
+{
+    return __atomic_load_n(&g_renderer_fallback, __ATOMIC_ACQUIRE);
+}
 
 static const char *g_unavailable[PORT_SETTING_COUNT];
 

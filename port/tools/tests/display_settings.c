@@ -414,7 +414,10 @@ static int check_every_setting(void)
         PORT_SETTING_CONTROLLER_AIMING, PORT_SETTING_VIBRATION, PORT_SETTING_GUIDE_SHORTCUT, PORT_SETTING_COOP_4P,
         PORT_SETTING_BOT_BACKFILL,
         // ... or set by hand in halo3.ini, by the launcher, or by the game itself
-        PORT_SETTING_RENDERER, PORT_SETTING_AUDIO_BACKEND, PORT_SETTING_LAN_PORT, PORT_SETTING_LAN_PEER,
+#if defined(__ANDROID__)
+        PORT_SETTING_RENDERER,
+#endif
+        PORT_SETTING_AUDIO_BACKEND, PORT_SETTING_LAN_PORT, PORT_SETTING_LAN_PEER,
         PORT_SETTING_LIVE_SERVER, PORT_SETTING_SHARING_CHOSEN, PORT_SETTING_CUSTOM_BOTS, PORT_SETTING_MAPS_DIR,
         PORT_SETTING_SHADERS_PACK, PORT_SETTING_SHADERS_PACK_DXIL, PORT_SETTING_USERDATA_DIR,
     };
@@ -437,6 +440,9 @@ static int check_every_setting(void)
             }
             CHECK(has_default);
             for (int i = 0; s->kind == k_kind_choice && s->choices[i]; ++i) { // no choice that only the file has
+#if defined(__APPLE__)
+                if (row->setting == PORT_SETTING_RENDERER && !strcmp(s->choices[i], "opengl")) continue;
+#endif
                 int listed = !strcmp(s->choices[i], "auto");
                 for (int v = 0; row->values[v]; ++v)
                     listed |= !strcmp(s->choices[i], row->values[v]);
@@ -579,6 +585,55 @@ static int check_display_presets(void)
     return 0;
 }
 
+#if !defined(__ANDROID__)
+static int check_renderer(void)
+{
+    const int display = PORT_DISPLAY_CATEGORY, index = find_row(PORT_SETTING_RENDERER);
+    port_settings_row row;
+    CHECK(index >= 0);
+    launch_name = "HALO3_RENDERER";
+    launch_value = launcher_renderer = "auto";
+    copy_string(ini, sizeof(ini), "[display]\nrenderer = auto\n");
+    memset(&g_config, 0, sizeof(g_config));
+    port_config_init();
+    port_config_report_renderer("Vulkan", 0);
+    CHECK(port_settings_read(display, index, 1, 0, 0, &row) && row.enabled);
+    CHECK(!strcmp(row.detail, "Auto (Vulkan active)"));
+    CHECK(port_settings_change(display, index, 1));
+    CHECK(port_config_restart_pending(PORT_SETTING_RENDERER));
+    CHECK(port_settings_read(display, index, 1, 0, 0, &row) && strstr(row.hint, "Restart"));
+    CHECK(!strcmp(row.detail, "Vulkan"));
+#if defined(_WIN32)
+    CHECK(port_settings_change(display, index, 1));
+    CHECK(strstr(ini, "d3d12") && !strcmp(port_config_active_renderer(), "Vulkan"));
+    launch_value = launcher_renderer = "d3d12";
+    memset(&g_config, 0, sizeof(g_config));
+    port_config_init();
+    port_config_report_renderer("Vulkan", "Direct3D 12 shaders are missing.");
+    CHECK(!port_config_restart_pending(PORT_SETTING_RENDERER));
+    CHECK(port_settings_read(display, index, 1, 0, 0, &row) && row.enabled);
+    CHECK(!strcmp(row.detail, "Direct3D 12 (Vulkan active)") && strstr(row.hint, "shaders"));
+    CHECK(port_settings_change(display, index, -1));
+    CHECK(strstr(ini, "vulkan") && !strstr(ini, "d3d12"));
+#endif
+    // --renderer and the user's own environment still override the file.
+    launcher_renderer = 0;
+    launch_value = "auto";
+    memset(&g_config, 0, sizeof(g_config));
+    port_config_init();
+    port_config_report_renderer("Vulkan", 0);
+    CHECK(port_settings_read(display, index, 1, 0, 0, &row) && !row.enabled);
+    CHECK(!port_settings_change(display, index, 1));
+    launch_name = launch_value = 0;
+    memset(&g_config, 0, sizeof(g_config));
+    port_config_init();
+    CHECK(port_settings_read(display, index, 1, 0, 0, &row) && !strcmp(row.detail, "Vulkan"));
+    CHECK(port_settings_change(display, index, -1));
+    CHECK(port_settings_read(display, index, 1, 0, 0, &row) && !strcmp(row.detail, "Auto (Vulkan active)"));
+    return 0;
+}
+#endif
+
 int main(void)
 {
     copy_string(ini, sizeof(ini), "[display]\nresolution = native\nres_scale = 2\n");
@@ -664,5 +719,8 @@ int main(void)
     CHECK(!check_splitscreen_settings());
     CHECK(!check_binding_edits());
     CHECK(!check_sharing_defaults());
+#if !defined(__ANDROID__)
+    CHECK(!check_renderer());
+#endif
     return check_context_settings();
 }
