@@ -2958,6 +2958,7 @@ bool can_exchange_shadow_maps()
 
 bool can_exchange_float_targets()
 {
+    if (using_native_metal()) return can_exchange_resolve_images();
     if (g_vk) return true;
     if (g_gpu->caps.kind != k_gpu_backend_d3d12) return false;
     // For measuring the cost of adding storage views separately from the saved copies.
@@ -3285,7 +3286,8 @@ s_target_entry *target_for(const s_port_vk_surface *surface)
     // backings if both support storage. Keep the original RT allocation as fallback.
     const uint32_t rt_usage = desc.usage;
     if (!surface->depth && !surface->msaa_samples && can_exchange_float_targets() &&
-        (g_vk || (host_format == k_gpu_format_r16g16b16a16_sfloat && xe_bloom_target(surface->logical_target))) &&
+        (g_vk || using_native_metal() ||
+         (host_format == k_gpu_format_r16g16b16a16_sfloat && xe_bloom_target(surface->logical_target))) &&
         (texel_layout(surface->d3d_format) == k_xenos_format_16_16_16_16_float ||
          texel_layout(surface->d3d_format) == k_xenos_format_2_10_10_10_float) &&
         gpu_format_storage(g_gpu, host_format))
@@ -3956,6 +3958,7 @@ uint32_t attached_color_slots(uint32_t written)
     }
     return slots;
 }
+
 bool needs_same_format_copy(const s_target_entry *owner, const s_target_entry *target)
 {
     return !owner->depth && owner->host_format == target->host_format && owner->msaa == target->msaa &&
@@ -4074,16 +4077,16 @@ bool ensure_pass(bool touches, uint32_t slots, uint32_t written = 0xfu, uint32_t
             }
         }
     }
-    for (uint32_t i = 0; i < count; i++)
-        materialize_pending_7e3_for_owner(targets[i]);
-    materialize_pending_7e3_for_owner(depth_target);
+    // A pending conversion can still need the old owner. Finish it in the normal sync order.
     s_gpu_color_load load = {};
-    s_target_entry *const loaded = !overwrite && find_color_load(targets, colors, count, depth_target, &load)
-                                      ? targets[load.slot] : nullptr;
-    // The selected attachment takes up its logical contents in the first draw of the new pass.
-    for (uint32_t i = 0; i < count; i++)
+    s_target_entry *const loaded = !overwrite && !g_pending_7e3_texture &&
+        find_color_load(targets, colors, count, depth_target, &load) ? targets[load.slot] : nullptr;
+    for (uint32_t i = 0; i < count; i++) {
+        materialize_pending_7e3_for_owner(targets[i]);
         if (targets[i] != loaded)
             logical_sync(targets[i]);
+    }
+    materialize_pending_7e3_for_owner(depth_target);
     logical_sync(depth_target);
     // Load operations cover only the render area common to all attachments. Preserve
     // the old pixels outside that area even when this target has a pending full clear.
@@ -4137,11 +4140,8 @@ bool ensure_pass(bool touches, uint32_t slots, uint32_t written = 0xfu, uint32_t
     if (!begin_pass(colors, count, depth != 0 ? depth_target : 0, pass_clear.flags != 0 ? &pass_clear : 0,
                     loaded ? &load : nullptr))
         return false;
-    if (loaded) {
-        if (const auto *owner = logical_active_owner(loaded))
-            loaded->content = owner->content;
-        unlink_color_snapshot(loaded);
-    }
+    if (loaded)
+        unlink_color_snapshot(loaded); // logical_written below assigns the new content serial
     if (extra_clear_mask != 0) {
         for (uint32_t i = 0; i < count; i++) {
             if ((extra_clear_mask & (1u << i)) == 0)

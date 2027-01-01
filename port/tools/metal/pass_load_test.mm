@@ -6,6 +6,11 @@
 #include <cstring>
 #include <vector>
 
+extern "C" gpu_result vulkan_gpu_backend_create(const s_gpu_backend_create_info *, s_gpu_backend **)
+{
+    return k_gpu_unsupported;
+}
+extern "C" void PORT_MS_ABI port_write_error(const char *text) { fputs(text, stderr); }
 extern "C" int port_window_is_focused(void) { return 1; }
 extern "C" uint32_t PORT_MS_ABI port_vk_frame_rate(void) { return 0; }
 extern "C" void port_window_extent(unsigned int *w, unsigned int *h, unsigned long *revision)

@@ -15,7 +15,7 @@ flags=(-std=c++17 -O1 -fno-exceptions -fno-rtti -fno-strict-aliasing -fthreadsaf
 "${CXX:-clang++}" "${flags[@]}" -fobjc-arc "$here/pass_load_test.mm" "$port"/sdk/d3d/metal_*.mm \
   "$port/sdk/d3d/gpu_backend.cpp" "$port/sdk/d3d/xenos_vertex.cpp" "$port/data/geometry_swap.cpp" \
   "$port/shaders/shader_pack.cpp" -framework Foundation -framework Metal -framework QuartzCore -framework AppKit \
-  -lz -Wl,-dead_strip -Wl,-no_fixup_chains -Wl,-undefined,dynamic_lookup -o "$work/pass_load_test"
+  -lz -Wl,-dead_strip -Wl,-no_fixup_chains -o "$work/pass_load_test"
 export HALO3_METAL_CACHE_DIR="$work/caches" HALO3_DATA="$work/data"
 export HALO3_METAL_WARM_CACHE=0 HALO3_METAL_KEY_PREWARM=0 MTL_DEBUG_LAYER=1
 for period in 2 0; do

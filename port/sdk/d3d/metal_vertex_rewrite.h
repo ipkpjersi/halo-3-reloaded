@@ -226,29 +226,41 @@ bool FetchRewriter::write_word_guards(const std::string &source, size_t &start)
     const std::string words = between(previous_line, "uint4 ", " = uint4(0u);");
     if (words.empty() || words.find_first_not_of("_0123456789") != std::string::npos)
         return false;
-    std::string lines[20];
-    size_t pos = start;
-    for (auto &line : lines) {
+    // Some SPIRV-Cross versions read each word into a temporary before zero filling.
+    std::string lines[24];
+    size_t pos = start, stride = 5;
+    for (size_t i = 0; i < 4 * stride; ++i) {
         const size_t end = source.find('\n', pos);
         if (end == std::string::npos)
             return false;
-        line = trimmed(source.substr(pos, end - pos));
+        lines[i] = trimmed(source.substr(pos, end - pos));
+        if (i == 3 && starts_with(lines[i], "uint "))
+            stride = 6;
         pos = end + 1;
     }
     const std::string count = between(lines[0], "if (", " > ");
     const std::string valid = between(lines[2], " = ", " && ((");
     const std::string address = between(lines[2], " && ((", " + ");
-    const std::string buffer = between(lines[3], " ? ", "->_m0[");
+    const std::string buffer = stride == 5 ? between(lines[3], " ? ", "->_m0[")
+        : "(reinterpret_cast<const device XeWords*>(as_type<ulong>(uint2(" + fetch + ".stream[" + site.stream + "].xy))))";
     if (count.empty() || valid.empty() || address.empty() || buffer.empty())
         return false;
     for (unsigned i = 0; i != 4; ++i) {
-        const std::string *p = lines + i * 5;
+        const std::string *p = lines + i * stride;
         const std::string test = between(p[2], "bool ", " = "), n = std::to_string(i) + "u";
-        if (test.empty() || p[0] != "if (" + count + " > " + n + ")" || p[1] != "{" || p[4] != "}" ||
+        if (test.empty() || p[0] != "if (" + count + " > " + n + ")" || p[1] != "{" || p[stride - 1] != "}" ||
             p[2] != "bool " + test + " = " + valid + " && ((" + address + " + " + std::to_string(4 * (i + 1)) +
-                    "u) <= " + fetch + ".stream[" + site.stream + "].z);" ||
-            p[3] != words + "." + "xyzw"[i] + " = " + test + " ? " + buffer + "->_m0[" + test +
-                    " ? ((" + address + " >> 2u) + " + n + ") : 0u] : 0u;")
+                    "u) <= " + fetch + ".stream[" + site.stream + "].z);")
+            return false;
+        std::string value = buffer + "->_m0[" + test + " ? ((" + address + " >> 2u) + " + n + ") : 0u]";
+        if (stride == 6) {
+            const std::string temp = between(p[3], "uint ", " = ");
+            if (temp.empty() || temp.find_first_not_of("_0123456789") != std::string::npos ||
+                p[3] != "uint " + temp + " = " + value + ";")
+                return false;
+            value = temp;
+        }
+        if (p[stride - 2] != words + "." + "xyzw"[i] + " = " + test + " ? " + value + " : 0u;")
             return false;
     }
     site.guarded = true;

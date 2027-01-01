@@ -493,7 +493,8 @@ gpu_result transfer(s_gpu_backend *gpu, s_gpu_buffer *buffer, uint32_t offset, v
     uint8_t *mapped = (uint8_t *)b->contents + offset;
     if (upload) {
         memcpy(mapped, data, size);
-        b->content_serial = next_content_serial();
+        if (b->content_serial || (offset == 0 && size == b->size))
+            b->content_serial = next_content_serial();
     } else
         memcpy(data, mapped, size);
     return k_gpu_ok;

@@ -6,7 +6,7 @@
 #include <iterator>
 
 namespace {
-std::string fixture(const std::string &reg)
+std::string fixture(const std::string &reg, bool split = false)
 {
     std::string msl = R"(constant XeVertexFetch* m_54 [[id(5)]];
 vertex probe_out probe(uint gl_VertexIndex [[vertex_id]])
@@ -19,8 +19,17 @@ vertex probe_out probe(uint gl_VertexIndex [[vertex_id]])
     for (unsigned i = 0; i < 4; ++i) {
         const auto n = std::to_string(i) + "u", size = std::to_string(4 * (i + 1)) + "u";
         msl += "    if (_4 > " + n + ")\n    {\n"
-               "        bool _5 = _6 && ((_7 + " + size + ") <= (*spvDescriptorSet0.m_54).stream[_1].z);\n"
-               "        _3." + "xyzw"[i] + " = _5 ? _8->_m0[_5 ? ((_7 >> 2u) + " + n + ") : 0u] : 0u;\n    }\n";
+               "        bool _5 = _6 && ((_7 + " + size + ") <= (*spvDescriptorSet0.m_54).stream[_1].z);\n";
+        const std::string field = std::string("_3.") + "xyzw"[i];
+        const std::string read = "->_m0[_5 ? ((_7 >> 2u) + " + n + ") : 0u]";
+        if (split) {
+            msl += "        uint _9 = (reinterpret_cast<const device XeWords*>(as_type<ulong>(uint2("
+                   "(*spvDescriptorSet0.m_54).stream[_1].xy))))" + read + ";\n"
+                   "        " + field + " = _5 ? _9 : 0u;\n";
+        } else {
+            msl += "        " + field + " = _5 ? _8" + read + " : 0u;\n";
+        }
+        msl += "    }\n";
     }
     return msl + "}\n";
 }
@@ -49,5 +58,13 @@ int main(int argc, char **argv)
         assert(rewrite(broken, "probe").source.empty());
     }
     assert(rewrite(msl, "absent").source.empty());
+    const auto split = fixture("r0", true);
+    const auto split_fixed = rewrite(split, "probe");
+    assert(split_fixed.elements == fixed.elements && split_fixed.native_elements == fixed.native_elements);
+    for (const auto *part : {"uint _9", "_9 : 0u", "stream[_1].xy", "_3.w"}) {
+        auto broken = split;
+        broken.replace(broken.find(part), 1, "?");
+        assert(rewrite(broken, "probe").source.empty());
+    }
     std::cout << "Metal vertex rewrite checks passed\n";
 }

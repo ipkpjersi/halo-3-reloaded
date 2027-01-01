@@ -1374,7 +1374,8 @@ void op_cmd_copy_buffer(s_gpu_backend *gpu, s_gpu_buffer *source, uint32_t sourc
         return;
     [blit copyFromBuffer:metal_buffer(source)->buffer sourceOffset:source_offset
                 toBuffer:metal_buffer(destination)->buffer destinationOffset:destination_offset size:size];
-    metal_buffer(destination)->content_serial = next_content_serial();
+    // The copy is only recorded. CPU inspection cannot prove a vertex range from these bytes.
+    metal_buffer(destination)->content_serial = 0;
     blit_done(c, blit);
 }
 
@@ -1421,7 +1422,7 @@ void op_cmd_copy_image_to_buffer(s_gpu_backend *gpu, s_gpu_image *image_handle, 
                sourceSize:MTLSizeMake(width, height, 1) toBuffer:metal_buffer(buffer)->buffer
         destinationOffset:offset destinationBytesPerRow:row destinationBytesPerImage:row * rows
                   options:depth ? MTLBlitOptionDepthFromDepthStencil : MTLBlitOptionNone];
-    metal_buffer(buffer)->content_serial = next_content_serial();
+    metal_buffer(buffer)->content_serial = 0;
     blit_done(c, blit);
 }
 
@@ -1879,7 +1880,10 @@ MetalIndexRange index_range(MetalCommandState &c, NSUInteger offset, uint32_t co
 uint32_t indexed_vertex_end(MetalCommandState &c, uint32_t count, uint32_t first_index, int32_t vertex_offset)
 {
     const NSUInteger offset = c.index_offset + (NSUInteger)first_index * sizeof(uint32_t);
-    if (!c.index_source || !c.index_source->contents || offset % sizeof(uint32_t) != 0 ||
+    // A GPU export may still be writing this memory. Use the bounded shader for those indices.
+    if (!c.index_source || !c.index_source->contents || !c.index_source->content_serial ||
+        (c.index_source->memory_usage == k_gpu_memory_gpu && (c.index_source->usage & k_gpu_buffer_storage)) ||
+        offset % sizeof(uint32_t) != 0 ||
         c.index_type != MTLIndexTypeUInt32 || offset + (NSUInteger)count * sizeof(uint32_t) > c.index_buffer.length)
         return 0;
     const MTLPrimitiveType primitive = c.graphics.pipeline->primitive;
@@ -2135,6 +2139,7 @@ void metal_commands_frame_begin(MetalBackend &b, uint32_t slot)
     c.compute.groups[0] = c.compute.groups[1] = nullptr;
     c.index_buffer = nil;
     c.index_source = nullptr;
+    c.vertex_input.fetch = nullptr;
     c.fence_pending = 0;
     residency_commit(b, c);
 }

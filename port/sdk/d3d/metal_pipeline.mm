@@ -12,7 +12,7 @@
 //     skips its draws) and fills it in when the worker is done (layouts first, then the state, after a release
 //     fence). HALO3_METAL_ASYNC_PIPELINES=0 waits for every pipeline (the draw thread then compiles itself).
 //     Compute pipelines (memexport: a skipped dispatch would lose memory) are always waited for.
-//   - Every pipeline made is appended to a key list (<caches>/Halo3/metal3-pipeline-keys.bin: the PsoKey, i.e. the
+//   - Every pipeline made is appended to a key list (pipelines-v5-<math>/metal3-pipeline-keys.bin: the PsoKey, i.e. the
 //     module hashes, the alpha-test specialization and the attachment / blend state). At the next start the workers
 //     rebuild every listed pipeline in the background (HALO3_METAL_KEY_PREWARM=0 turns it off), so the draws find
 //     them made; the archive's compute kernels (never deferred) and vertex libraries are prewarmed with them.

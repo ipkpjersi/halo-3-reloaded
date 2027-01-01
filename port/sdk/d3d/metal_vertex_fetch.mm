@@ -42,7 +42,8 @@ bool is_native_element(const MetalVertexElementLayout &e, const xe_vertex_stream
 {
     const uint32_t bytes = 4 * element_words(e.element), stride = e.stride_endian & 0xffffu;
     const uint32_t offset = e.element.offset_bytes;
-    if (bytes == 0 || bytes > 16 || stride == 0 || ((stride | offset | stream.address_lo) & 3u) != 0 || (uint64_t)offset + bytes > stride || stride > 2048)
+    if (!bytes || bytes > 16 || !stride || stride > 2048 || ((stride | offset | stream.address_lo) & 3u) ||
+        (uint64_t)offset + bytes > stride)
         return false;
     return (uint64_t)(vertex_end - 1) * stride + offset + bytes <= stream.size_bytes;
 }
