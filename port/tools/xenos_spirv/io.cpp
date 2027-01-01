@@ -641,16 +641,21 @@ static V3 fetch_sizes(T *t, u32 fc, u32 kind) {
     return s;
 }
 
+// A tfetch's 2-bit filter field: 0 point, 1 linear, 3 the fetch constant's (the game's sampler state).
+static bool point_or_keep(u32 filter) { return filter == 0 || filter == 3; }
+
 // Normalize the guest coordinates and apply the instruction's offsets in guest texels.
 static V3 fetch_coords(T *t, const Texture_Fetch *f, V3 c, V3 sizes, int n) {
     Builder *b = &t->b;
     V3 out = c;
     const i32 offs[3] = {f->offset_x, f->offset_y, f->offset_z};
     float epsilon = TEXEL_EPSILON;
-    if (f->dimension == 1 && f->unnormalized && f->mag_filter == 0 && f->min_filter == 0) {
+    if (f->dimension == 1 && f->unnormalized && point_or_keep(f->mag_filter) && point_or_keep(f->min_filter)) {
         // A point fetch at integer VPOS belongs to the texel starting there. At 3840 wide,
         // 1.5/1024 texel can round back across that boundary in the normalized sampler,
-        // reading the wall's G-buffer at the weapon edge. Use one 8-bit subtexel step.
+        // reading the wall's G-buffer at the weapon edge. Use one 8-bit subtexel step. A fetch that keeps the sampler's
+        // filter may be a point fetch too: restore_ldr_hdr_depth copies the whole scene so, and at 5120 wide every
+        // fifth column read the one before it. With a linear sampler the step is too small to see.
         epsilon = 1.0f / 256;
     }
     for (int k = 0; k < n; k++) {

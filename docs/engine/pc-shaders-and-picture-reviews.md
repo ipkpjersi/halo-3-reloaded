@@ -238,9 +238,11 @@ The console's programs use jumps. PC shaders want tidy "if" and "repeat" blocks.
 
 ### Writing a shader for Vulkan
 
-**Understood** · [`translate_shader`](../../port/tools/xenos_spirv/translate.cpp#L1324), [`T`](../../port/tools/xenos_spirv/translate.h#L10), [`emit_tfetch`](../../port/tools/xenos_spirv/io.cpp#L898), [`type_struct`](../../port/tools/xenos_spirv/spirv.cpp#L65), [`Builder`](../../port/tools/xenos_spirv/spirv.h#L112)
+**Understood** · [`translate_shader`](../../port/tools/xenos_spirv/translate.cpp#L1324), [`T`](../../port/tools/xenos_spirv/translate.h#L10), [`emit_tfetch`](../../port/tools/xenos_spirv/io.cpp#L947), [`type_struct`](../../port/tools/xenos_spirv/spirv.cpp#L65), [`Builder`](../../port/tools/xenos_spirv/spirv.h#L112)
 
 The second half writes the new program, one instruction of the console at a time. The aim is the same result, down to the console's odd rules. For example, on that chip zero times anything is zero, even zero times infinity. A PC gives "not a number" there, which can spoil the picture. The rule is added wherever it can matter.
+
+The console may also name a pixel by the corner where it begins. A PC can round that to the pixel before it. So [`fetch_coords`](../../port/tools/xenos_spirv/io.cpp#L648) aims a tiny step inside the pixel. Without it, every fifth column of the menu's background was a copy of its neighbor on a screen 5120 pixels wide.
 
 [`translate_shader`](../../port/tools/xenos_spirv/translate.cpp#L1324) handles the calculations and jumps. The other files handle inputs and outputs, textures and points, and the exact form in which Vulkan wants a program.
 
