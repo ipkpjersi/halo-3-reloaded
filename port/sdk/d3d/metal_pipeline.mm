@@ -32,7 +32,7 @@
 #import <Foundation/Foundation.h>
 #include "metal_bind.h"
 #include "../../shaders/shader_pack.h"
-#include "../../shaders/xenos_spirv_abi.h"
+#include "../../shaders/metal_archive.h"
 #include <dispatch/dispatch.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
@@ -53,10 +53,6 @@
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
 namespace {
-
-// H3MS v1 (port/tools/metal/shaders.py, port/packaging/macos/launcher_macos.m): 64-byte header, 32-byte entries
-// sorted by hash, zlib streams.
-constexpr uint32_t k_msl_magic = 0x534D3348u, k_msl_version = 1, k_msl_header = 64, k_msl_entry = 32;
 
 struct PsoKey {
     uint64_t vertex, fragment;          // module hashes (fragment 0: none)
@@ -1109,15 +1105,7 @@ extern "C" int metal_shader_archive_matches(uint32_t table_crc)
         if (!path)
             return 0;
         NSData *file = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
-        if (file.length < k_msl_header)
-            return 0;
-        const uint8_t *p = (const uint8_t *)file.bytes;
-        const uint32_t count = rd32(p + 12), blob = rd32(p + 24);
-        return rd32(p) == k_msl_magic && rd32(p + 4) == k_msl_version && rd32(p + 8) == k_msl_header &&
-               count && rd32(p + 16) == k_msl_header && rd32(p + 20) == k_msl_entry &&
-               k_msl_header + (uint64_t)count * k_msl_entry == blob && blob < file.length &&
-               rd32(p + 28) == XE_ABI_VERSION && rd64(p + 32) == file.length &&
-               rd32(p + 40) == table_crc && rd32(p + 52) == 3; // tessellated water
+        return metal_archive_matches((const metal_archive_header *)file.bytes, file.length, table_crc);
     }
 }
 

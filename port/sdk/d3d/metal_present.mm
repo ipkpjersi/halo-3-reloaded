@@ -800,7 +800,10 @@ MetalPresentState *present_start(MetalBackend &b)
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
             options.fastMathEnabled = NO; // IEEE arithmetic: the 7e3 / 20e4 / PWL rounding is the HLSL's
 #pragma clang diagnostic pop
-            options.languageVersion = MTLLanguageVersion3_0;
+            if (@available(macOS 13.0, *))
+                options.languageVersion = MTLLanguageVersion3_0;
+            else
+                return;
             NSError *error = nil;
             s->library = [backend->device newLibraryWithSource:@(k_helper_source) options:options error:&error];
             if (s->library == nil) {

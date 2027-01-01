@@ -203,7 +203,10 @@ int gpu_renderer_fallback_allowed(void)
 uint32_t gpu_backend_candidates(uint32_t request, uint32_t *out_kinds)
 {
 #if defined(HALO3_NATIVE_METAL)
-    if (request == k_gpu_renderer_metal) {
+    // The Mac app publishes both paths only after a successful device and archive check.
+    // Let the normal config reader handle an explicit Vulkan preference.
+    if (request == k_gpu_renderer_metal ||
+        (request == k_gpu_renderer_auto && getenv("HALO3_SHADER_PACK_METAL") && getenv("HALO3_METAL_MSL_ARCHIVE"))) {
         out_kinds[0] = k_gpu_backend_metal;
         if (!gpu_renderer_fallback_allowed())
             return 1;

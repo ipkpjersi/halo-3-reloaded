@@ -447,7 +447,12 @@ s_gpu_buffer *op_buffer_create(s_gpu_backend *gpu, uint32_t size, uint32_t usage
     out->usage = usage;
     out->memory_usage = memory_usage;
     out->contents = buffer.contents;
-    out->gpu_address = buffer.gpuAddress;
+    if (@available(macOS 13.0, *))
+        out->gpu_address = buffer.gpuAddress;
+    else {
+        delete out;
+        return nullptr;
+    }
     __atomic_fetch_add(&b.stats.memory_allocations, 1u, __ATOMIC_RELAXED);
     return reinterpret_cast<s_gpu_buffer *>(out);
 }

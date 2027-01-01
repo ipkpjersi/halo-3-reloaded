@@ -17,7 +17,6 @@
 #include <unistd.h>
 #include <sys/random.h>
 #include <mach/mach_time.h>
-#include <os/os_sync_wait_on_address.h>
 
 #define O_LARGEFILE 0
 #ifndef MAP_NORESERVE
@@ -73,19 +72,6 @@ static inline unsigned int port_gettid(void)
     uint64_t id = 0;
     pthread_threadid_np(0, &id);
     return (unsigned int)id;
-}
-
-// Futex words (private, 32-bit): the compare-and-sleep / wake primitives of os_sync_wait_on_address.
-static inline void port_futex_wait_word(volatile void *word, unsigned int value)
-{
-    os_sync_wait_on_address((void *)word, value, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE);
-}
-static inline void port_futex_wake_words(volatile void *word, int count)
-{
-    if (count == 1)
-        os_sync_wake_by_address_any((void *)word, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
-    else
-        os_sync_wake_by_address_all((void *)word, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
 }
 
 // getrandom: getentropy takes at most 256 bytes per call.

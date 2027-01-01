@@ -4,7 +4,7 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
-minimum_macos=14.4
+minimum_macos=$(plutil -extract LSMinimumSystemVersion raw "$here/Info.plist")
 version=${HALO3_VERSION:-0.1.0}
 release=${version#v}
 version=${release%%-*}
@@ -92,8 +92,10 @@ cp "$repo/LICENSE" "$contents/Resources/Licenses/Halo 3.txt"
 cp "${MOLTENVK_LICENSE:-$here/licenses/MoltenVK.txt}" "$contents/Resources/Licenses/MoltenVK.txt"
 cp "$game" "$contents/MacOS/halo3-game"
 if [ "$architecture" = arm64 ]; then
-    # Only the converter ships. Player-specific shader packs are created after setup.
-    cp "$repo/port/tools/metal/shaders.py" "$contents/Resources/metal_shaders.py"
+    # Compile the pinned translator into a single signed tool. Only players create shader packs.
+    bash "$here/build-metal.sh" "$output/metal-tools"
+    cp "$output/metal-tools/metal-shaders" "$contents/Resources/Tools/"
+    cp "$output/metal-tools/SPIRV-Cross.txt" "$contents/Resources/Licenses/"
 fi
 cp "$repo/recomplauncher.json" "$contents/Resources/recomplauncher.json"
 cp "$moltenvk" "$contents/Frameworks/libMoltenVK.dylib"
@@ -116,7 +118,7 @@ shader_tools_id=$(/usr/bin/shasum -a 256 "$contents/Resources/Tools/shaderpack" 
 clang -arch "$architecture" -mmacosx-version-min="$minimum_macos" -O2 \
       "$repo/port/tools/extract-odst-dlc/extract_odst_dlc.c" -o "$contents/Resources/Tools/extract-odst-dlc"
 clang -arch "$architecture" -mmacosx-version-min="$minimum_macos" -O2 -fobjc-arc -framework AppKit \
-      -framework UniformTypeIdentifiers -framework Security -I"$repo/port/shaders" \
+      -framework UniformTypeIdentifiers -framework Security -framework Metal -I"$repo/port/shaders" -lz \
       "$here/launcher.m" "$here/update.m" -o "$contents/MacOS/Halo3Launcher"
 
 # Use the same artwork as the Windows and Linux packages.
@@ -154,12 +156,7 @@ fi
 "$plist" -c "Add :Halo3Architecture string $architecture" "$contents/Info.plist"
 "$plist" -c "Add :Halo3SetupProtocol integer 1" "$contents/Info.plist"
 "$plist" -c "Add :Halo3ShaderToolsID string $shader_tools_id" "$contents/Info.plist"
-if [ "$architecture" = arm64 ]; then
-    metal_id=$(/usr/bin/shasum -a 256 "$contents/Resources/metal_shaders.py" | awk '{print $1}')
-    "$plist" -c "Add :Halo3MetalConverterID string $metal_id" "$contents/Info.plist"
-fi
 "$plist" -c "Add :Halo3UpdateRepository string $update_repo" "$contents/Info.plist"
-"$plist" -c "Add :LSMinimumSystemVersion string $minimum_macos" "$contents/Info.plist"
 "$plist" -c 'Add :NSHighResolutionCapable bool true' "$contents/Info.plist"
 if [ -n "${HALO3_PIPELINE_KEYS:-}" ]; then
     keys_name=$(basename "$HALO3_PIPELINE_KEYS")
@@ -180,8 +177,16 @@ if [ "$identity" != - ]; then
 fi
 "${sign[@]}" "$contents/Frameworks/libMoltenVK.dylib"
 for tool in "$contents/Resources/Tools/"*; do
+    if ! tool_is_compatible "$tool"; then
+        echo "package.sh: incompatible tool $tool for macOS $minimum_macos on $architecture" >&2
+        exit 1
+    fi
     "${sign_executable[@]}" "$tool"
 done
+if [ "$architecture" = arm64 ]; then
+    metal_id=$(/usr/bin/shasum -a 256 "$contents/Resources/Tools/metal-shaders" | awk '{print $1}')
+    "$plist" -c "Add :Halo3MetalConverterID string $metal_id" "$contents/Info.plist"
+fi
 "${sign_executable[@]}" --entitlements "$here/entitlements.plist" "$contents/MacOS/halo3-game"
 "${sign_executable[@]}" "$app"
 codesign --verify --deep --strict "$app"

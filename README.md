@@ -93,7 +93,7 @@ Already installed? Open **Menu → Games → Manage games** to link your copy. S
 | --- | --- |
 | Windows x64 | Windows 10 or 11 with Vulkan 1.3 |
 | Linux x86-64 | glibc 2.31 or later with Vulkan 1.3 |
-| macOS | macOS 14.4 or later, Apple silicon or Intel |
+| macOS | Apple silicon or Intel with tier 2 argument buffers. Source builds target macOS 12 or later. Beta 18 requires 14.4 or later. |
 
 The standalone beta also supports Windows Vista SP2 or later and Vulkan 1.2 on Linux. Check the download rows above for the platforms available on each channel.
 
@@ -171,7 +171,7 @@ Your gamertag, rank, stats and friends follow the profile. Campaign saves and se
 <details>
 <summary><strong>Graphics, crashes and frame drops</strong></summary>
 
-- **Renderer** — On Windows, **Display → Renderer → Auto** tries Vulkan first. Direct3D 12, 11 and 10, and OpenGL are experimental. Linux also offers experimental OpenGL. macOS uses MoltenVK. Allow time for initial shader preparation and keep the disc folder connected if the launcher prepares compatible shaders.
+- **Renderer** — On Windows, **Display → Renderer → Auto** tries Vulkan first. Direct3D 12, 11 and 10, and OpenGL are experimental. Linux also offers experimental OpenGL. The [Mac app built from source](port/build/macos/README-macos.md#choosing-a-renderer) prefers native Metal on supported Apple silicon Macs running macOS 13 or later. Intel Macs and macOS 12 use MoltenVK. Allow time for initial shader preparation and keep the disc folder connected if the launcher prepares compatible shaders.
 - **Frame pacing** — **Settings → Display → VSync → Auto** waits for the display at 30 FPS. On Windows, choose **On** and match **FPS Cap** to your refresh rate. For G-SYNC or FreeSync, enable it on your monitor and driver, select **Fullscreen**, then turn on **Variable Refresh**. The game uses borderless fullscreen. On Linux, set the cap a few frames below your refresh rate.
 - **Launch failures** — On Windows and Linux, check `halo3.log`, `last-failed-halo3.log` and `setup.log` in the data folder. Exit 88 means graphics startup failed. Exit 89 means the device was lost during play.
 - **Frame drops** — Under **Settings → Display**, choose **Copy Last Match Summary** or **Save Last Match Report** (`performance-match.txt`) before the next match.

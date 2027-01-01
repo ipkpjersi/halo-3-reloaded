@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <pthread.h>
+#include <os/os_sync_wait_on_address.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -97,7 +98,34 @@ static int port_fail_errno(void)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Critical sections (the Xbox's Rtl names): a recursive pthread mutex inside the game's 28-byte structure.
+// Critical sections (the Xbox's Rtl names). Before 14.4 the contended path uses one
+// condition variable. Recheck under its mutex to avoid missing a release. Wake all
+// because another critical section may be waiting on the same condition.
+static pthread_mutex_t port_cs_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t port_cs_changed = PTHREAD_COND_INITIALIZER;
+
+static void port_cs_wait(unsigned int *state)
+{
+    if (__builtin_available(macOS 14.4, *)) {
+        os_sync_wait_on_address(state, 2u, sizeof(*state), OS_SYNC_WAIT_ON_ADDRESS_NONE);
+    } else {
+        pthread_mutex_lock(&port_cs_mutex);
+        if (__atomic_load_n(state, __ATOMIC_ACQUIRE) == 2u)
+            pthread_cond_wait(&port_cs_changed, &port_cs_mutex);
+        pthread_mutex_unlock(&port_cs_mutex);
+    }
+}
+
+static void port_cs_wake(unsigned int *state)
+{
+    if (__builtin_available(macOS 14.4, *)) {
+        os_sync_wake_by_address_any(state, sizeof(*state), OS_SYNC_WAKE_BY_ADDRESS_NONE);
+    } else {
+        pthread_mutex_lock(&port_cs_mutex);
+        pthread_cond_broadcast(&port_cs_changed);
+        pthread_mutex_unlock(&port_cs_mutex);
+    }
+}
 
 #if defined(__x86_64__) || defined(__aarch64__)
 typedef struct port_cs64 {
@@ -158,7 +186,7 @@ void PORT_MS_ABI RtlEnterCriticalSection(void *section)
         if (zero != 2u)
             zero = __atomic_exchange_n(&cs->state, 2u, __ATOMIC_ACQUIRE);
         while (zero != 0) {
-            port_futex_wait_word(&cs->state, 2u);
+            port_cs_wait(&cs->state);
             zero = __atomic_exchange_n(&cs->state, 2u, __ATOMIC_ACQUIRE);
         }
     }
@@ -175,7 +203,7 @@ void PORT_MS_ABI RtlLeaveCriticalSection(void *section)
     __atomic_store_n(&cs->owner, 0u, __ATOMIC_RELAXED);
     if (__atomic_sub_fetch(&cs->state, 1u, __ATOMIC_RELEASE) != 0) {
         __atomic_store_n(&cs->state, 0u, __ATOMIC_RELEASE);
-        port_futex_wake_words(&cs->state, 1);
+        port_cs_wake(&cs->state);
     }
 }
 port_dword PORT_MS_ABI RtlTryEnterCriticalSection(void *section)
@@ -1287,11 +1315,19 @@ void *PORT_MS_ABI CreateThread(void *security, port_size stack_size, port_dword 
 
 static void port_futex_wait(volatile int *word, int value)
 {
-    port_futex_wait_word(word, (unsigned int)value);
+    if (__builtin_available(macOS 14.4, *)) {
+        os_sync_wait_on_address((void *)word, (unsigned int)value, sizeof(*word), OS_SYNC_WAIT_ON_ADDRESS_NONE);
+    } else {
+        // A signal can interrupt a lock holder. Never take a mutex here. Only
+        // the rare SuspendThread handshake polls, and callers recheck the word.
+        const struct timespec delay = {0, 1000000};
+        nanosleep(&delay, NULL);
+    }
 }
 static void port_futex_wake(volatile int *word)
 {
-    port_futex_wake_words(word, 0x7fffffff);
+    if (__builtin_available(macOS 14.4, *))
+        os_sync_wake_by_address_all((void *)word, sizeof(*word), OS_SYNC_WAKE_BY_ADDRESS_NONE);
 }
 
 // Async-signal-safe: futex words and errno only.

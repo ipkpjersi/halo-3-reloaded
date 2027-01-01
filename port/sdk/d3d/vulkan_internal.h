@@ -150,6 +150,7 @@ struct s_vulkan_persistent_set {
 
 struct s_vulkan_set_layout_entry {
     uint32_t hash;
+    VkDescriptorSetLayoutCreateFlags flags;
     uint32_t binding_count;
     struct s_vulkan_layout_binding *bindings;  /* sorted by binding */
     VkDescriptorSetLayout layout;
@@ -579,6 +580,7 @@ struct s_vulkan_backend {
     uint32_t dynamic_rendering; /* vkCmdBeginRendering; 0: render passes instead */
     uint32_t dynamic_vertex_stride; /* vkCmdBindVertexBuffers2; 0: shader vertex fetch only */
     uint32_t memory_views;      /* the creator's pack is ABI 7: guest memory through set 2, no device addresses */
+    bool texture_update_after_bind; /* use indexed descriptor limits for the ABI 7 texture set */
     s_vulkan_buffer *null_storage_buffer; /* set 2's unbound entries (vulkan_cmd_bind_xenos_memory), on first use */
     struct s_vulkan_memory_set memory_sets[VULKAN_MEMORY_SET_CACHE];
     struct s_vulkan_render_passes render_passes;
@@ -601,6 +603,8 @@ struct s_vulkan_backend {
     const void *command_markers[8192]; /* the caller's marker of a vulkan_cmd_checkpoint command */
 };
 
+VkDescriptorSetLayout vulkan_descriptor_set_layout_with_flags(s_vulkan_backend *backend,
+    const s_vulkan_layout_binding *bindings, uint32_t count, VkDescriptorSetLayoutCreateFlags flags);
 VkPipelineLayout vulkan_pipeline_layout_with_push(s_vulkan_backend *backend, const VkDescriptorSetLayout *sets,
                                                   uint32_t count, const VkPushConstantRange &push);
 bool vulkan_bindless_create(s_vulkan_backend *backend);

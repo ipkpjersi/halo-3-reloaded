@@ -835,6 +835,27 @@ static uint32_t choose_depth_format(s_vulkan_backend *backend)
     return VK_FORMAT_UNDEFINED;
 }
 
+#ifdef __APPLE__
+static bool supports_moltenvk_abi7_textures(s_vulkan_backend *backend)
+{
+    constexpr uint32_t images = XE_BINDING_SAMPLER, samplers = 6 * XE_SAMPLER_VARIANT_STRIDE;
+    constexpr uint32_t other_resources = XE_BINDING_VERTEX_FETCH + 1 + XE_D3D12_VERTEX_STREAMS +
+                                         XE_D3D12_MEMEXPORT_BUFFERS;
+    VkPhysicalDeviceDescriptorIndexingProperties indexing = {};
+    indexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES;
+    VkPhysicalDeviceProperties2 query = {};
+    query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    query.pNext = &indexing;
+    backend->vk.vkGetPhysicalDeviceProperties2(backend->physical_device, &query);
+    return indexing.maxDescriptorSetUpdateAfterBindSampledImages >= images &&
+           indexing.maxDescriptorSetUpdateAfterBindSamplers >= samplers &&
+           indexing.maxPerStageDescriptorUpdateAfterBindSampledImages >= images &&
+           indexing.maxPerStageDescriptorUpdateAfterBindSamplers >= samplers &&
+           indexing.maxPerStageUpdateAfterBindResources >= images + samplers + other_resources &&
+           indexing.maxUpdateAfterBindDescriptorsInAllPools >= (images + samplers) * VULKAN_TEXTURE_SETS_PER_POOL;
+}
+#endif
+
 static bool supports_xenos_abi6(s_vulkan_backend *backend, const s_device_features &features)
 {
     return vulkan_abi6_fits(backend->vk.vkGetPhysicalDeviceProperties2, backend->physical_device,
@@ -903,6 +924,15 @@ static VkResult create_device(s_vulkan_backend *backend)
         }
         enabled.features.features.tessellationShader = supported.features.features.tessellationShader;
         enabled.features.features.geometryShader = supported.features.features.geometryShader;
+#ifdef __APPLE__
+        // Monterey has no buffer device addresses. MoltenVK exposes enough samplers for ABI 7
+        // through tier 2 argument buffers, with the update-after-bind limits on set 1 only.
+        if (backend->memory_views && supported.vulkan12.descriptorBindingSampledImageUpdateAfterBind &&
+            supports_moltenvk_abi7_textures(backend)) {
+            enabled.vulkan12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+            backend->texture_update_after_bind = true;
+        }
+#endif
         if (supports_xenos_abi6(backend, supported)) {
             enabled.features.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
             enabled.vulkan12.runtimeDescriptorArray = VK_TRUE;
@@ -1411,6 +1441,8 @@ static VkDescriptorPool create_descriptor_pool(s_vulkan_backend *backend, bool f
     VkDescriptorPoolCreateInfo create = {};
     create.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     create.flags = freeable ? VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT : 0u;
+    if (textures && backend->texture_update_after_bind)
+        create.flags |= VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     create.maxSets = textures ? VULKAN_TEXTURE_SETS_PER_POOL : 2048;
     create.poolSizeCount = textures ? sizeof(texture_sizes) / sizeof(texture_sizes[0]) : sizeof(sizes) / sizeof(sizes[0]);
     create.pPoolSizes = textures ? texture_sizes : sizes;
@@ -4338,6 +4370,12 @@ extern "C" VkDescriptorSetLayout vulkan_descriptor_set_layout_get(s_vulkan_backe
                                                                   const s_vulkan_layout_binding *bindings,
                                                                   uint32_t count)
 {
+    return vulkan_descriptor_set_layout_with_flags(backend, bindings, count, 0);
+}
+
+VkDescriptorSetLayout vulkan_descriptor_set_layout_with_flags(s_vulkan_backend *backend,
+    const s_vulkan_layout_binding *bindings, uint32_t count, VkDescriptorSetLayoutCreateFlags flags)
+{
     // Canonical form: sorted by binding number.
     s_vulkan_layout_binding *sorted = (s_vulkan_layout_binding *)calloc(count + 1, sizeof(s_vulkan_layout_binding));
     if (sorted == 0)
@@ -4353,7 +4391,7 @@ extern "C" VkDescriptorSetLayout vulkan_descriptor_set_layout_get(s_vulkan_backe
     uint32_t hash = vulkan_hash_bytes(2166136261u, sorted, count * sizeof(s_vulkan_layout_binding));
     const s_vulkan_set_layout_entry *found =
         cache_find(backend->set_layouts, backend->set_layout_index, hash, [&](const s_vulkan_set_layout_entry &entry) {
-            return entry.binding_count == count &&
+            return entry.flags == flags && entry.binding_count == count &&
                    memcmp(entry.bindings, sorted, count * sizeof(s_vulkan_layout_binding)) == 0;
         });
     if (found != 0) {
@@ -4381,10 +4419,12 @@ extern "C" VkDescriptorSetLayout vulkan_descriptor_set_layout_get(s_vulkan_backe
     }
     VkDescriptorSetLayoutCreateInfo create = {};
     create.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    create.flags = flags;
     create.bindingCount = count;
     create.pBindings = vk_bindings;
     s_vulkan_set_layout_entry entry = {};
     entry.hash = hash;
+    entry.flags = flags;
     entry.binding_count = count;
     entry.bindings = sorted;
     VkResult result = backend->vk.vkCreateDescriptorSetLayout(backend->device, &create, 0, &entry.layout);

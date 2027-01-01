@@ -89,27 +89,35 @@ class MacReleaseTests(unittest.TestCase):
         manifest.write_bytes((release.REPO / manifest.name).read_bytes())
         info = dict(CFBundleIdentifier=release.GAME_ID, CFBundleExecutable="Halo3Launcher",
                     CFBundleVersion="0.21.0", CFBundlePackageType="APPL",
-                    CFBundleShortVersionString="0.21.0", LSMinimumSystemVersion="14.4",
+                    CFBundleShortVersionString="0.21.0", LSMinimumSystemVersion="12.0",
                     Halo3Architecture="arm64", Halo3ReleaseVersion=tag, Halo3SetupProtocol=1,
                     Halo3UpdateRepository="madebyjordan/halo-3-reloaded")
         path = app / "Contents/Info.plist"
         with patch.object(release, "run"):
-            converter = manifest.with_name("metal_shaders.py")
-            info["Halo3MetalConverterID"] = release.digest(release.REPO / "port/tools/metal/shaders.py")
+            converter = manifest.parent / "Tools/metal-shaders"
+            converter.parent.mkdir()
+            info["Halo3MetalConverterID"] = hashlib.sha256(b"converter").hexdigest()
             path.write_bytes(plistlib.dumps(info))
             with self.assertRaisesRegex(ValueError, "Metal shader converter"):
                 release.verify_bundle(app, tag, "arm64")
+            converter.write_bytes(b"converter")
+            converter.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, "license"):
+                release.verify_bundle(app, tag, "arm64")
+            license = manifest.parent / "Licenses/SPIRV-Cross.txt"
+            license.parent.mkdir()
+            license.write_text("license")
             converter.write_bytes(b"outdated")
             with self.assertRaisesRegex(ValueError, "Metal shader converter"):
                 release.verify_bundle(app, tag, "arm64")
-            converter.write_bytes((release.REPO / "port/tools/metal/shaders.py").read_bytes())
+            converter.write_bytes(b"converter")
             release.verify_bundle(app, tag, "arm64")
             original = manifest.read_bytes()
             manifest.write_bytes(b"{}")
             with self.assertRaisesRegex(ValueError, "settings manifest"):
                 release.verify_bundle(app, tag, "arm64")
             manifest.write_bytes(original)
-            for key, wrong in (("Halo3MetalConverterID", "stale"), ("Halo3Architecture", "x86_64"),
+            for key, wrong in (("LSMinimumSystemVersion", "14.4"), ("Halo3MetalConverterID", "stale"), ("Halo3Architecture", "x86_64"),
                                ("Halo3ReleaseVersion", "v0.21.0-beta.30"),
                                ("Halo3SetupProtocol", 0), ("Halo3PlaytestProfile", "local"),
                                ("CFBundleVersion", "0.20.0"), ("CFBundlePackageType", "BNDL"),
