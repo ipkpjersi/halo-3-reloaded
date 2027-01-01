@@ -6203,8 +6203,11 @@ const s_gpu_backend_ops k_ops = {
     op_swapchain_acquire,
     op_cmd_blit_to_swapchain,
     op_swapchain_present,
+    nullptr, // cmd_xenos_vertex_input
+    nullptr, // loads_color_inside_pass
+    nullptr, // cmd_begin_rendering_with_load
 };
-static_assert(sizeof(k_ops) == 110 * sizeof(void *), "every operation of s_gpu_backend_ops");
+static_assert(sizeof(k_ops) == 113 * sizeof(void *), "every operation of s_gpu_backend_ops");
 
 // ---- creation ----
 

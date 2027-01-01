@@ -2608,7 +2608,7 @@ void end_pass()
 }
 
 bool begin_pass(s_gpu_image *const *colors, uint32_t count, const s_target_entry *depth_target,
-                const s_gpu_clear *clear)
+                const s_gpu_clear *clear, const s_gpu_color_load *load = nullptr)
 {
     s_gpu_image *depth = depth_target != 0 ? depth_target->image : 0;
     g_diag_pass_start = 0;
@@ -2622,7 +2622,10 @@ bool begin_pass(s_gpu_image *const *colors, uint32_t count, const s_target_entry
             g_diag_pass_start = port_diag_timer();
         }
     }
-    gpu_cmd_begin_rendering(g_gpu, colors, count, depth, clear);
+    if (load)
+        gpu_cmd_begin_rendering_with_load(g_gpu, colors, count, depth, clear, load);
+    else
+        gpu_cmd_begin_rendering(g_gpu, colors, count, depth, clear);
     pass_format_changed();
     clear_pass_attachments();
     if (!gpu_rendering(g_gpu, 0, 0))
@@ -2936,8 +2939,27 @@ void return_color_snapshot(s_texture_entry *texture)
 
 constexpr uint32_t k_shadow_map_logical_target = 2;
 
+static bool using_native_metal()
+{
+#if defined(HALO3_NATIVE_METAL)
+    return g_gpu->caps.kind == k_gpu_backend_metal;
+#else
+    return false;
+#endif
+}
+
+bool metal_option(const char *name)
+{
+    const char *setting = getenv(name);
+    return !setting || strcmp(setting, "0") != 0;
+}
+
 bool can_exchange_resolve_images()
 {
+    if (using_native_metal()) {
+        static const bool enabled = metal_option("HALO3_METAL_RESOLVE_HANDOFF");
+        return enabled;
+    }
     return g_vk || g_gpu->caps.kind == k_gpu_backend_d3d12;
 }
 
@@ -2961,11 +2983,12 @@ bool color_conversion_destination(const s_gpu_image_desc &desc)
 // every depth image. This does not grant it colour snapshot support.
 bool can_exchange_shadow_maps()
 {
-    return can_exchange_resolve_images() || g_gpu->caps.kind == k_gpu_backend_d3d11;
+    return g_vk || g_gpu->caps.kind == k_gpu_backend_d3d12 || g_gpu->caps.kind == k_gpu_backend_d3d11;
 }
 
 bool can_exchange_float_targets()
 {
+    if (using_native_metal()) return can_exchange_resolve_images();
     if (g_vk) return true;
     if (g_gpu->caps.kind != k_gpu_backend_d3d12) return false;
     // For measuring the cost of adding storage views separately from the saved copies.
@@ -3293,7 +3316,8 @@ s_target_entry *target_for(const s_port_vk_surface *surface)
     // backings if both support storage. Keep the original RT allocation as fallback.
     const uint32_t rt_usage = desc.usage;
     if (!surface->depth && !surface->msaa_samples && can_exchange_float_targets() &&
-        (g_vk || (host_format == k_gpu_format_r16g16b16a16_sfloat && xe_bloom_target(surface->logical_target))) &&
+        (g_vk || using_native_metal() ||
+         (host_format == k_gpu_format_r16g16b16a16_sfloat && xe_bloom_target(surface->logical_target))) &&
         (texel_layout(surface->d3d_format) == k_xenos_format_16_16_16_16_float ||
          texel_layout(surface->d3d_format) == k_xenos_format_2_10_10_10_float) &&
         gpu_format_storage(g_gpu, host_format))
@@ -3826,18 +3850,19 @@ void logical_discard_contents(s_target_entry *entry)
     }
 }
 
-bool logical_needs_sync(const s_target_entry *entry)
+bool logical_clear_pending(const s_target_entry *entry)
 {
-    if (!has_logical_target(entry))
-        return false;
-    if (logical_active_owner(entry) != 0)
-        return true;
     for (const s_logical_clear &pending : g_logical_clears) {
         if (pending.logical_target == entry->logical_target && pending.serial > entry->content &&
             (pending.depth != 0) == (entry->depth != 0))
             return true;
     }
     return false;
+}
+
+bool logical_needs_sync(const s_target_entry *entry)
+{
+    return has_logical_target(entry) && (logical_active_owner(entry) != 0 || logical_clear_pending(entry));
 }
 
 // If `entry` would need logical_sync_owner via gpu_cmd_reinterpret_7e3 from `owner->image` (and has no pending
@@ -3866,7 +3891,7 @@ s_target_entry *logical_7e3_owner(s_target_entry *entry)
 
 // If `entry` would need logical_sync_owner via gpu_cmd_convert_pwl from `owner->image` (and has no pending
 // logical_apply_clear), returns `owner` and writes `*out_encode`; else NULL. Used by port_vk_resolve to convert
-// directly into the resolve texture without an intermediate copy through `entry->image`.
+// directly into the resolve texture without an intermediate copy through `entry->image`, and by color_load_source.
 s_target_entry *logical_pwl_owner(s_target_entry *entry, uint32_t *out_encode)
 {
     if (entry == 0 || entry->depth)
@@ -3964,6 +3989,56 @@ uint32_t attached_color_slots(uint32_t written)
     return slots;
 }
 
+bool needs_same_format_copy(const s_target_entry *owner, const s_target_entry *target)
+{
+    return !owner->depth && owner->host_format == target->host_format && owner->msaa == target->msaa &&
+           owner->width == target->width && owner->height == target->height;
+}
+
+s_gpu_image *color_load_source(s_target_entry *target, uint32_t *mode)
+{
+    if (!has_logical_target(target) || target->pending_clear_flags || logical_clear_pending(target))
+        return 0;
+    *mode = k_gpu_color_load_copy;
+    s_target_entry *owner = logical_active_owner(target);
+    if (owner == 0)
+        return target->snapshot_texture ? target_read_image(target) : 0;
+    if (owner->pending_clear_flags)
+        return 0;
+    uint32_t encode = 0;
+    if (logical_pwl_owner(target, &encode) != 0)
+        *mode = encode ? k_gpu_color_load_pwl_encode : k_gpu_color_load_pwl_decode;
+    else if (!needs_same_format_copy(owner, target))
+        return 0;
+    return target_read_image(owner);
+}
+
+bool find_color_load(s_target_entry *const *targets, s_gpu_image *const *colors, uint32_t count,
+                     const s_target_entry *depth, s_gpu_color_load *load)
+{
+    if (!using_native_metal() || g_active_query)
+        return false;
+    static const bool enabled = metal_option("HALO3_METAL_COLOR_LOAD");
+    if (!enabled)
+        return false;
+    s_gpu_image *depth_image = depth != 0 ? depth->image : 0;
+    for (load->slot = 0; load->slot < count; load->slot++) {
+        s_target_entry *target = targets[load->slot];
+        if (!target || target->msaa || (depth && same_logical_target(target, depth)))
+            continue;
+        bool aliases = false;
+        for (uint32_t j = 0; j < count; j++)
+            if (j != load->slot && targets[j] && same_logical_target(target, targets[j]))
+                aliases = true;
+        if (aliases)
+            continue;
+        load->source = color_load_source(target, &load->mode);
+        if (load->source != 0 && xe_layout_call(gpu_loads_color_inside_pass, g_gpu, colors, count, depth_image, load))
+            return true;
+    }
+    return false;
+}
+
 // Makes the bound targets of `slots` (attached_color_slots) the current rendering (begun anew only when they changed);
 // `touches`: whether what is about to be drawn or cleared touches depth or stencil (pass_depth).
 // When `out_slots != 0`, unwritten color slots that would require a logical_sync are dropped before opening a new pass
@@ -4032,10 +4107,14 @@ bool ensure_pass(bool touches, uint32_t slots, uint32_t written = 0xfu, uint32_t
             }
         }
     }
-    // the targets take up what their logical target holds, then own it
-    for (uint32_t i = 0; i < 4; i++) {
+    // A pending conversion can still need the old owner. Finish it in the normal sync order.
+    s_gpu_color_load load = {};
+    s_target_entry *const loaded = !overwrite && !g_pending_7e3_texture &&
+        find_color_load(targets, colors, count, depth_target, &load) ? targets[load.slot] : nullptr;
+    for (uint32_t i = 0; i < count; i++) {
         materialize_pending_7e3_for_owner(targets[i]);
-        logical_sync(targets[i]);
+        if (targets[i] != loaded)
+            logical_sync(targets[i]);
     }
     materialize_pending_7e3_for_owner(depth_target);
     logical_sync(depth_target);
@@ -4044,7 +4123,7 @@ bool ensure_pass(bool touches, uint32_t slots, uint32_t written = 0xfu, uint32_t
     uint32_t discard_snapshots = 0;
     for (uint32_t i = 0; i < count; ++i) {
         auto *t = targets[i];
-        if (!t || t == overwrite || !t->snapshot_texture) continue;
+        if (!t || t == overwrite || t == loaded || !t->snapshot_texture) continue;
         bool full_clear = (t->pending_clear_flags & k_gpu_clear_color) &&
             (!depth_target || (depth_target->host_width >= t->host_width && depth_target->host_height >= t->host_height));
         for (uint32_t j = 0; full_clear && j < count; ++j)
@@ -4088,8 +4167,11 @@ bool ensure_pass(bool touches, uint32_t slots, uint32_t written = 0xfu, uint32_t
         }
         depth_target->pending_clear_flags &= ~(k_gpu_clear_depth | k_gpu_clear_stencil);
     }
-    if (!begin_pass(colors, count, depth != 0 ? depth_target : 0, pass_clear.flags != 0 ? &pass_clear : 0))
+    if (!begin_pass(colors, count, depth != 0 ? depth_target : 0, pass_clear.flags != 0 ? &pass_clear : 0,
+                    loaded ? &load : nullptr))
         return false;
+    if (loaded)
+        unlink_color_snapshot(loaded); // logical_written below assigns the new content serial
     if (extra_clear_mask != 0) {
         for (uint32_t i = 0; i < count; i++) {
             if ((extra_clear_mask & (1u << i)) == 0)
@@ -7315,14 +7397,6 @@ void PORT_MS_ABI port_ui_atlas_write(unsigned x, unsigned y, unsigned width, uns
     write(coverage);
 }
 
-static bool using_native_metal()
-{
-#if defined(HALO3_NATIVE_METAL)
-    return g_gpu->caps.kind == k_gpu_backend_metal;
-#else
-    return false;
-#endif
-}
 
 // The settings that would do nothing with the renderer the game started with: their rows in the menu say so.
 static void report_unavailable_settings()
@@ -8681,6 +8755,14 @@ void PORT_MS_ABI port_vk_shell_trace(int single, unsigned draws, unsigned resolv
     snprintf(line, sizeof(line), "shell tiling executions=%d preflight_draws=%u resolve_groups=%u op=%u ps=%08x%08x\n",
              single ? 1 : 4, draws, resolves, op, ps ? ps->hash_hi : 0, ps ? ps->hash_lo : 0);
     port_write_error(line);
+}
+
+extern "C" int PORT_MS_ABI port_d3d_single_tile_menu()
+{
+    if (!g_gpu || !using_native_metal())
+        return 0;
+    static const bool enabled = metal_option("HALO3_METAL_SINGLE_TILE");
+    return enabled;
 }
 
 int PORT_MS_ABI port_vk_shell_available()
@@ -10388,6 +10470,8 @@ static bool resolve_clamp_range(uint32_t source_host_format, uint32_t dest_d3d_f
 // identify the exact same pixels, including on another resolve to this texture.
 static bool handoff_color_snapshot(s_target_entry *source, s_texture_entry *entry, const s_gpu_image_desc &destination)
 {
+    if (using_native_metal() && (source->back_buffer || source->shell_image))
+        return false;
     if (!can_exchange_resolve_images() || !(destination.usage & k_gpu_image_color_attachment) || source->depth || source->msaa ||
         !has_logical_target(source) || !source->content || source->color_exp_bias ||
         source->pending_clear_flags || entry->cpu_read || g_present_resolve >= 0 || resolve_dumping() ||
@@ -13146,6 +13230,7 @@ uint32_t g_xe_ring_address[GPU_FRAMES_MAX][2];
 // The translated shaders reach vertex streams and memexport destinations by device address (caps.buffer_device_address:
 // Vulkan), else (Direct3D 12) by byte offsets into the buffers each draw binds as views (xe_location).
 bool g_xe_device_addresses;
+bool g_xe_stream_views;
 s_xe_block_cache *g_xe_blocks; // [k_xe_block_count]
 t_list<s_xe_pipeline_entry> g_xe_pipelines;
 s_map g_xe_pipeline_index;
@@ -14020,6 +14105,7 @@ bool xenos_startup()
     g_xe_set_layout[XE_SET_TEXTURES] = layout.textures;
     g_xe_layout = layout.layout;
     g_xe_device_addresses = caps.buffer_device_address != 0;
+    g_xe_stream_views = !g_xe_device_addresses || using_native_metal();
     for (uint32_t i = 0; i < caps.frames_in_flight; i++) {
         g_xe_constant_set[i] = gpu_bind_group_allocate(g_gpu, g_xe_set_layout[XE_SET_CONSTANTS], k_gpu_bind_persistent);
         if (g_xe_constant_set[i] == GPU_NULL_HANDLE)
@@ -15573,7 +15659,7 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     if (export_slots)
         *export_slots = 0;
     if (meta.element_count == 0) {
-        if (!g_xe_device_addresses)
+        if (g_xe_stream_views)
             memset(views, 0, sizeof(s_gpu_buffer *) * XE_D3D12_VERTEX_STREAMS);
         for (uint32_t r = 0, n; (n = xe_rows_next_run(rows, sizeof(*out) / 16u, &r)) != 0; r += n)
             memset((uint8_t *)out + 16u * r, 0, 16u * n);
@@ -15605,7 +15691,7 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     };
     auto reuse = [&](s_xe_vf_template &cached) {
         g_xe_last_vf_template = &cached;
-        if (!g_xe_device_addresses)
+        if (g_xe_stream_views)
             memcpy(views, cached.views, sizeof(cached.views));
         if (out_ptr != 0)
             *out_ptr = &cached.data;
@@ -15688,11 +15774,11 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
             tpl.ring.frame = 0;
             tpl.vf_gen = 0;
             tpl.export_slots = 0;
-            if (!g_xe_device_addresses)
+            if (g_xe_stream_views)
                 memset(tpl.views, 0, sizeof(tpl.views));
             for (uint32_t slot = 0; slot < tpl.slot_count; ++slot)
                 if (!fill_slot(slot)) return false;
-            if (!g_xe_device_addresses)
+            if (g_xe_stream_views)
                 memcpy(views, tpl.views, sizeof(tpl.views));
             // This fill owns a fresh version even when the next draw must refill
             // mutable streams. xe_block can upload its live rows without a CPU mirror.
@@ -15704,7 +15790,7 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     uint32_t hash = 0;
     const s_xenos_vertex_declaration *declaration = declaration_for(draw.declaration(), &hash);
     if (declaration == 0) {
-        if (!g_xe_device_addresses)
+        if (g_xe_stream_views)
             memset(views, 0, sizeof(s_gpu_buffer *) * XE_D3D12_VERTEX_STREAMS);
         for (uint32_t r = 0, n; (n = xe_rows_next_run(rows, sizeof(*out) / 16u, &r)) != 0; r += n)
             memset((uint8_t *)out + 16u * r, 0, 16u * n);
@@ -15784,7 +15870,7 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     tpl.be_mask = be_mask;
     tpl.used_streams = used_streams;
     tpl.slot_count = slots;
-    if (!g_xe_device_addresses)
+    if (g_xe_stream_views)
         memcpy(views, tpl.views, sizeof(tpl.views));
     tpl.vf_gen = xe_next_vertex_fetch_gen();
     return finish_fill();
@@ -20523,6 +20609,8 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
     if (!xe_bind(graphics.pipeline, draw.packet, sys_ptr, vs, ps, vf_ptr, g_vk ? 0 : stream_views, textures, live, vf_gen, sys_gen,
                  linear_gamma_mask, &graphics))
         return;
+    if (using_native_metal())
+        gpu_cmd_xenos_vertex_input(g_gpu, sys_ptr->vertex[0] == 0 ? vf_ptr : nullptr, vf_gen, stream_views);
     set_viewport_scissor(draw.packet);
     if (strip_width) {
         // Relative indices + start match the original unindexed vertex IDs.

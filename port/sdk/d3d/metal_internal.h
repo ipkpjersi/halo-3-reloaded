@@ -33,6 +33,10 @@
 // get_stats reports gpu_frame_ms, metal_gpu_frame_timings the rest, and HALO3_METAL_STATS=1 logs them every 120
 // frames with the frame-time distribution (avg fps, 1% low, max, frames over 20 / 33 ms, present intervals);
 // HALO3_METAL_STATS_FILE=path appends one CSV line per frame (frame, cpu_ms, gpu_ms, present_interval_ms, ...).
+// HALO3_METAL_COLOR_LOAD=1 / =0 forces on or off that a target whose pixels live in another image (the other view of a
+// gamma target, the texture a resolve handed them to) gets them from the first draw of the pass that uses it instead of
+// a helper kernel or a copy before that pass (vulkan_device.cpp ensure_pass). Enabled by default.
+// HALO3_METAL_PASS_TRACE=N logs per-pass GPU timing every Nth frame on supported devices.
 //
 // Retirement is keyed to command buffer completion, not to the frame event: an object retired while frame S is
 // recorded (or after S was submitted) is released at the first frame_begin after S's command buffer COMPLETED
@@ -206,7 +210,10 @@ struct MetalBuffer {
     uint32_t memory_usage;      // e_gpu_memory_usage
     void *contents;             // buffer.contents (always valid: shared storage)
     uint64_t gpu_address;       // buffer.gpuAddress (Metal 3 argument buffers / caps.buffer_device_address)
+    uint64_t content_serial;
 };
+
+uint64_t next_content_serial();
 
 // One entry of the gpu_view table.
 struct MetalViewEntry {
@@ -325,7 +332,7 @@ struct s_metal_frame_timings {
     float cpu_frame_ms;         // last interval between two frame_begin calls (the frame period)
     float cpu_record_ms;        // last frame_begin .. frame_end (recording, incl. the frontend's work)
     float cpu_wait_ms;          // last time frame_begin blocked on the GPU (GPU-bound when large)
-    float gpu_frame_ms;         // last finished frame's GPU time (upload + frame command buffers)
+    float gpu_frame_ms;         // time any command buffer of the last finished frame ran (overlaps count once)
     float avg_cpu_frame_ms;     // exponential averages (1/16) of the above
     float avg_cpu_record_ms;
     float avg_cpu_wait_ms;
@@ -339,6 +346,7 @@ struct s_metal_frame_timings {
 struct MetalPipelineState;  // metal_pipeline.mm
 struct MetalCommandState;   // metal_commands.mm
 struct MetalPresentState;   // metal_present.mm
+struct MetalPassTrace;
 
 // The backend object (s_gpu_backend * is a MetalBackend *).
 struct MetalBackend {
@@ -386,6 +394,8 @@ struct MetalBackend {
     uint64_t previous_begin_ns;         // CPU time of the frame_begin before it
     uint64_t pipeline_wait_ns = 0;     // recording thread only, reset at frame begin
     uint32_t stats_log;                 // HALO3_METAL_STATS: log the timings every 120 frames
+    uint32_t pass_trace_period;
+    MetalPassTrace *pass_trace;
     MetalFrameHistory *history;         // frame-time distribution / CSV (HALO3_METAL_STATS, _STATS_FILE; else NULL)
     std::atomic<uint32_t> pipelines_created{0}; // gpu_pipelines_created (metal_pipeline.mm increments)
     uint32_t occlusion_active;          // an occlusion query is open (metal_commands.mm sets it)
@@ -516,5 +526,9 @@ id<MTLComputeCommandEncoder> metal_commands_helper_compute_encoder(MetalBackend 
 // surface_destroy, swapchain_create, swapchain_destroy, swapchain_acquire, swapchain_present.
 void metal_present_fill_ops(s_gpu_backend_ops &ops);
 void metal_present_shutdown(MetalBackend &b);                // free present_state (destroy)
+struct MetalColorLoadFunctions {
+    id<MTLFunction> vertex, fragment;
+};
+MetalColorLoadFunctions metal_color_load_functions(MetalBackend &b, uint32_t mode);
 
 #endif // PORT_D3D_METAL_INTERNAL_H

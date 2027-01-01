@@ -1445,6 +1445,9 @@ const s_gpu_backend_ops k_ops = {
     op_swapchain_acquire,
     op_cmd_blit_to_swapchain,
     op_swapchain_present,
+    nullptr, // cmd_xenos_vertex_input
+    nullptr, // loads_color_inside_pass
+    nullptr, // cmd_begin_rendering_with_load
 };
 
 } // namespace

@@ -28,7 +28,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <Foundation/Foundation.h>
-#include "metal_internal.h"
+#include "metal_pass_trace.h"
 #include <atomic>
 #include <dispatch/dispatch.h>
 #include <math.h>
@@ -116,6 +116,16 @@ kernel void h3_edram_7e3(texture2d<float, access::read> source [[texture(0)]],
 }
 
 // pwl_convert.hlsl (PWL_ENCODE 0 / 1)
+static float4 pwl_decoded(float4 color)
+{
+    return float4(pwl_to_linear(color.r), pwl_to_linear(color.g), pwl_to_linear(color.b), color.a);
+}
+
+static float4 pwl_encoded(float4 color)
+{
+    return float4(linear_to_pwl(color.r), linear_to_pwl(color.g), linear_to_pwl(color.b), color.a);
+}
+
 static bool pwl_in_range(texture2d<float, access::read> source, texture2d<float, access::write> destination, uint2 id)
 {
     const uint2 extent = min(uint2(destination.get_width(), destination.get_height()),
@@ -129,9 +139,7 @@ kernel void h3_pwl_decode(texture2d<float, access::read> source [[texture(0)]],
 {
     if (!pwl_in_range(source, destination, id))
         return;
-    float4 color = source.read(id);
-    color.rgb = float3(pwl_to_linear(color.r), pwl_to_linear(color.g), pwl_to_linear(color.b));
-    destination.write(color, id);
+    destination.write(pwl_decoded(source.read(id)), id);
 }
 
 kernel void h3_pwl_encode(texture2d<float, access::read> source [[texture(0)]],
@@ -140,9 +148,7 @@ kernel void h3_pwl_encode(texture2d<float, access::read> source [[texture(0)]],
 {
     if (!pwl_in_range(source, destination, id))
         return;
-    float4 color = source.read(id);
-    color.rgb = float3(linear_to_pwl(color.r), linear_to_pwl(color.g), linear_to_pwl(color.b));
-    destination.write(color, id);
+    destination.write(pwl_encoded(source.read(id)), id);
 }
 
 // resolve_downscale.hlsl
@@ -684,6 +690,32 @@ fragment float4 h3_present_fs(present_varyings in [[stage_in]], texture2d<float>
     constexpr sampler linear_clamp(filter::linear, address::clamp_to_edge);
     return source.sample(linear_clamp, in.uv * uv_scale);
 }
+
+struct color_load_out {
+    float4 slot0 [[color(0)]];
+    float4 slot1 [[color(1)]];
+    float4 slot2 [[color(2)]];
+    float4 slot3 [[color(3)]];
+};
+
+static color_load_out in_every_slot(float4 color) { return { color, color, color, color }; }
+
+fragment color_load_out h3_load_copy(float4 position [[position]], texture2d<float, access::read> source [[texture(0)]])
+{
+    return in_every_slot(source.read(uint2(position.xy)));
+}
+
+fragment color_load_out h3_load_pwl_decode(float4 position [[position]],
+                                           texture2d<float, access::read> source [[texture(0)]])
+{
+    return in_every_slot(pwl_decoded(source.read(uint2(position.xy))));
+}
+
+fragment color_load_out h3_load_pwl_encode(float4 position [[position]],
+                                           texture2d<float, access::read> source [[texture(0)]])
+{
+    return in_every_slot(pwl_encoded(source.read(uint2(position.xy))));
+}
 )MSL";
 
 enum e_kernel : uint32_t {
@@ -707,6 +739,10 @@ const char *const k_kernel_names[k_kernel_count] = {
     "h3_depth_pack_20e4", "h3_depth_pack_unorm24", "h3_display_gamma", "h3_resolve_scale",
     "h3_fxaa", "h3_smaa_edge", "h3_smaa_weight", "h3_smaa_blend",
 };
+
+NSString *const k_color_load_names[] = { @"h3_load_copy", @"h3_load_pwl_decode", @"h3_load_pwl_encode" };
+static_assert(sizeof(k_color_load_names) / sizeof(k_color_load_names[0]) == k_gpu_color_load_pwl_encode + 1,
+              "k_color_load_names has a name per e_gpu_color_load");
 
 // Threads per threadgroup (Apple GPUs: SIMD width 32): 8x8 tiles, 16x8 for the per-texel-cheap passes.
 MTLSize kernel_group(uint32_t kernel)
@@ -911,8 +947,10 @@ void present_rect(uint32_t sw, uint32_t sh, uint32_t tw, uint32_t th, uint32_t w
     out[3] = dst_h;
 }
 
+using NewRenderEncoder = id<MTLRenderCommandEncoder> (^)(MTLRenderPassDescriptor *pass);
+
 // Draws the top-left tw x th of `source` into `destination` (cleared black outside the letterboxed rectangle).
-bool encode_present(MetalPresentState &s, id<MTLCommandBuffer> commands, id<MTLRenderPipelineState> pipeline,
+bool encode_present(MetalPresentState &s, NewRenderEncoder new_encoder, id<MTLRenderPipelineState> pipeline,
                     id<MTLTexture> source, uint32_t tw, uint32_t th, id<MTLTexture> destination)
 {
     const uint32_t sw = (uint32_t)destination.width, sh = (uint32_t)destination.height;
@@ -923,7 +961,7 @@ bool encode_present(MetalPresentState &s, id<MTLCommandBuffer> commands, id<MTLR
     uint32_t rect[4];
     present_rect(sw, sh, tw, th, s.window_width, s.window_height, rect);
     s.present_pass.colorAttachments[0].texture = destination;
-    id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:s.present_pass];
+    id<MTLRenderCommandEncoder> encoder = new_encoder(s.present_pass);
     s.present_pass.colorAttachments[0].texture = nil; // do not keep the drawable alive
     if (encoder == nil)
         return false;
@@ -999,6 +1037,7 @@ uint32_t run_kernel(MetalBackend &b, const char *name, uint32_t kernel, id<MTLTe
     if (encoder == nil)
         return 0;
     encode_kernel(encoder, pipeline, kernel, source, destination, extra, parameters, parameters_offset, width, height);
+    metal_note_helper(b, k_kernel_names[kernel], source, destination);
     // The compute encoder stays open so back-to-back helper kernels share it; whatever opens the next encoder closes it.
     return 1;
 }
@@ -1248,7 +1287,12 @@ void op_cmd_blit_to_swapchain(s_gpu_backend *gpu, s_gpu_render_target *target)
         b.base.ops->cmd_end_rendering(&b.base);
     else
         metal_end_encoders(b);
-    encode_present(*b.present_state, b.command_buffer, pipeline, t->color->texture, t->width, t->height, drawable);
+    MetalBackend *backend = &b;
+    const NewRenderEncoder new_encoder = ^(MTLRenderPassDescriptor *pass) {
+        return metal_new_render_encoder(*backend, pass, "present");
+    };
+    if (encode_present(*b.present_state, new_encoder, pipeline, t->color->texture, t->width, t->height, drawable))
+        metal_note_shader_work(b, 0);
 }
 
 } // namespace
@@ -1448,7 +1492,10 @@ static bool metal_present_selftest(MetalBackend &b)
         run(k_kernel_smaa_weight, aa_edges, aa_weights, nil, scale_buffer, 0, 2, 2);
         run(k_kernel_smaa_blend, src_aa, dst_smaa, aa_weights, scale_buffer, 0, 2, 2);
         [e endEncoding];
-        encode_present(*state, commands, present, src_present, 2, 2, dst_present);
+        const NewRenderEncoder new_encoder = ^(MTLRenderPassDescriptor *pass) {
+            return [commands renderCommandEncoderWithDescriptor:pass];
+        };
+        encode_present(*state, new_encoder, present, src_present, 2, 2, dst_present);
     });
     if (submitted != k_gpu_ok) {
         t.check("submission", false, "the command buffer failed");
@@ -1585,6 +1632,12 @@ extern "C" uint32_t metal_cmd_antialias(s_gpu_backend *gpu, s_gpu_image *source,
     return run_kernel(b, name, k_kernel_smaa_edge, src, e, nil, buffer, offset, width, height) &&
            run_kernel(b, name, k_kernel_smaa_weight, e, w, nil, buffer, offset, width, height) &&
            run_kernel(b, name, k_kernel_smaa_blend, src, dst, w, buffer, offset, width, height);
+}
+
+MetalColorLoadFunctions metal_color_load_functions(MetalBackend &b, uint32_t mode)
+{
+    const MetalPresentState &s = present_ready(b);
+    return { s.present_vs, [s.library newFunctionWithName:k_color_load_names[mode]] };
 }
 
 void metal_present_fill_ops(s_gpu_backend_ops &o)
