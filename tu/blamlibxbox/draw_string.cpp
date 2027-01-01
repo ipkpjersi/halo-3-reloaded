@@ -675,7 +675,13 @@ void c_draw_string::parse_string(s_parse_string_state *parse_string_state)
         }
     } while (token == _parsed_none);
 
+#if !defined(_XBOX) || defined(__clang__)
+    // Until the new token is stored, result describes character. previous_result
+    // is one token older and would skip kerning the first pair on each line.
+    switch (parse_string_state->result)
+#else
     switch (parse_string_state->previous_result)
+#endif
     {
     case _parsed_character:
         parse_string_state->previous_character = parse_string_state->character;
@@ -886,6 +892,22 @@ __forceinline void c_draw_string::text_bounds_draw_character(float screen_left, 
         m_text_bounds.y1 = y1;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+// The position and clip are in screen units. The offset and extent passed to
+// draw_character are in glyph texels, scaled once when the quad is drawn.
+static inline void clip_glyph_axis(float low, float high, float scale, float &position, float &offset, float &extent)
+{
+    if (position + extent * scale > high)
+        extent = (high - position) / scale;
+    if (position < low)
+    {
+        offset = (low - position) / scale;
+        position = low;
+        extent -= offset;
+    }
+}
+#endif
+
 // @address 0x19adf8 ?draw_partial@c_draw_string@@AAAXPAVc_font_cache_base@@PAUs_parse_string_state@1@J@Z
 void c_draw_string::draw_partial(c_font_cache_base *font_cache, s_parse_string_state *parse_state, long length)
 {
@@ -895,8 +917,13 @@ void c_draw_string::draw_partial(c_font_cache_base *font_cache, s_parse_string_s
     visible.y0 = -32768.0f;
     visible.x1 = 32767.0f;
     visible.y1 = 32767.0f;
+#if !defined(_XBOX) || defined(__clang__)
+    if (scale <= 0.0f)
+        return;
+#else
     if (scale > 1.0f)
         scale = 1.0f;
+#endif
     if (m_bounds.x0 > visible.x0)
         visible.x0 = m_bounds.x0;
     if (m_bounds.x1 < visible.x1)
@@ -957,7 +984,9 @@ void c_draw_string::draw_partial(c_font_cache_base *font_cache, s_parse_string_s
                         y = m_cursor.y - get_scale_internal() * m_styled_font_header->ascending_height;
                         height = (float)(m_styled_font_header->ascending_height + m_styled_font_header->descending_height + 1);
                     }
-#endif
+                    clip_glyph_axis(visible.x0, visible.x1, scale, x, tx, width);
+                    clip_glyph_axis(visible.y0, visible.y1, scale, y, ty, height);
+#else
                     if ((x + width) * scale > visible.x1)
                         width = visible.x1 - x;
                     if (x < visible.x0)
@@ -974,6 +1003,7 @@ void c_draw_string::draw_partial(c_font_cache_base *font_cache, s_parse_string_s
                         y = visible.y0;
                         height -= ty;
                     }
+#endif
                     if (width > 0.0f && height > 0.0f)
                     {
                         if (m_flags.test(_draw_text_compute_bounds_only_bit))
@@ -1115,6 +1145,11 @@ bool c_draw_string::draw_internal(c_font_cache_base *font_cache, const utf32 *st
             switch (token)
             {
             case _parsed_character:
+#if !defined(_XBOX) || defined(__clang__)
+                // A forced wrap in an unbroken word has no separator token.
+                // Start the next line without kerning against the old line.
+                parse_state.result = _parsed_end_of_line;
+#endif
                 wrapped_line_index = (short)(wrapped_line_index + 1);
                 if (wrapped_line_index > max_wrapped_line_index)
                     max_wrapped_line_index = wrapped_line_index;
