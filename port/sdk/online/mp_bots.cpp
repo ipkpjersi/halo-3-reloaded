@@ -2876,6 +2876,7 @@ struct s_bot_shipped_map {
     const unsigned int *data;
 };
 #include "mp_bots_shipped.inl"
+#include "mp_bots_nav_start.inl"
 #include "mp_bots_traversal_io.inl"
 #include "mp_bots_surface.inl"
 
@@ -2911,8 +2912,9 @@ static bool bot_map_shipped_usable(const s_bot_shipped_map &e)
 
 static bool bot_map_shipped_exists(void)
 {
+    const unsigned long terrain = bot_shipped_terrain(g_map_memory.map_id, g_map_memory.terrain);
     for (int i = 0; i < k_bot_shipped_map_count; i++) {
-        if (k_bot_shipped_maps[i].map_id == g_map_memory.map_id && k_bot_shipped_maps[i].terrain == g_map_memory.terrain &&
+        if (k_bot_shipped_maps[i].map_id == g_map_memory.map_id && k_bot_shipped_maps[i].terrain == terrain &&
             bot_map_shipped_usable(k_bot_shipped_maps[i]))
             return true;
     }
@@ -2923,9 +2925,10 @@ static bool bot_map_shipped_exists(void)
 // as a map file of no matches and nothing shown. Its size, or 0.
 static unsigned int bot_map_shipped_fill(void)
 {
+    const unsigned long terrain = bot_shipped_terrain(g_map_memory.map_id, g_map_memory.terrain);
     for (int i = 0; i < k_bot_shipped_map_count; i++) {
         const s_bot_shipped_map &e = k_bot_shipped_maps[i];
-        if (e.map_id != g_map_memory.map_id || e.terrain != g_map_memory.terrain || !bot_map_shipped_usable(e))
+        if (e.map_id != g_map_memory.map_id || e.terrain != terrain || !bot_map_shipped_usable(e))
             continue;
         const unsigned char *blob = (const unsigned char *)e.data;
         s_bot_map_file_header h;
@@ -3290,6 +3293,15 @@ static bool bot_map_memory_begin(long current_tick)
     }
     if (!why)
         break;
+    }
+    if (port_diag_enabled()) {
+        char line[208];
+        const bool shipped = !why && g_map_memory.source[0] == 's';
+        csnzprintf(line, sizeof(line), "mp-bots: navigation map=%ld engine=%ld layout=%08lx terrain=%08lx source=%s bake=%08lx nodes=%ld\n",
+            g_map_memory.map_id, g_map_memory.engine, g_map_memory.layout, g_map_memory.terrain,
+            why ? (forced ? "resurvey" : "survey") : (shipped ? "shipped" : "local"),
+            shipped ? bot_shipped_terrain(g_map_memory.map_id, g_map_memory.terrain) : 0ul, why ? 0L : header->count);
+        port_write_error(line);
     }
     if (bot_tele_on()) {
         char line[160];
