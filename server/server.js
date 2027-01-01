@@ -814,7 +814,7 @@ const links = new Map();
 
 const machinesOf = (account) =>
     [{ id: 'first', platform: account.platform || null, tokenHash: account.tokenHash }, ...(account.devices || [])];
-const isPlatform = (x) => ['windows', 'mac', 'linux'].includes(x);
+const isPlatform = (x) => ['windows', 'mac', 'linux', 'android'].includes(x);
 
 // An account's linked machines, on disk before the reply, or unchanged.
 function setDevices(account, devices) {

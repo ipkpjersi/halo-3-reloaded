@@ -7,13 +7,21 @@ The Android host, launcher and build tools are adapted from [Android work by Aar
 ## Set up a device
 
 1. Install the APK and open **Halo 3 Reloaded**. For a development build with USB debugging enabled, run `adb install -r build-pc/android/halo3-debug.apk`.
-2. Choose **Disc image** for an uncompressed, locally readable Xbox 360 Halo 3 ISO, or **Disc folder** for the folder containing `default.xex` and `maps/`. The launcher copies game files to its app-specific storage. Leave it open until the import finishes. You can also import multiplayer maps from your ODST Disc 2 ISO.
+2. Choose **Install Halo 3**. The launcher checks for disc images in the game folder and the app’s external files folders, including their `Discs` subfolders. Select a detected image or choose **Choose ISO** or **Choose folder** for the folder containing `default.xex` and `maps/`. Leave the launcher open while it copies the game. Under **Manage game** you can add ODST Disc 2 maps the same way. The launcher distinguishes them from Halo 3 automatically. ODST Campaign Disc 1 is unsupported.
 3. Keep the launcher open while it builds Vulkan shaders from the installed maps and the app's game library. This runs locally after a disc or ODST map import. The launcher also builds a missing pack on first opening an existing installation. It reuses the completed pack on later launches.
 4. When the launcher says **Ready to play**, choose **Play**. Vulkan prepares common graphics pipelines in the background during the intro and menus. You can start a match immediately. Work continues during play, prioritising the loading map. The first use of an uncached effect can still hitch. For trouble starting the game, check `adb logcat -s Halo3 AndroidRuntime` for the first renderer or file error.
 
 **Build shaders** retries an interrupted build. **Rebuild shaders** replaces an existing pack, for example after a driver update or if an old desktop pack fails. You can cancel a build. The launcher checks the new pack before replacing the previous file. After a map import, Play waits for an updated pack. **Import pack** remains available for a compatible Vulkan pack from your own matching Reloaded installation.
 
 The APK contains no disc data or game shader packs. Install updates over the existing app with the same app ID and signing key. **Uninstalling or clearing app data can erase the install and saves, including on an SD card.**
+
+## Bring a profile from your PC
+
+On your computer, select your named profile and choose **Menu → Profiles → QR / code**. On Android, tap **Link profile** and scan the QR on your computer. If you can’t scan it, tap **Enter code instead**, type the six characters shown alongside the QR and tap **Connect**. Devices without a rear camera go straight to code entry. Approve on your computer only when the profile and number match on both screens. Codes expire after five minutes.
+
+The scanner uses ZXing Core locally. Your phone creates its own sign-in and keeps it in private app storage. Tap the profile name to add another profile, switch, sync now or use local Player 1. Pair each named profile separately.
+
+The launcher syncs when opened, before play and on return from the game. It combines completed missions and skulls and uses the PC’s appearance and controls on first link. Later changes use the more recent settings. If you play offline, reopen the launcher online to sync before switching devices. The dashboard can display linked gamerscore. Mid-mission checkpoints, Forge files and native achievement records stay local.
 
 ## Choose where to keep data
 
@@ -99,6 +107,17 @@ build-pc/android-tests/texture565
 
 ## Check the installer, storage and touch controls
 
+APK packaging fetches ZXing Core 3.5.3 once from Maven Central and checks its SHA-256 digest. For offline builds set `HALO3_ZXING_JAR` to that JAR. Its licence is bundled in `res/raw/zxing_license.txt`.
+
+For host-side linking tests, set `cp` to the classpath containing ZXing Core 3.5.3 and `org.json:json:20240303`. Pass the desktop link test’s `code.png` to also check QR interoperability.
+
+```bash
+src=port/packaging/android/src/io/github/madebyjordan/halo3reloaded
+javac --release 8 -cp "$cp" -d build-pc/android-tests "$src"/{ProfileData,ProfileService}.java \
+  port/packaging/android/tests/ProfileTest.java
+java -cp "build-pc/android-tests:$cp" io.github.madebyjordan.halo3reloaded.ProfileTest
+```
+
 The JDK-only checks use synthetic inputs. From the repository root run
 
 ```bash
@@ -123,6 +142,8 @@ Before distributing a build, test a fresh install and a signed upgrade on physic
 - Check disc import with no existing shader pack. Confirm automatic generation, then relaunch and verify reuse. Cancel a rebuild and verify the original pack still works. Import additional maps, verify the pack updates and check manual pack import.
 - Move each data category separately. Compare file hashes, restart, check the active locations and confirm new saves go to the selected folder. Check cancellation, a full drive and a disconnected SD card. Remount the card and refresh before launching.
 - Check controller input, a map load, Home and resume, rotation and save persistence.
+- In portrait and landscape, check that **Link profile** shows its full border beside the logo and opens the scanner or code entry when tapped near the bottom. Repeat with larger text.
+- Check both QR and manual pairing with an Android-enabled account server. Deny camera access and verify manual entry. Verify cancellation and expiry, then link two profiles separately and check progress in each direction after closing the game.
 - Start a match using touch alone. Move, aim and fire together, pause, edit the layout, and check it after a restart. Connect a controller while touching the screen and verify that held actions stop. Disconnect the controller to restore the pad. Check motion aiming in both landscape orientations.
 - Check the first HD menu text, then play two movies with sound, including pause and resume. These exercise static objects stored in 32-bit game fields.
 - Open a campaign terminal and check scrolling in both directions. Compare the same saved film on Android and desktop for simulation drift.

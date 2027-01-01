@@ -55,6 +55,12 @@ public final class Halo3GameActivity extends NativeActivity {
             Os.setenv("HALO3_ANDROID_SAVES", storageLock != null && saves != null ? saves : "", true);
             if (pack != null) Os.setenv("HALO3_SHADER_PACK", pack, true);
             Os.setenv("HALO3_DATA", getFilesDir().getAbsolutePath(), true);
+            String player = getIntent().getStringExtra("player");
+            if (ProfileData.validName(player)) {
+                Os.setenv("HALO3_PROFILE_NAME", player, true);
+                Os.setenv("RECOMPLAUNCHER", "1", true);
+                Os.setenv("HALO_RELOADED_PLAYER", player, true);
+            }
             if (disc != null) Os.setenv("HALO3_DISC", disc, true);
             Locale loc = Locale.getDefault();
             if (loc != null) {

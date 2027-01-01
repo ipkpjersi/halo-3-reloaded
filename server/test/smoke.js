@@ -509,6 +509,12 @@ async function linking(a, b) {
     await removeDevice(pc, mac.id);
     assert.strictEqual((await call('GET', session, undefined, pc))[0], 200);
 
+    const android = machine('android');
+    await link(pc, android);
+    assert.strictEqual((await devices(pc))[1].machines.find(m => m.id === android.id).platform, 'android');
+    await removeDevice(pc, android.id);
+    assert.strictEqual((await devices(android.token))[0], 401);
+
     // the owner's tool: any machine, and the next one takes the first one's place
     const next = machine('mac'), last = machine('linux');
     await link(pc, next);

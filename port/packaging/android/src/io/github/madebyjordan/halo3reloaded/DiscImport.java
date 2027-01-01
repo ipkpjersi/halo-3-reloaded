@@ -70,7 +70,24 @@ final class DiscImport {
                     "the original Halo 3 disc or its extracted top-level folder."));
     }
 
+    // Read the directory once. A second-disc import must never replace the base game.
+    DiscImport detected() throws IOException {
+        if (multiplayer) return this;
+        if (files.containsKey("maps/h100.map"))
+            throw new IOException("This is ODST Campaign Disc 1. Choose Halo 3 or ODST Disc 2 for multiplayer maps.");
+        if (files.containsKey("maps/005_intro.map")) return this;
+        if (!files.containsKey("maps/armory.map") || !files.containsKey("maps/docks.map"))
+            throw new IOException("No Halo 3 disc found. Select an ISO or the folder with default.xex and maps.");
+        DiscImport extra = new DiscImport(true);
+        for (Map.Entry<String, Entry> item : files.entrySet())
+            extra.add(item.getKey(), item.getValue().size, item.getValue().copy);
+        return extra;
+    }
+
     void install(File root, Progress progress) throws IOException {
+        if (multiplayer && !map(new File(root, "maps/005_intro.map")))
+            throw new IOException("ODST Disc 2 adds multiplayer maps. Install your Halo 3 game disc first.");
+        progress.show(multiplayer ? "Installing ODST Disc 2 maps" : "Installing Halo 3", 0, -1);
         if (multiplayer) {
             for (String map : DLC) {
                 require("maps/" + map + ".map");

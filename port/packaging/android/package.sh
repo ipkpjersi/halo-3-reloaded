@@ -75,12 +75,19 @@ fi
   "${debug[@]}" --version-name "$version" --version-code "$code" --min-sdk-version "$minimum_api" \
   --target-sdk-version "$target_api" -I "$platform" \
   -o "$stage/unsigned.apk" "$stage/resources.zip"
+# Offline builds may point HALO3_ZXING_JAR at a pre-fetched copy.
+zxing=${HALO3_ZXING_JAR:-"$out/zxing-core-3.5.3.jar"}
+if [[ ! -f "$zxing" && -z ${HALO3_ZXING_JAR:-} ]]; then
+  curl -fsSL https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar -o "$stage/core.jar"
+  mv "$stage/core.jar" "$zxing"
+fi
+echo "8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82  $zxing" | shasum -a 256 -c -
 sources=("$here"/src/io/github/madebyjordan/halo3reloaded/*.java "$stage"/generated/io/github/madebyjordan/halo3reloaded/R.java)
 "$jdk/bin/javac" -J-Djava.io.tmpdir="$TMPDIR" --release 8 -encoding UTF-8 -Xlint:all -Werror \
-  -classpath "$platform" -d "$stage/classes" "${sources[@]}"
+  -classpath "$platform:$zxing" -d "$stage/classes" "${sources[@]}"
 "$jdk/bin/jar" -J-Djava.io.tmpdir="$TMPDIR" cf "$stage/classes.jar" -C "$stage/classes" .
 "$tools/d8" -JDjava.io.tmpdir="$TMPDIR" --release --lib "$platform" --min-api "$minimum_api" \
-  --output "$stage/dex" "$stage/classes.jar"
+  --output "$stage/dex" "$stage/classes.jar" "$zxing"
 for binary in libhalo3.so libshaderpack.so; do
   "$strip" --strip-unneeded -o "$stage/lib/arm64-v8a/$binary" "$build/$binary"
 done
