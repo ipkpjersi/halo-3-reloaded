@@ -59,7 +59,7 @@ static port_setting_descriptor k_display_rows[] = {
 };
 
 static const port_setting_descriptor k_graphics_rows[] = {
-    { PORT_SETTING_DRAW_DISTANCE, "Draw Distance", "Extends object and decorator visibility and keeps higher object detail farther away.",
+    { PORT_SETTING_DRAW_DISTANCE, "Draw Distance", "Shows objects, foliage and decals farther away and keeps more detail on distant objects.",
       { "1", "2", "4" }, { "Original", "High (2x)", "Ultra (4x)" } },
     { PORT_SETTING_ANISOTROPY, "Anisotropic Filtering", "Sharpens textures viewed at oblique angles.",
       { "0", "4", "8", "16" }, { "Original", "4x", "8x", "16x" } },

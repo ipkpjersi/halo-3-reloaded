@@ -184,7 +184,7 @@
       "id": "draw_distance",
       "label": "Draw distance",
       "group": "Display",
-      "help": "Draw objects and scenery farther from the camera.",
+      "help": "Draw objects, scenery and decals farther from the camera.",
       "choices": [
         { "label": "Original", "set": { "display/draw_distance": "1" } },
         { "label": "High", "set": { "display/draw_distance": "2" } },

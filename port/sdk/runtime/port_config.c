@@ -137,7 +137,7 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
     { k_section_display, "renderer", "HALO3_RENDERER", k_kind_choice, 0, 0, 0, k_renderers, "auto",
       PORT_RENDERER_COMMENT },
     { k_section_display, "draw_distance", "HALO3_DRAW_DISTANCE", k_kind_choice, 1, 0, 0, k_draw_distances, "2",
-      "object and decorator draw distance: 1 (original), 2 (high), or 4 (ultra)" },
+      "object, decorator and decal draw distance: 1 (original), 2 (high), or 4 (ultra)" },
     { k_section_display, "anisotropy", "HALO3_ANISOTROPY", k_kind_choice, 1, 0, 0, k_anisotropies, "16",
       "anisotropic texture filtering: 0 (original), 4 (4x), 8 (8x), or 16 (16x)" },
     { k_section_display, "antialiasing", "HALO3_AA", k_kind_choice, 1, 0, 0, k_antialiasings, "off",
