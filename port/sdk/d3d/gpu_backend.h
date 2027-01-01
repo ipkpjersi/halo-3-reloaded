@@ -849,19 +849,13 @@ struct s_gpu_backend_ops {
     void (*cmd_blit_to_swapchain)(s_gpu_backend *gpu, s_gpu_render_target *target);
     gpu_result (*swapchain_present)(s_gpu_backend *gpu);
     /* Optional hooks stay at the tail so positional backend tables keep their existing order. */
-#ifdef __cplusplus
-#define GPU_OPTIONAL_OP = nullptr
-#else
-#define GPU_OPTIONAL_OP
-#endif
     void (*cmd_xenos_vertex_input)(s_gpu_backend *gpu, const struct xe_vertex_fetch *fetch, uint32_t generation,
-                                   s_gpu_buffer *const *streams) GPU_OPTIONAL_OP;
+                                   s_gpu_buffer *const *streams);
     uint32_t (*loads_color_inside_pass)(s_gpu_backend *gpu, s_gpu_image *const *colors, uint32_t color_count,
-                                        s_gpu_image *depth, const struct s_gpu_color_load *load) GPU_OPTIONAL_OP;
+                                        s_gpu_image *depth, const struct s_gpu_color_load *load);
     void (*cmd_begin_rendering_with_load)(s_gpu_backend *gpu, s_gpu_image *const *colors, uint32_t color_count,
                                           s_gpu_image *depth, const struct s_gpu_clear *clear,
-                                          const struct s_gpu_color_load *load) GPU_OPTIONAL_OP;
-#undef GPU_OPTIONAL_OP
+                                          const struct s_gpu_color_load *load);
 };
 
 /* A backend: its operations and capabilities, followed by its own state (each backend's object begins with this). */
@@ -1198,7 +1192,10 @@ GPU_INLINE void gpu_cmd_begin_rendering(s_gpu_backend *gpu, s_gpu_image *const *
 { gpu->ops->cmd_begin_rendering(gpu, colors, color_count, depth, clear); }
 GPU_INLINE uint32_t gpu_loads_color_inside_pass(s_gpu_backend *gpu, s_gpu_image *const *colors, uint32_t color_count,
                                                 s_gpu_image *depth, const struct s_gpu_color_load *load)
-{ return gpu->ops->loads_color_inside_pass ? gpu->ops->loads_color_inside_pass(gpu, colors, color_count, depth, load) : 0; }
+{
+    return gpu->ops->loads_color_inside_pass && gpu->ops->cmd_begin_rendering_with_load
+        ? gpu->ops->loads_color_inside_pass(gpu, colors, color_count, depth, load) : 0;
+}
 GPU_INLINE void gpu_cmd_begin_rendering_with_load(s_gpu_backend *gpu, s_gpu_image *const *colors, uint32_t color_count,
                                                   s_gpu_image *depth, const struct s_gpu_clear *clear,
                                                   const struct s_gpu_color_load *load)
