@@ -3,17 +3,54 @@
 enum { REPAIR_NONE, REPAIR_SCAN, REPAIR_DISC, REPAIR_DLC };
 static int repair_request;
 static int repair_program_restored;
+static int repair_web_cache;
 
 static void begin_repair(int mode) {
     repair_mode = mode;
     if (mode == REPAIR_NONE) repair_program_restored = 0;
     repair_request = REPAIR_NONE;
+    repair_web_cache = 0;
     g_cfg.iso_path[0] = g_cfg.odst_dlc_src[0] = 0;
     g_cfg.reextract = g_ui.odst_only_job = 0;
 }
 
+// Check each component below the active data directory before removing anything.
+// 0 means absent, 1 is a directory, -1 is inaccessible, linked or not a directory.
+static int repair_cache_directory(const setup_char *path) {
+#ifdef _WIN32
+    DWORD attr = GetFileAttributesW(path);
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? 0 : -1;
+    }
+    return (attr & FILE_ATTRIBUTE_DIRECTORY) && !(attr & FILE_ATTRIBUTE_REPARSE_POINT) ? 1 : -1;
+#else
+    struct stat st;
+    if (lstat(path, &st) != 0) return errno == ENOENT ? 0 : -1;
+    return S_ISDIR(st.st_mode) ? 1 : -1;
+#endif
+}
+
+static int repair_clear_web_cache(void) {
+    setup_char cache[PATH_CAP], web[PATH_CAP];
+    if (!g_cfg.data_dir[0] || !join_path(cache, PATH_CAP, g_cfg.data_dir, SETUP_TEXT("cache1")) ||
+        !join_path(web, PATH_CAP, cache, SETUP_TEXT("webcache"))) return -1;
+    int state = repair_cache_directory(cache);
+    if (state != 1) return state;
+    state = repair_cache_directory(web);
+    if (state != 1) return state;
+    // The index and downloaded files are flat. Autosaves and films live elsewhere in cache1.
+    remove_disc_tree(web, 2);
+    return repair_cache_directory(web) == 0 ? 1 : -1;
+}
+
 static void repair_complete(int changed) {
-    if (changed || repair_program_restored)
+    repair_web_cache = repair_clear_web_cache();
+    if (repair_web_cache < 0)
+        ui_set_status(100, 0, SETUP_TEXT("Game files checked"), SETUP_TEXT("Could not clear the online cache. Close the game and retry Repair."));
+    else if (repair_web_cache > 0)
+        ui_set_status(100, 0, SETUP_TEXT("Repair complete"), SETUP_TEXT("Game files checked. Online cache cleared."));
+    else if (changed || repair_program_restored)
         ui_set_status(100, 0, SETUP_TEXT("Repair complete"), SETUP_TEXT("Game files repaired. Ready to play."));
     else
         ui_set_status(100, 0, SETUP_TEXT("Check complete"), SETUP_TEXT("Game files verified. No repairs needed."));

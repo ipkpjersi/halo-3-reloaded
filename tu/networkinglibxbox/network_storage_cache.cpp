@@ -36,6 +36,7 @@
 #if !defined(_XBOX) || defined(__clang__)
 #include <stdlib.h>
 #include "interface/custom_map_image_port.h"
+extern "C" void __cdecl port_write_error(const char *text);
 #endif
 
 // @flags /TP /O2 /Oc
@@ -182,9 +183,18 @@ extern "C" void network_storage_cache_update(c_network_storage_cache *cache)
     entry->read_buffer=0;
    }
    entry->task_id=-1;
+#if !defined(_XBOX) || defined(__clang__)
+   // Forget failed reads on disk even if the replacement download also fails.
+   if(entry->state==s_network_storage_cache_entry::_state_invalid)
+    cache->m_storage.m_dirty=true;
+#endif
   } else if(entry->state==s_network_storage_cache_entry::_state_writing && network_storage_cache_synchronized_get(&entry->io_done)) {
    entry->task_id=-1;
    entry->state=network_storage_cache_synchronized_get(&entry->io_success)!=0;
+#if !defined(_XBOX) || defined(__clang__)
+   if(entry->state==s_network_storage_cache_entry::_state_invalid)
+    cache->m_storage.m_dirty=true;
+#endif
   } else if(entry->state==s_network_storage_cache_entry::_state_deleting && network_storage_cache_synchronized_get(&entry->io_done)) {
    entry->state=s_network_storage_cache_entry::_state_invalid;
    entry->task_id=-1;
@@ -231,6 +241,14 @@ bool c_network_storage_cache::add_buffer(
     result=true;
     m_storage.m_dirty=true;
    }
+#if !defined(_XBOX) || defined(__clang__)
+   else {
+    // No task will complete this slot. remove() only finds ready entries.
+    m_storage.entries[index].state=s_network_storage_cache_entry::_state_invalid;
+    m_storage.m_dirty=true;
+    port_write_error("port: web cache: could not queue write, using downloaded data\n");
+   }
+#endif
   }
   if(!result && index!=-1) remove(&m_storage.entries[index].cache_key);
  }
@@ -489,6 +507,9 @@ bool c_network_storage_cache::read_cache_entries()
                 unsigned long file_size = count;
                 count = 0;
                 if (file_read(&file, 4, true, &count)
+#if !defined(_XBOX) || defined(__clang__)
+                    && count >= 0
+#endif
                     && count <= 128 && (unsigned long)(count * 148 + 4) <= file_size)
                 {
                     result = true;
@@ -507,12 +528,25 @@ bool c_network_storage_cache::read_cache_entries()
                             result = false;
                             break;
                         }
+#if !defined(_XBOX) || defined(__clang__)
+                        // The indexed length is also the size used to validate the read buffer.
+                        if (m_storage.entries[i].file_size < 0 || m_storage.entries[i].file_size > m_max_cache_size)
+                        {
+                            port_write_error("port: web cache: ignoring entry with invalid size\n");
+                            m_storage.m_dirty = true;
+                            continue;
+                        }
+#endif
                         m_storage.entries[i].state = s_network_storage_cache_entry::_state_ready;
                     }
                 }
             }
             file_close(&file);
         }
+#if !defined(_XBOX) || defined(__clang__)
+        if (!result)
+            port_write_error("port: web cache: cannot read index, rebuilding cache\n");
+#endif
     }
     return result;
 }

@@ -12,6 +12,16 @@ int main(void) {
     strcpy(g_cfg.data_dir, temp);
     assert(unsetenv("HALO3_DLC") == 0);
     begin_repair(REPAIR_SCAN);
+    assert(!repair_clear_web_cache());
+    assert(!mkdir("cache1", 0700) && !mkdir("cache1/webcache", 0700));
+    assert(write_small_text_file("cache1/autosave", "keep"));
+    assert(write_small_text_file("cache1/webcache/dir_001", "index"));
+    assert(write_small_text_file("cache1/webcache/0123456789012345678901234567890123456789", "old"));
+    repair_complete(0);
+    assert(repair_web_cache == 1 && !dir_exists("cache1/webcache") && file_exists("cache1/autosave"));
+    assert(!mkdir("outside", 0700) && write_small_text_file("outside/dir_001", "keep"));
+    assert(!symlink("../outside", "cache1/webcache"));
+    assert(repair_clear_web_cache() == -1 && file_exists("outside/dir_001"));
 
     // A synthetic cache header and one payload word.
     unsigned char bytes[0x3004] = {0};

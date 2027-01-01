@@ -1607,6 +1607,8 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             wcscpy(health.files, wp ? L"Verified" : next == REPAIR_DLC ? L"Needs ODST Disc 2" :
                    next == REPAIR_DISC ? L"Needs Halo 3 disc" : L"Check incomplete");
             if (wp && !next) {
+                if (repair_web_cache > 0) wcscpy(health.files, L"Verified. Online cache cleared.");
+                if (repair_web_cache < 0) wcscpy(health.files, L"Verified. Could not clear the online cache.");
                 const wchar_t *note = !health.data_writable ? L"Files checked. Check settings permissions in Repair report." :
                     health.feed_code == 20 ? L"Files checked. Choose Update available for the new version." :
                     health.feed_code ? L"Files checked. Could not verify updates. See Repair report." :
@@ -1614,7 +1616,7 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     health.other_copy || health.interrupted || health.found.beta_unavailable || health.auto_off ||
                     (health.uninstaller && g_cfg.portable_mode) ?
                         L"Files checked. See Repair report for additional findings." : NULL;
-                if (note) ui_set_status(100, 0, NULL, note);
+                if (note && repair_web_cache >= 0) ui_set_status(100, 0, NULL, note);
             }
             begin_repair(REPAIR_NONE);
             if (next == REPAIR_SCAN) {
