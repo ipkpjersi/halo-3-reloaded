@@ -32,6 +32,12 @@ UINT calc_max_levels(UINT width, UINT height, UINT depth)
     return levels;
 }
 
+bool fits_mip_tail(UINT width, UINT height, BOOL border)
+{
+    const UINT limit = border ? 8u : 16u;
+    return width <= limit || height <= limit;
+}
+
 void block_dims_of_gpu_format(DWORD gpu_format, UINT *block_w, UINT *block_h, UINT *bytes_per_block)
 {
     switch (gpu_format) {
@@ -170,7 +176,13 @@ UINT init_base_texture_header(D3DBaseTexture *tex, GPUDIMENSION dim, UINT width,
         tex->Format.Dimension = dim;
         tex->Format.PackedMips = (total_levels > 1u && !(flags & XGHEADEREX_NONPACKED)) ? 1 : 0;
         if (total_levels > 1u) {
-            UINT resolved_mip = (mip_offset == XGHEADER_CONTIGUOUS_MIP_OFFSET) ? (base_offset + base_size) : mip_offset;
+            // Match xenos_texture_get_layout. When level zero is already in the
+            // packed tail, advancing by base_size would read the next resource.
+            UINT resolved_mip = mip_offset;
+            if (mip_offset == XGHEADER_CONTIGUOUS_MIP_OFFSET) {
+                const bool tail_at_base = tex->Format.PackedMips && fits_mip_tail(width, height, tex->Format.BorderSize);
+                resolved_mip = base_offset + (tail_at_base ? 0u : base_size);
+            }
             tex->Format.MipAddress = resolved_mip >> 12;
         }
     }
@@ -304,9 +316,8 @@ VOID WINAPI XGGetBlockDimensions(DWORD GpuFormat, UINT *pWidth, UINT *pHeight)
 
 UINT WINAPI XGGetMipTailBaseLevel(UINT Width, UINT Height, BOOL Border)
 {
-    UINT b = Border ? 1u : 0u;
     UINT level = 0;
-    while ((Width >> level) > (16u >> b) && (Height >> level) > (16u >> b))
+    while (!fits_mip_tail(Width >> level, Height >> level, Border))
         level++;
     return level;
 }
@@ -666,7 +677,8 @@ VOID WINAPI XGOffsetResourceAddress(IDirect3DResource9 *pResource, VOID *pBaseAd
     case D3DCOMMON_TYPE_TEXTURE: {
         D3DBaseTexture *tex = (D3DBaseTexture *)pResource;
         tex->Format.BaseAddress += (base >> 12);
-        if (tex->Format.MipAddress != 0)
+        // Zero is a valid relative mip address when the tail starts at the base.
+        if (tex->Format.MaxMipLevel != 0)
             tex->Format.MipAddress += (base >> 12);
         break;
     }
