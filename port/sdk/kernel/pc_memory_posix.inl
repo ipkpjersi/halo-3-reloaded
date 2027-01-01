@@ -1,13 +1,16 @@
-// x86-64 Linux and macOS. Tag conversion needs a representable 32-bit
-// address. Keep MAP_32BIT so arenas can also use gaps below the game window.
+// Tag conversion needs a representable 32-bit address. ARM64 has no MAP_32BIT.
 void *port_tag_arena_alloc(port_size size)
 {
+#ifdef __ANDROID__
+    void *base = port_mmap_game(size, PORT_LOW4G_GRANULE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
+#else
     void *base = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
     if (base != MAP_FAILED && (!base || (port_size)base >= 0x100000000ull ||
         size > 0x100000000ull - (port_size)base)) {
         munmap(base, size);
         base = MAP_FAILED;
     }
+#endif
     return base == MAP_FAILED ? 0 : base;
 }
 

@@ -39,6 +39,10 @@
 #include "../runtime/port_config.h"
 #include "../runtime/port_runtime.h"
 #include "../runtime/port_window.h"
+#ifdef __ANDROID__
+#include "../runtime/platform_android.h"
+#include <pthread.h>
+#endif
 #include "../kernel/storage.h"
 extern "C" {
 #include "../kernel/storage_host.h"
@@ -58,7 +62,7 @@ extern "C" void PORT_MS_ABI port_sleep_until_counter(long long counter);
 extern "C" uint32_t PORT_MS_ABI GetCurrentThreadId(void);
 extern "C" void PORT_MS_ABI Sleep(uint32_t milliseconds);
 extern "C" PORT_MS_ABI unsigned int port_config_anisotropy(void);
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
 extern "C" bool PORT_MS_ABI port_campaign_can_service_network();
 extern "C" void PORT_MS_ABI port_campaign_service_network();
 #endif
@@ -1140,7 +1144,7 @@ template<class F> void record_sync(const F &f, [[maybe_unused]] bool service_cam
     s_record_request r = {cmd, record_head(), nullptr, false};
     record_enqueue_request(&r);
     while (!r.done) {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
         if (service_campaign) {
             port_gpu_monitor_wait_for(g_record.monitor, 32);
             if (!r.done) {
@@ -6559,6 +6563,11 @@ void desired_swapchain_extent(uint32_t *out_w, uint32_t *out_h, unsigned long *o
     port_window_extent(&win_w, &win_h, &win_rev);
     if (out_window_revision != 0)
         *out_window_revision = win_rev;
+    if (port_window_system() == PORT_WINDOW_SYSTEM_ANDROID && win_w != 0 && win_h != 0) {
+        *out_w = win_w;
+        *out_h = win_h;
+        return;
+    }
     if (port_window_system() != PORT_WINDOW_SYSTEM_WAYLAND) {
         *out_w = rw;
         *out_h = rh;
@@ -6616,6 +6625,17 @@ uint32_t limit_present_queue()
 #endif
 }
 
+#ifdef __ANDROID__
+bool g_android_surface;
+
+void release_android_surface()
+{
+    gpu_surface_destroy(g_gpu); // waits for submitted work and destroys the swapchain first
+    g_android_surface = false;
+    port_android_surface_released();
+}
+#endif
+
 gpu_result create_swapchain(bool allow_offscreen = true)
 {
     g_swapchain_revision = port_config_revision();
@@ -6633,11 +6653,37 @@ gpu_result create_swapchain(bool allow_offscreen = true)
         device_log_text("swapchain creation failed: ");
         port_write_error(gpu_result_string(result));
         port_write_error("\n");
-        if (allow_offscreen)
-            g_window = 0;
+#ifdef __ANDROID__
+        if (allow_offscreen) release_android_surface();
+#else
+        if (allow_offscreen) g_window = 0;
+#endif
     }
     return result;
 }
+
+#ifdef __ANDROID__
+static void retire_android_surface()
+{
+    if (port_android_surface_retiring()) {
+        release_android_surface();
+        port_write_error("port: Android presentation surface released\n");
+    }
+}
+
+static void prepare_android_surface()
+{
+    retire_android_surface();
+    ANativeWindow *window = port_android_render_window();
+    if (!window || g_android_surface) return;
+    if (gpu_surface_create(g_gpu, k_gpu_window_system_android, nullptr, (uintptr_t)window) != k_gpu_ok) {
+        port_android_surface_released();
+        return;
+    }
+    g_android_surface = true;
+    if (create_swapchain(false) != k_gpu_ok) release_android_surface();
+}
+#endif
 
 // ---- the persistent pipeline cache ----
 
@@ -7546,6 +7592,9 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
         return fail("fallback texture", "creation failed");
     if (g_xenos && !xenos_startup())
         return fail("Xenos shader pack", "the device cannot run the translated shaders (see above)");
+#ifdef __ANDROID__
+    if (g_window) prepare_android_surface();
+#else
     if (g_window) {
         const gpu_result surface = gpu_surface_create(g_gpu, (uint32_t)port_window_system(), port_window_native_display(),
                                                       (uintptr_t)port_window_native_window());
@@ -7560,6 +7609,7 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
                 return fail("Display buffers", gpu_result_string(swapchain));
         }
     }
+#endif
 
     const s_gpu_caps &caps = g_gpu->caps;
     log_text("up on ");
@@ -7726,8 +7776,12 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
 #ifdef _WIN32
         __atomic_store_n(&g_display_pacing, 0u, __ATOMIC_RELEASE);
 #endif
+#ifdef __ANDROID__
+        release_android_surface();
+#else
         gpu_swapchain_destroy(g_gpu);
         gpu_surface_destroy(g_gpu);
+#endif
         port_window_close();
         g_window = 0;
     }
@@ -7940,7 +7994,7 @@ void PORT_MS_ABI port_vk_record_release(void)
 {
     if (record_remote() && record_owner())
         __atomic_store_n(&g_record.owner, 0u, __ATOMIC_RELEASE);
-#if defined(_WIN32) || defined(__linux__) // (the systems with an OpenGL backend)
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__)) // desktop OpenGL
     // OpenGL's context belongs to one thread: the next owner waits for it otherwise
     if (g_gpu != 0 && g_gpu->caps.kind == k_gpu_backend_gl)
         gl_gpu_release_thread(g_gpu);
@@ -8881,7 +8935,7 @@ void PORT_MS_ABI port_vk_memory_streamed(const void *base, uint32_t size)
             port_vk_memory_streamed(base, size);
             record_finish_export_invalidation();
         };
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
         if (!record_owner() && port_campaign_can_service_network())
             return record_sync(invalidate, true);
 #endif
@@ -10798,8 +10852,38 @@ static void window_close_and_exit(const char *message, int exit_code = 0)
     port_exit(exit_code);
 }
 
+#ifdef __ANDROID__
+// The game thread can be blocked in map I/O while the recording worker is idle.
+// Dispatch retirement there independently of the next game frame. The glue looper
+// only waits on the bounded window acknowledgement, never on the GPU mailbox.
+extern "C" void port_android_gpu_request_retirement(void)
+{
+    static unsigned pending;
+    if (!record_remote() || __atomic_exchange_n(&pending, 1u, __ATOMIC_ACQ_REL)) return;
+    pthread_t request;
+    if (pthread_create(&request, nullptr, [](void *) -> void * {
+            record_sync([] { retire_android_surface(); });
+            __atomic_store_n(&pending, 0u, __ATOMIC_RELEASE);
+            return nullptr;
+        }, nullptr) == 0) {
+        pthread_detach(request);
+    } else {
+        __atomic_store_n(&pending, 0u, __ATOMIC_RELEASE);
+    }
+}
+
+extern "C" void port_android_gpu_retire_surface(void)
+{
+    if (record_remote()) record_sync([] { retire_android_surface(); });
+    else retire_android_surface();
+}
+#endif
+
 static void pump_present_window()
 {
+#ifdef __ANDROID__
+    if (g_window) port_android_window_wait(1);
+#endif
     if (g_window && !__atomic_load_n(&g_window_closed, __ATOMIC_ACQUIRE) && !port_window_pump())
         window_close_and_exit("the window was closed; exiting\n");
 }
@@ -11163,11 +11247,16 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
         gpu_cmd_readback(g_gpu, display);
     bool acquired = false;
     if (!g_record_worker) pump_present_window();
+#ifdef __ANDROID__
+    if (g_window && !g_window_closed) prepare_android_surface();
+    if (g_window && !g_window_closed && g_android_surface && !port_android_surface_retiring()) {
+#else
     if (g_window && !g_window_closed) {
+#endif
         // a live setting changed (Start Menu > Settings) or Wayland resized/toggled mode: remake the swapchain as needed
         const unsigned long revision = port_config_revision();
         unsigned long win_revision = g_swapchain_window_revision;
-        if (port_window_system() == PORT_WINDOW_SYSTEM_WAYLAND)
+        if (port_window_system() == PORT_WINDOW_SYSTEM_WAYLAND || port_window_system() == PORT_WINDOW_SYSTEM_ANDROID)
             port_window_extent(0, 0, &win_revision);
         bool recreate = win_revision != g_swapchain_window_revision;
         if (revision != g_swapchain_revision) {
@@ -11183,7 +11272,10 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
             result = g_window ? gpu_swapchain_acquire(g_gpu, 0) : result;
         }
         acquired = result == k_gpu_ok || result == k_gpu_suboptimal;
-        if (!acquired) {
+#ifdef __ANDROID__
+        if (result == k_gpu_surface_lost && g_android_surface) release_android_surface();
+#endif
+        if (!acquired && result != k_gpu_not_ready) {
             PD_ADD(PM_GPU_ERRORS, 1);
             PD_EVENT(PD_GPU_ERROR, 1, result, g_presented, 0);
         }
@@ -11248,7 +11340,11 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
             if (g_perf_active) g_perf_frame = {};
             return;
         }
-        if (result == k_gpu_out_of_date || result == k_gpu_suboptimal)
+#ifdef __ANDROID__
+        if (result == k_gpu_surface_lost) release_android_surface();
+#endif
+        if (result == k_gpu_out_of_date ||
+            (result == k_gpu_suboptimal && port_window_system() != PORT_WINDOW_SYSTEM_ANDROID))
             create_swapchain();
     }
     if (g_frame_trace.on)

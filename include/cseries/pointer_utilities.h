@@ -2,13 +2,13 @@
 #define CSERIES_POINTER_UTILITIES_H
 
 #include <stdlib.h>
-#ifdef PORT_MACOS_ARM64
+#if defined(PORT_MACOS_ARM64) || defined(PORT_ANDROID)
 #include <port_xbox_address.h>
 #endif
 
 static __forceinline unsigned int address_from_pointer(const void *pointer)
 {
-#ifdef PORT_MACOS_ARM64
+#if defined(PORT_MACOS_ARM64) || defined(PORT_ANDROID)
     return port_xbox_address(reinterpret_cast<__UINTPTR_TYPE__>(pointer));
 #else
     return static_cast<unsigned int>(reinterpret_cast<uintptr_t>(pointer));
@@ -17,7 +17,7 @@ static __forceinline unsigned int address_from_pointer(const void *pointer)
 
 static __forceinline void *pointer_from_address(unsigned int address)
 {
-#ifdef PORT_MACOS_ARM64
+#if defined(PORT_MACOS_ARM64) || defined(PORT_ANDROID)
     return port_xbox_pointer(address);
 #else
     return reinterpret_cast<void *>(static_cast<uintptr_t>(address));

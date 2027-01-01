@@ -209,7 +209,7 @@ void terminal_seek_to_zero(long terminal_index, float transition_time)
     bool negative_y = terminal->scroll_velocity.j < 0.0f;
     float offset_x = negative_x ? -0.625f : 0.375f;
     float offset_y = negative_y ? -0.625f : 0.375f;
-#if defined(PORT_MACOS_ARM64)
+#if (!defined(_XBOX) || defined(__clang__)) && (defined(PORT_MACOS_ARM64) || defined(PORT_ANDROID))
     // Windows packs the converted dwords with PACKSSDW before the conditional
     // word negation. A two-lane short store alone would truncate the dwords.
     long wide_turns_x = (long)(terminal->scroll_velocity.i * transition_time * 0.75f);

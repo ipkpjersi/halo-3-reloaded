@@ -2,7 +2,7 @@
 #define TAG_FILES_TAG_TYPES_H
 
 #include "memory/wrapped_arrays.h"
-#ifdef PORT_MACOS_ARM64
+#if defined(PORT_MACOS_ARM64) || defined(PORT_ANDROID)
 #include <port_xbox_address.h>
 #endif
 
@@ -17,7 +17,7 @@ struct s_tag_pointer {
     __forceinline operator t_target *() const volatile { return get(); }
     template<typename t_other>
     __forceinline explicit operator t_other() const {
-#ifdef PORT_MACOS_ARM64
+#if defined(PORT_MACOS_ARM64) || defined(PORT_ANDROID)
         if constexpr (__is_pointer(t_other))
             return (t_other)get();
 #endif
@@ -27,7 +27,7 @@ struct s_tag_pointer {
     __forceinline bool operator!() const { return value == 0; }
     __forceinline t_target *operator=(t_target *ptr) {
         unsigned __int64 raw = reinterpret_cast<unsigned __int64>(ptr);
-#ifdef PORT_MACOS_ARM64
+#if defined(PORT_MACOS_ARM64) || defined(PORT_ANDROID)
         const unsigned long address = port_xbox_address(raw);
         if (reinterpret_cast<unsigned __int64>(port_xbox_pointer(address)) != raw)
             __builtin_trap();
@@ -47,7 +47,7 @@ struct s_tag_pointer {
 
 private:
     static __forceinline t_target *decode(unsigned long address) {
-#ifdef PORT_MACOS_ARM64
+#if defined(PORT_MACOS_ARM64) || defined(PORT_ANDROID)
         return static_cast<t_target *>(port_xbox_pointer(address));
 #else
         return reinterpret_cast<t_target *>(static_cast<unsigned __int64>(address));

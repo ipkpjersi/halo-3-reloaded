@@ -490,7 +490,7 @@ struct s_private_copy {
     uint32_t struct_idx;
     uint32_t count;
 };
-#if defined(__x86_64__) || defined(_M_X64) || defined(PORT_MACOS_ARM64)
+#if defined(__x86_64__) || defined(_M_X64) || defined(PORT_MACOS_ARM64) || (defined(__ANDROID__) && defined(__aarch64__))
 struct s_private_arena {
     const void *tag_buffer;
     uint8_t *base;
@@ -550,7 +550,7 @@ static void release_private_copies(const void *tag_buffer) {
     uint32_t kept = 0;
     for (uint32_t i = 0; i < g_private_count; ++i) {
         if (g_private_copies[i].tag_buffer == tag_buffer) {
-#if !(defined(__x86_64__) || defined(_M_X64) || defined(PORT_MACOS_ARM64))
+#if !(defined(__x86_64__) || defined(_M_X64) || defined(PORT_MACOS_ARM64) || (defined(__ANDROID__) && defined(__aarch64__)))
             free(g_private_copies[i].data);
 #endif
         } else {
@@ -563,7 +563,7 @@ static void release_private_copies(const void *tag_buffer) {
         g_private_copies = NULL;
         g_private_capacity = 0;
     }
-#if defined(__x86_64__) || defined(_M_X64) || defined(PORT_MACOS_ARM64)
+#if defined(__x86_64__) || defined(_M_X64) || defined(PORT_MACOS_ARM64) || (defined(__ANDROID__) && defined(__aarch64__))
     private_low32_release(tag_buffer);
 #endif
 }
@@ -579,7 +579,7 @@ static void *private_copy_alloc(
         g_private_copies = grown;
         g_private_capacity = capacity;
     }
-#if defined(__x86_64__) || defined(_M_X64) || defined(PORT_MACOS_ARM64)
+#if defined(__x86_64__) || defined(_M_X64) || defined(PORT_MACOS_ARM64) || (defined(__ANDROID__) && defined(__aarch64__))
     void *data = private_low32_alloc(tag_buffer, size);
 #else
     void *data = malloc(size ? size : 1u);
@@ -1334,7 +1334,7 @@ extern "C" void PORT_MS_ABI port_cache_release_tags(const void *tag_buffer)
     release_private_copies(tag_buffer);
 }
 
-#if defined(__x86_64__) || defined(_M_X64) || defined(PORT_MACOS_ARM64)
+#if defined(__x86_64__) || defined(_M_X64) || defined(PORT_MACOS_ARM64) || (defined(__ANDROID__) && defined(__aarch64__))
 extern "C" void *PORT_MS_ABI port_havok_unpack_alloc_64(const void *tag_buffer, size_t bytes)
 {
     if (!tag_buffer || bytes > 0xffffffffu) return NULL;

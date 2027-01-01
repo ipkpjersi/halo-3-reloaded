@@ -271,6 +271,8 @@ You can play four-player Campaign co-op, connect over System Link, or use Halo 3
 
 ### Building from source
 
+For the experimental Android ARM64 target, see [building and setting up the Android APK](port/packaging/android/README.md).
+
 You need an extracted retail Halo 3 disc (`default.xex`, `maps/`, `bink/`). No copyrighted assets, maps, shaders or binaries are stored in this repository.
 
 Use Docker or Podman to run the [container build](port/build/container/build.sh) from the repository root.

@@ -211,6 +211,9 @@ struct s_vulkan_image {
                                   storage image's own view keeps the identity; created lazily */
     uint32_t swizzled_view_swizzle; /* VULKAN_SWIZZLE of swizzled_view */
     struct s_vulkan_image_desc desc;
+#ifdef __ANDROID__
+    uint32_t upload_format; // The source may be BC even when the image stores decoded texels.
+#endif
     uint32_t aspect;         /* VkImageAspectFlags */
     uint32_t layout;         /* VkImageLayout of every subresource (the backend moves whole images) */
     uint32_t attachment_dirty; /* nonzero if written/cleared as an attachment since its last barrier */
@@ -457,6 +460,9 @@ struct s_vulkan_backend {
     uint32_t device_address;   /* bufferDeviceAddress is on: buffers get SHADER_DEVICE_ADDRESS (vulkan_buffer_device_address) */
     uint32_t tessellation;     /* tessellationShader is on */
     uint32_t geometry;         /* geometryShader is on */
+#ifdef __ANDROID__
+    bool has_bc;
+#endif
     uint32_t clip_distance;    /* shaderClipDistance is on */
     uint32_t xenos_requested;  /* the creator asked for them */
     uint32_t trace_reflections;       /* pixel shaders take vulkan_spirv_patch_reflections (reflection_trace.h) */

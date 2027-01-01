@@ -519,12 +519,12 @@ extern "C" bool network_memory_base_initialize(c_network_link **, c_network_mess
         &network_globals_gateway_storage(), &network_globals_handler_storage(), &network_life_cycle_observer_storage(),
         &network_life_cycle_session_storage(), &network_life_cycle_manager_storage());
     network_shared_memory_globals.heap_size = g_network_configuration.network_heap_large_size;
-#if defined(PORT_MACOS)
-    // While a campaign frame waits for Metal, the main thread can receive
+#if (!defined(_XBOX) || defined(__clang__)) && (defined(PORT_MACOS) || defined(PORT_ANDROID))
+    // While a campaign frame waits for the renderer, the main thread can receive
     // synchronous updates without applying them. Leave room for that backlog.
-    constexpr long k_macos_network_heap_minimum = 8 * 1024 * 1024;
-    if (network_shared_memory_globals.heap_size < k_macos_network_heap_minimum)
-        network_shared_memory_globals.heap_size = k_macos_network_heap_minimum;
+    constexpr long k_render_wait_network_heap_minimum = 8 * 1024 * 1024;
+    if (network_shared_memory_globals.heap_size < k_render_wait_network_heap_minimum)
+        network_shared_memory_globals.heap_size = k_render_wait_network_heap_minimum;
 #endif
     long view_size = data_allocation_size(15, sizeof(c_simulation_view), 0);
     network_shared_memory_globals.simulation_view_data_array = static_cast<s_data_array *>(

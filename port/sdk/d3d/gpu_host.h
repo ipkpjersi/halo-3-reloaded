@@ -18,7 +18,7 @@ void port_gpu_monitor_lock(s_port_gpu_monitor *monitor);
 void port_gpu_monitor_unlock(s_port_gpu_monitor *monitor);
 /* Waits (the lock held) until port_gpu_monitor_broadcast; may also return spuriously. */
 void port_gpu_monitor_wait(s_port_gpu_monitor *monitor);
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
 void port_gpu_monitor_wait_for(s_port_gpu_monitor *monitor, unsigned int milliseconds);
 #endif
 void port_gpu_monitor_broadcast(s_port_gpu_monitor *monitor);

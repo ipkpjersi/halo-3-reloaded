@@ -11,6 +11,21 @@ void port_host_language(char language[3], char region[3])
 {
     static const char *const k_variables[] = {"LC_ALL", "LC_MESSAGES", "LANG"};
     language[0] = region[0] = 0;
+#ifdef __ANDROID__
+    const char *host_lang = getenv("HALO3_HOST_LANG");
+    if (host_lang != 0 && port_lower(host_lang[0]) && port_lower(host_lang[1]) && host_lang[2] == 0) {
+        language[0] = host_lang[0];
+        language[1] = host_lang[1];
+        language[2] = 0;
+        const char *host_region = getenv("HALO3_HOST_REGION");
+        if (host_region != 0 && port_upper(host_region[0]) && port_upper(host_region[1]) && host_region[2] == 0) {
+            region[0] = host_region[0];
+            region[1] = host_region[1];
+            region[2] = 0;
+        }
+        return;
+    }
+#endif
     for (unsigned int i = 0; i < sizeof(k_variables) / sizeof(k_variables[0]); i++) {
         const char *value = getenv(k_variables[i]);
         if (value == 0 || value[0] == 0)

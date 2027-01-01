@@ -164,6 +164,7 @@ void port_audio_host_file_update_header(void *file, const void *header, unsigned
 
 void port_audio_host_file_close(void *file) { fclose((FILE *)file); }
 
+#ifndef __ANDROID__
 // ---- PulseAudio (simple API) ----
 
 typedef struct {
@@ -433,3 +434,4 @@ int port_audio_host_open(const char *forced, unsigned channels, port_audio_sink 
     }
     return open_pulse(channels, sink) || open_alsa(channels, sink) || open_pipe(channels, sink);
 }
+#endif
