@@ -12,6 +12,9 @@ bool port_is_virtual_bot_address(const void *secure_address);
 bool port_is_virtual_bot_machine_id(const void *machine_identifier);
 bool port_is_virtual_bot_player_id(const void *player_identifier);
 bool port_is_virtual_bot_xuid(unsigned __int64 xuid);
+// The Bot Difficulty the bot with this xuid played the game at, for the Local Match History: 1 easy .. 5 mythic
+// (with Mixed, what it drew); 0 for Auto, a bot this PC does not run, or anyone who is not a bot.
+int port_bot_difficulty_of_xuid(unsigned __int64 xuid);
 // The gamertag the lobby or the match names `xuid` with (people and bots), UTF-8 into out; false when neither does.
 bool port_session_player_gamertag(unsigned __int64 xuid, char *out, unsigned int size);
 
