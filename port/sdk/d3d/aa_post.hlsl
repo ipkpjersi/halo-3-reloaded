@@ -2,9 +2,10 @@
 // Runs on the finished 3D scene render target right after screen_postprocess_render_view and before
 // HUD/UI/text rendering so 3D edges are smoothed while HD fonts, reticles, and menus stay razor-sharp.
 //
-// Edge detection operates in perceptual gamma space (sqrt(reinhard(rgb))) so it behaves identically on
-// Halo 3's linear-light R16G16B16A16_SFLOAT 7e3 target and R8G8B8A8_UNORM targets, while blending the
-// original float4 color values to preserve HDR range and alpha.
+// Edge detection operates in perceptual gamma space (sqrt(reinhard(rgb))), and colors are
+// blended close to how the eye sees them (to_seen). Alpha is kept. Halo 3's R16G16B16A16_SFLOAT 7e3 target holds linear light times
+// 2^its exponent bias (32 for white): light.x takes that off again, as the thresholds are for white at 1. An
+// R8G8B8A8_UNORM target is gamma-encoded already.
 //
 // All fetches are clamped inside rect = (x0, y0, width, height) so split-screen viewports never bleed.
 
@@ -14,14 +15,34 @@
 #define AA_DST_FORMAT "rgba16f"
 #endif
 
-// Perceptual luma from linear/HDR color (Reinhard-compressed + gamma 2.0 approximation)
-float perceptual_luma(float3 rgb)
+// Perceptual luma: of linear/HDR color (Reinhard-compressed + gamma 2.0 approximation) with light_scale to bring
+// white to 1, or with light_scale 0 of color that is gamma-encoded already
+float perceptual_luma(float3 rgb, float light_scale)
 {
-    float3 c = max(rgb, 0.0f);
+    if (light_scale == 0.0f)
+        return dot(saturate(rgb), float3(0.299f, 0.587f, 0.114f));
+    float3 c = max(rgb, 0.0f) * light_scale;
     // Gentle shoulder above 1.0 so bright HDR highlights don't blow out edge contrast
     c = c / (1.0f + c * 0.25f);
     float l = dot(c, float3(0.299f, 0.587f, 0.114f));
     return sqrt(max(l, 0.0f));
+}
+
+// Color as the eye sees it, for blending: the square root up to white, and a slower curve above it. Blended as linear
+// light, the steps between a bright and a dark surface come out nearly as bright as the bright one and still show.
+float3 to_seen(float3 rgb, float light_scale)
+{
+    if (light_scale == 0.0f)
+        return rgb;
+    const float3 c = max(rgb, 0.0f) * light_scale;
+    return lerp(sqrt(c), 1.0f + 0.5f * log(max(c, 1.0f)), step(1.0f, c));
+}
+
+float3 from_seen(float3 seen, float light_scale)
+{
+    if (light_scale == 0.0f)
+        return seen;
+    return lerp(seen * seen, exp(2.0f * (max(seen, 1.0f) - 1.0f)), step(1.0f, seen)) / light_scale;
 }
 
 int2 clamp_rect(int2 p, int4 r)
@@ -39,6 +60,7 @@ XE_VK([[vk::binding(1, 0)]] [[vk::image_format(AA_DST_FORMAT)]]) RWTexture2D<flo
 XE_VK([[vk::binding(2, 0)]]) cbuffer parameters : register(b0)
 {
     int4 rect; // x0, y0, width, height
+    float4 light; // x: perceptual_luma's light_scale
 };
 
 float4 fetch_clamped(int2 p)
@@ -46,16 +68,34 @@ float4 fetch_clamped(int2 p)
     return source.Load(int3(clamp_rect(p, rect), 0));
 }
 
-float4 sample_bilinear_clamped(float2 p)
+float luma_at(int2 p)
+{
+    return perceptual_luma(fetch_clamped(p).rgb, light.x);
+}
+
+// The mean of the texels' lumas, which the end-of-edge search compares with other means of lumas. (The luma of their
+// mean color is higher, so the search ended too early.)
+float luma_bilinear(float2 p)
 {
     float2 f = floor(p);
     float2 w = p - f;
     int2 p0 = int2(f);
-    float4 c00 = fetch_clamped(p0);
-    float4 c10 = fetch_clamped(p0 + int2(1, 0));
-    float4 c01 = fetch_clamped(p0 + int2(0, 1));
-    float4 c11 = fetch_clamped(p0 + int2(1, 1));
-    return lerp(lerp(c00, c10, w.x), lerp(c01, c11, w.x), w.y);
+    return lerp(lerp(luma_at(p0), luma_at(p0 + int2(1, 0)), w.x),
+                lerp(luma_at(p0 + int2(0, 1)), luma_at(p0 + int2(1, 1)), w.x), w.y);
+}
+
+float3 seen_at(int2 p)
+{
+    return to_seen(fetch_clamped(p).rgb, light.x);
+}
+
+float3 seen_bilinear(float2 p)
+{
+    float2 f = floor(p);
+    float2 w = p - f;
+    int2 p0 = int2(f);
+    return lerp(lerp(seen_at(p0), seen_at(p0 + int2(1, 0)), w.x),
+                lerp(seen_at(p0 + int2(0, 1)), seen_at(p0 + int2(1, 1)), w.x), w.y);
 }
 
 [RootSignature(XE_HELPER_ROOT_SIGNATURE)]
@@ -67,11 +107,11 @@ void main(uint3 id : SV_DispatchThreadID)
 
     const int2 at = rect.xy + int2(id.xy);
     const float4 rgbaM = fetch_clamped(at);
-    const float lumaM = perceptual_luma(rgbaM.rgb);
-    const float lumaN = perceptual_luma(fetch_clamped(at + int2(0, -1)).rgb);
-    const float lumaS = perceptual_luma(fetch_clamped(at + int2(0, 1)).rgb);
-    const float lumaW = perceptual_luma(fetch_clamped(at + int2(-1, 0)).rgb);
-    const float lumaE = perceptual_luma(fetch_clamped(at + int2(1, 0)).rgb);
+    const float lumaM = perceptual_luma(rgbaM.rgb, light.x);
+    const float lumaN = luma_at(at + int2(0, -1));
+    const float lumaS = luma_at(at + int2(0, 1));
+    const float lumaW = luma_at(at + int2(-1, 0));
+    const float lumaE = luma_at(at + int2(1, 0));
 
     const float rangeMin = min(lumaM, min(min(lumaN, lumaS), min(lumaW, lumaE)));
     const float rangeMax = max(lumaM, max(max(lumaN, lumaS), max(lumaW, lumaE)));
@@ -83,10 +123,10 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    const float lumaNW = perceptual_luma(fetch_clamped(at + int2(-1, -1)).rgb);
-    const float lumaNE = perceptual_luma(fetch_clamped(at + int2(1, -1)).rgb);
-    const float lumaSW = perceptual_luma(fetch_clamped(at + int2(-1, 1)).rgb);
-    const float lumaSE = perceptual_luma(fetch_clamped(at + int2(1, 1)).rgb);
+    const float lumaNW = luma_at(at + int2(-1, -1));
+    const float lumaNE = luma_at(at + int2(1, -1));
+    const float lumaSW = luma_at(at + int2(-1, 1));
+    const float lumaSE = luma_at(at + int2(1, 1));
 
     const float lumaNS = lumaN + lumaS;
     const float lumaWE = lumaW + lumaE;
@@ -125,8 +165,8 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 pos1 = currentPos - offset;
     float2 pos2 = currentPos + offset;
 
-    float lumaEnd1 = perceptual_luma(sample_bilinear_clamped(pos1).rgb) - lumaLocalAvg;
-    float lumaEnd2 = perceptual_luma(sample_bilinear_clamped(pos2).rgb) - lumaLocalAvg;
+    float lumaEnd1 = luma_bilinear(pos1) - lumaLocalAvg;
+    float lumaEnd2 = luma_bilinear(pos2) - lumaLocalAvg;
     bool reached1 = abs(lumaEnd1) >= gradScaled;
     bool reached2 = abs(lumaEnd2) >= gradScaled;
     bool reachedBoth = reached1 && reached2;
@@ -141,9 +181,9 @@ void main(uint3 id : SV_DispatchThreadID)
         for (int i = 0; i < 10; i++)
         {
             if (!reached1)
-                lumaEnd1 = perceptual_luma(sample_bilinear_clamped(pos1).rgb) - lumaLocalAvg;
+                lumaEnd1 = luma_bilinear(pos1) - lumaLocalAvg;
             if (!reached2)
-                lumaEnd2 = perceptual_luma(sample_bilinear_clamped(pos2).rgb) - lumaLocalAvg;
+                lumaEnd2 = luma_bilinear(pos2) - lumaLocalAvg;
             reached1 = abs(lumaEnd1) >= gradScaled;
             reached2 = abs(lumaEnd2) >= gradScaled;
             reachedBoth = reached1 && reached2;
@@ -177,8 +217,7 @@ void main(uint3 id : SV_DispatchThreadID)
     else
         finalPos.x += finalOffset * stepLength;
 
-    float4 result = sample_bilinear_clamped(finalPos);
-    destination[at] = float4(result.rgb, rgbaM.a);
+    destination[at] = float4(from_seen(seen_bilinear(finalPos), light.x), rgbaM.a);
 }
 
 #endif // AA_PASS_FXAA
@@ -193,11 +232,12 @@ XE_VK([[vk::binding(1, 0)]] [[vk::image_format("rgba8")]]) RWTexture2D<float4> d
 XE_VK([[vk::binding(2, 0)]]) cbuffer parameters : register(b0)
 {
     int4 rect; // x0, y0, width, height
+    float4 light; // x: perceptual_luma's light_scale
 };
 
 float luma_at(int2 p)
 {
-    return perceptual_luma(source.Load(int3(clamp_rect(p, rect), 0)).rgb);
+    return perceptual_luma(source.Load(int3(clamp_rect(p, rect), 0)).rgb, light.x);
 }
 
 [RootSignature(XE_HELPER_ROOT_SIGNATURE)]
@@ -208,7 +248,7 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
 
     const int2 at = rect.xy + int2(id.xy);
-    const float k_threshold = 0.08f; // SMAA High preset threshold
+    const float k_threshold = 0.05f; // SMAA Ultra preset threshold: menus and night scenes are dark
     const float k_local_contrast_adaptation = 2.0f;
 
     const float L = luma_at(at);
@@ -253,6 +293,7 @@ XE_VK([[vk::binding(1, 0)]] [[vk::image_format("rgba8")]]) RWTexture2D<float4> d
 XE_VK([[vk::binding(2, 0)]]) cbuffer parameters : register(b0)
 {
     int4 rect; // x0, y0, width, height
+    float4 light; // x: perceptual_luma's light_scale
 };
 
 float2 edge_at(int2 p)
@@ -260,6 +301,20 @@ float2 edge_at(int2 p)
     if (p.x < rect.x || p.y < rect.y || p.x >= rect.x + rect.z || p.y >= rect.y + rect.w)
         return float2(0.0f, 0.0f);
     return edgesTex.Load(int3(p, 0)).rg;
+}
+
+// 1 for the end of the run that is nearer to this pixel, half for each when they are as far
+float2 nearer_end(int d1, int d2)
+{
+    return d1 == d2 ? float2(0.5f, 0.5f) : d1 < d2 ? float2(1.0f, 0.0f) : float2(0.0f, 1.0f);
+}
+
+// Keeps square corners: blend only a quarter there, as SMAA's corner rounding of 25 does. At a corner the crossing
+// edge goes on past its first pixel. At a step of a slanted edge it does not, and those are what to smooth.
+// past_neg / past_pos: whether it goes on, at the two ends, on the negative and on the positive side.
+float2 corner_factor(float2 near, float2 past_neg, float2 past_pos)
+{
+    return saturate(1.0f - 0.75f * float2(dot(near, past_neg), dot(near, past_pos)));
 }
 
 // Analytical SMAA trapezoidal crossing-edge area for a line of length (d1 + d2 + 1)
@@ -342,12 +397,10 @@ void main(uint3 id : SV_DispatchThreadID)
                      (edge_at(at + int2(dRight + 1,  0)).x > 0.5f ? 2 : 0);
 
         float2 a = smaa_area((float)dLeft, (float)dRight, eLeft, eRight);
-        // Corner rounding preservation (25% factor)
-        if (dLeft == 0 && (eLeft & 1) != 0 && edge_at(at + int2(-1, -1)).y > 0.5f) a.x *= 0.25f;
-        if (dLeft == 0 && (eLeft & 2) != 0 && edge_at(at + int2(-1,  1)).y > 0.5f) a.y *= 0.25f;
-        if (dRight == 0 && (eRight & 1) != 0 && edge_at(at + int2(1, -1)).y > 0.5f) a.x *= 0.25f;
-        if (dRight == 0 && (eRight & 2) != 0 && edge_at(at + int2(1,  1)).y > 0.5f) a.y *= 0.25f;
-        weights.rg = a;
+        const float2 near = nearer_end(dLeft, dRight);
+        weights.rg = a * corner_factor(near,
+            float2(edge_at(at + int2(-dLeft, -2)).x, edge_at(at + int2(dRight + 1, -2)).x),
+            float2(edge_at(at + int2(-dLeft,  1)).x, edge_at(at + int2(dRight + 1,  1)).x));
     }
 
     // Vertical edge (left border of pixel): blend horizontally (weights.b = left, weights.a = right)
@@ -373,11 +426,10 @@ void main(uint3 id : SV_DispatchThreadID)
                     (edge_at(at + int2( 0, dDown + 1)).y > 0.5f ? 2 : 0);
 
         float2 a = smaa_area((float)dUp, (float)dDown, eUp, eDown);
-        if (dUp == 0 && (eUp & 1) != 0 && edge_at(at + int2(-1, -1)).x > 0.5f) a.x *= 0.25f;
-        if (dUp == 0 && (eUp & 2) != 0 && edge_at(at + int2( 1, -1)).x > 0.5f) a.y *= 0.25f;
-        if (dDown == 0 && (eDown & 1) != 0 && edge_at(at + int2(-1, 1)).x > 0.5f) a.x *= 0.25f;
-        if (dDown == 0 && (eDown & 2) != 0 && edge_at(at + int2( 1, 1)).x > 0.5f) a.y *= 0.25f;
-        weights.ba = a;
+        const float2 near = nearer_end(dUp, dDown);
+        weights.ba = a * corner_factor(near,
+            float2(edge_at(at + int2(-2, -dUp)).y, edge_at(at + int2(-2, dDown + 1)).y),
+            float2(edge_at(at + int2( 1, -dUp)).y, edge_at(at + int2( 1, dDown + 1)).y));
     }
 
     destination[at] = weights;
@@ -396,11 +448,17 @@ XE_VK([[vk::binding(2, 0)]] [[vk::image_format(AA_DST_FORMAT)]]) RWTexture2D<flo
 XE_VK([[vk::binding(3, 0)]]) cbuffer parameters : register(b0)
 {
     int4 rect; // x0, y0, width, height
+    float4 light; // x: perceptual_luma's light_scale
 };
 
 float4 color_at(int2 p)
 {
     return source.Load(int3(clamp_rect(p, rect), 0));
+}
+
+float3 seen_at(int2 p)
+{
+    return to_seen(color_at(p).rgb, light.x);
 }
 
 float4 weight_at(int2 p)
@@ -446,13 +504,14 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 blendWeights = horiz ? float2(a.x, a.w) : float2(a.y, a.z);
     blendWeights /= max(blendWeights.x + blendWeights.y, 1e-5f);
 
-    float4 c1 = horiz ? lerp(center, color_at(at + int2(1, 0)), a.x)
-                      : lerp(center, color_at(at + int2(0, 1)), a.y);
-    float4 c2 = horiz ? lerp(center, color_at(at + int2(-1, 0)), a.w)
-                      : lerp(center, color_at(at + int2(0, -1)), a.z);
+    const float3 seen = to_seen(center.rgb, light.x);
+    float3 c1 = horiz ? lerp(seen, seen_at(at + int2(1, 0)), a.x)
+                      : lerp(seen, seen_at(at + int2(0, 1)), a.y);
+    float3 c2 = horiz ? lerp(seen, seen_at(at + int2(-1, 0)), a.w)
+                      : lerp(seen, seen_at(at + int2(0, -1)), a.z);
 
-    float4 blended = c1 * blendWeights.x + c2 * blendWeights.y;
-    destination[at] = float4(blended.rgb, center.a);
+    float3 blended = c1 * blendWeights.x + c2 * blendWeights.y;
+    destination[at] = float4(from_seen(blended, light.x), center.a);
 }
 
 #endif // AA_PASS_SMAA_BLEND
