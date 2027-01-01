@@ -2514,8 +2514,9 @@ struct s_resolve_filter {
 s_resolve_filter g_resolved_headers, g_resolved_bases;
 // Texture memory the CPU wrote through a lock (port_vk_texture_written): its texels are in host order
 s_map g_host_order_memory;  // texture base or mip address -> 1
-// Both are records about memory, which the game's resource pager rewrites on its own thread (port_vk_memory_streamed)
-// while the render thread converts and binds textures: every use of the two maps holds this spin lock.
+s_map g_keep_relief;        // texture header address -> 1: Material Detail leaves it alone (port_vk_texture_keep_relief)
+// All are records about memory, which the game's resource pager rewrites on its own thread (port_vk_memory_streamed)
+// while the render thread converts and binds textures: every use of the maps holds this spin lock.
 int g_memory_records_lock;
 struct s_memory_records_lock {
     s_memory_records_lock()
@@ -2525,6 +2526,12 @@ struct s_memory_records_lock {
     }
     ~s_memory_records_lock() { __atomic_store_n(&g_memory_records_lock, 0, __ATOMIC_RELEASE); }
 };
+bool keeps_relief(const void *texture_header)
+{
+    s_memory_records_lock lock;
+    uint32_t kept = 0;
+    return map_find(&g_keep_relief, key_of(texture_header), &kept) && kept != 0;
+}
 // Logical render targets: logical_target ID -> index + 1 of the target last drawn into it (logical_written), and serial
 s_map g_logical_owner;
 uint32_t g_logical_serial;
@@ -4805,7 +4812,7 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
                              xenos_d3dformat_texture_format(desc.d3d_format) == 60u;
     if (desc.dimension == k_xenos_dimension_2d && (info.pc_format == k_pc_format_bc5_snorm || detail_ctx1) &&
         info.layers == 1 && desc.levels >= 3 && desc.width >= 128 && desc.height >= 128 &&
-        port_config_material_detail()) {
+        port_config_material_detail() && !keeps_relief(texture->key)) {
         const long long detail_started = g_frame_trace.on ? frame_stats_now() : 0;
         static bool reported[2] = {};
         if (!reported[detail_ctx1]) {
@@ -8054,6 +8061,7 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
         g_resolved_bases.clear();
         resolve_state_changed(); // the textures go (slot_resolved)
         map_free(&g_host_order_memory);
+        map_free(&g_keep_relief);
     }
     map_free(&g_logical_owner);
     memset(g_logical_clears, 0, sizeof(g_logical_clears));
@@ -9164,6 +9172,18 @@ static void texture_written(const void *texture_header, const s_port_d3d_texture
         map_set(&g_host_order_memory, key_of(source.base), 1);
     if (source.mip != 0)
         map_set(&g_host_order_memory, key_of(source.mip), 1);
+}
+
+void PORT_MS_ABI port_vk_texture_keep_relief(const void *texture_header, uint32_t keep)
+{
+    if (texture_header == 0)
+        return;
+    s_memory_records_lock lock;
+    uint32_t kept = 0;
+    if (!map_find(&g_keep_relief, key_of(texture_header), &kept))
+        kept = 0;
+    if (kept != (keep != 0))
+        map_set(&g_keep_relief, key_of(texture_header), keep != 0);
 }
 
 void PORT_MS_ABI port_vk_texture_written(const void *texture_header)

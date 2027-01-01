@@ -194,6 +194,8 @@ void PORT_MS_ABI port_vk_texels_written(const void *base, uint32_t size);
  * recorded about addresses in the range no longer holds: those records are dropped, as are the device copies of memory
  * exports over it. Any thread (the pager's). */
 void PORT_MS_ABI port_vk_memory_streamed(const void *base, uint32_t size);
+/* keep nonzero: Material Detail leaves the texture with this header as it is (from its next conversion on). */
+void PORT_MS_ABI port_vk_texture_keep_relief(const void *texture_header, uint32_t keep);
 
 /* ---- draws ---- */
 

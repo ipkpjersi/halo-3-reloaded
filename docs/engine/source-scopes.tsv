@@ -448,7 +448,7 @@ tu/graphicslibxbox/render.cpp	199	render_initialize_for_new_map	Map render setup
 tu/graphicslibxbox/render_cameras.cpp	309	render_camera_build_projection	Camera projection
 tu/graphicslibxbox/render_lens_flares.cpp	335	lens_flares_create_internal	Lens flare creation
 tu/graphicslibxbox/render_lightmap_shadows.cpp	352	atmosphere_fog_interface_compute_scattering	Lightmap shadow scattering
-tu/graphicslibxbox/render_lights.cpp	507	fade_and_process_highest_priority_visible_lights	Light iteration
+tu/graphicslibxbox/render_lights.cpp	529	fade_and_process_highest_priority_visible_lights	Light iteration
 tu/graphicslibxbox/render_mesh.cpp	88	render_mesh_submit_rigid_matrix	Rigid mesh transforms
 tu/graphicslibxbox/render_method_definitions.cpp	35	s_render_method_postprocess_definition::sample_texture	Material texture sampling
 tu/graphicslibxbox/render_method_submit.cpp	325	render_method_submit_valid	Render submission validity
