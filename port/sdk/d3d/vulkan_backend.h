@@ -709,14 +709,18 @@ void vulkan_cmd_apply_display_gamma(s_vulkan_backend *backend, s_vulkan_image *s
 uint32_t vulkan_cmd_scale_image_rect(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *destination,
                                      s_vulkan_buffer *parameters, uint32_t parameters_offset, uint32_t width,
                                      uint32_t height);
-/* Pre-HUD post-tonemap anti-aliasing (aa_post.hlsl): FXAA 3.11 (1-pass) and SMAA 1x (3-pass).
- * parameters is a 16-byte uniform buffer: int4 { x0, y0, width, height }. */
-#define k_vulkan_aa_parameters_size 16u
+/* Pre-HUD post-tonemap anti-aliasing (aa_post.hlsl): FXAA 3.11 (1-pass) and SMAA 1x (3-pass: the edges and weights,
+ * then the blend, whose source may be a sharpened copy of what the weights were made from).
+ * parameters is a 32-byte uniform buffer: int4 { x0, y0, width, height }, float4 { 1 / display white, 0, 0, 0 }. */
+#define k_vulkan_aa_parameters_size 32u
 uint32_t vulkan_cmd_fxaa(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *destination,
                          s_vulkan_buffer *parameters, uint32_t parameters_offset, uint32_t width, uint32_t height);
-uint32_t vulkan_cmd_smaa(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *edges,
-                         s_vulkan_image *weights, s_vulkan_image *destination, s_vulkan_buffer *parameters,
-                         uint32_t parameters_offset, uint32_t width, uint32_t height);
+uint32_t vulkan_cmd_smaa_weights(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *edges,
+                                 s_vulkan_image *weights, s_vulkan_buffer *parameters, uint32_t parameters_offset,
+                                 uint32_t width, uint32_t height);
+uint32_t vulkan_cmd_smaa_blend(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *weights,
+                               s_vulkan_image *destination, s_vulkan_buffer *parameters, uint32_t parameters_offset,
+                               uint32_t width, uint32_t height);
 #define k_vulkan_cas_parameters_size 32u
 uint32_t vulkan_cmd_cas(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *destination,
                         s_vulkan_buffer *parameters, uint32_t parameters_offset, uint32_t width, uint32_t height);

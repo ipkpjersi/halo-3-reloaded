@@ -290,13 +290,38 @@ kernel void h3_resolve_scale(texture2d<float, access::read> source [[texture(0)]
 
 // Pre-HUD FXAA and SMAA, ported from this project's aa_post.hlsl (Summer's port).
 // Clamp reads to the local player viewport. Preserve the scene's alpha and HDR range.
-static float perceptual_luma(float3 rgb)
+// The 7e3 target stores biased linear light. light.x undoes the bias, or is zero for display-space RGB.
+struct aa_parameters {
+    int4 rect;
+    float4 light;
+};
+
+static float perceptual_luma(float3 rgb, float light_scale)
 {
-    float3 c = max(rgb, 0.0f);
+    if (light_scale == 0.0f)
+        return dot(saturate(rgb), float3(0.299f, 0.587f, 0.114f));
+    float3 c = max(rgb, 0.0f) * light_scale;
     // Gentle shoulder above 1.0 so bright HDR highlights don't blow out edge contrast
     c = c / (1.0f + c * 0.25f);
     float l = dot(c, float3(0.299f, 0.587f, 0.114f));
     return sqrt(max(l, 0.0f));
+}
+
+// Color as the eye sees it, for blending: the square root up to white, and a slower curve above it. Blended as linear
+// light, the steps between a bright and a dark surface come out nearly as bright as the bright one and still show.
+static float3 to_seen(float3 rgb, float light_scale)
+{
+    if (light_scale == 0.0f)
+        return rgb;
+    const float3 c = max(rgb, 0.0f) * light_scale;
+    return mix(sqrt(c), 1.0f + 0.5f * log(max(c, 1.0f)), step(float3(1.0f), c));
+}
+
+static float3 from_seen(float3 seen, float light_scale)
+{
+    if (light_scale == 0.0f)
+        return seen;
+    return mix(seen * seen, exp(2.0f * (max(seen, 1.0f) - 1.0f)), step(float3(1.0f), seen)) / light_scale;
 }
 
 static int2 clamp_rect(int2 p, int4 r)
@@ -310,9 +335,9 @@ static float4 fetch_clamped(texture2d<float, access::read> source, int4 rect, in
     return source.read(uint2(clamp_rect(p, rect)));
 }
 
-static float luma_at(texture2d<float, access::read> source, int4 rect, int2 p)
+static float luma_at(texture2d<float, access::read> source, int4 rect, float light_scale, int2 p)
 {
-    return perceptual_luma(fetch_clamped(source, rect, p).rgb);
+    return perceptual_luma(fetch_clamped(source, rect, p).rgb, light_scale);
 }
 
 static float4 weight_at(texture2d<float, access::read> weights, int4 rect, int2 p)
@@ -327,32 +352,52 @@ static float2 edge_at(texture2d<float, access::read> edges, int4 rect, int2 p)
     return weight_at(edges, rect, p).rg;
 }
 
-static float4 sample_bilinear_clamped(texture2d<float, access::read> source, int4 rect, float2 p)
+static float3 seen_at(texture2d<float, access::read> source, int4 rect, float light_scale, int2 p)
+{
+    return to_seen(fetch_clamped(source, rect, p).rgb, light_scale);
+}
+
+// Interpolate the four lumas, so FXAA compares edge samples in the same space as its reference.
+static float luma_bilinear(texture2d<float, access::read> source, int4 rect, float light_scale, float2 p)
 {
     float2 f = floor(p);
     float2 w = p - f;
     int2 p0 = int2(f);
-    float4 c00 = fetch_clamped(source, rect, p0);
-    float4 c10 = fetch_clamped(source, rect, p0 + int2(1, 0));
-    float4 c01 = fetch_clamped(source, rect, p0 + int2(0, 1));
-    float4 c11 = fetch_clamped(source, rect, p0 + int2(1, 1));
+    float c00 = luma_at(source, rect, light_scale, p0);
+    float c10 = luma_at(source, rect, light_scale, p0 + int2(1, 0));
+    float c01 = luma_at(source, rect, light_scale, p0 + int2(0, 1));
+    float c11 = luma_at(source, rect, light_scale, p0 + int2(1, 1));
+    return mix(mix(c00, c10, w.x), mix(c01, c11, w.x), w.y);
+}
+
+static float3 seen_bilinear(texture2d<float, access::read> source, int4 rect, float light_scale, float2 p)
+{
+    float2 f = floor(p);
+    float2 w = p - f;
+    int2 p0 = int2(f);
+    float3 c00 = seen_at(source, rect, light_scale, p0);
+    float3 c10 = seen_at(source, rect, light_scale, p0 + int2(1, 0));
+    float3 c01 = seen_at(source, rect, light_scale, p0 + int2(0, 1));
+    float3 c11 = seen_at(source, rect, light_scale, p0 + int2(1, 1));
     return mix(mix(c00, c10, w.x), mix(c01, c11, w.x), w.y);
 }
 
 kernel void h3_fxaa(texture2d<float, access::read> source [[texture(0)]],
                           texture2d<float, access::write> destination [[texture(1)]],
-                          constant int4 &rect [[buffer(0)]], uint2 id [[thread_position_in_grid]])
+                          constant aa_parameters &params [[buffer(0)]], uint2 id [[thread_position_in_grid]])
 {
+    const int4 rect = params.rect;
+    const float light_scale = params.light.x;
     if (id.x >= (uint)rect.z || id.y >= (uint)rect.w)
         return;
 
     const int2 at = rect.xy + int2(id.xy);
     const float4 rgbaM = fetch_clamped(source, rect, at);
-    const float lumaM = perceptual_luma(rgbaM.rgb);
-    const float lumaN = perceptual_luma(fetch_clamped(source, rect, at + int2(0, -1)).rgb);
-    const float lumaS = perceptual_luma(fetch_clamped(source, rect, at + int2(0, 1)).rgb);
-    const float lumaW = perceptual_luma(fetch_clamped(source, rect, at + int2(-1, 0)).rgb);
-    const float lumaE = perceptual_luma(fetch_clamped(source, rect, at + int2(1, 0)).rgb);
+    const float lumaM = perceptual_luma(rgbaM.rgb, light_scale);
+    const float lumaN = luma_at(source, rect, light_scale, at + int2(0, -1));
+    const float lumaS = luma_at(source, rect, light_scale, at + int2(0, 1));
+    const float lumaW = luma_at(source, rect, light_scale, at + int2(-1, 0));
+    const float lumaE = luma_at(source, rect, light_scale, at + int2(1, 0));
 
     const float rangeMin = min(lumaM, min(min(lumaN, lumaS), min(lumaW, lumaE)));
     const float rangeMax = max(lumaM, max(max(lumaN, lumaS), max(lumaW, lumaE)));
@@ -364,10 +409,10 @@ kernel void h3_fxaa(texture2d<float, access::read> source [[texture(0)]],
         return;
     }
 
-    const float lumaNW = perceptual_luma(fetch_clamped(source, rect, at + int2(-1, -1)).rgb);
-    const float lumaNE = perceptual_luma(fetch_clamped(source, rect, at + int2(1, -1)).rgb);
-    const float lumaSW = perceptual_luma(fetch_clamped(source, rect, at + int2(-1, 1)).rgb);
-    const float lumaSE = perceptual_luma(fetch_clamped(source, rect, at + int2(1, 1)).rgb);
+    const float lumaNW = luma_at(source, rect, light_scale, at + int2(-1, -1));
+    const float lumaNE = luma_at(source, rect, light_scale, at + int2(1, -1));
+    const float lumaSW = luma_at(source, rect, light_scale, at + int2(-1, 1));
+    const float lumaSE = luma_at(source, rect, light_scale, at + int2(1, 1));
 
     const float lumaNS = lumaN + lumaS;
     const float lumaWE = lumaW + lumaE;
@@ -406,8 +451,8 @@ kernel void h3_fxaa(texture2d<float, access::read> source [[texture(0)]],
     float2 pos1 = currentPos - offset;
     float2 pos2 = currentPos + offset;
 
-    float lumaEnd1 = perceptual_luma(sample_bilinear_clamped(source, rect, pos1).rgb) - lumaLocalAvg;
-    float lumaEnd2 = perceptual_luma(sample_bilinear_clamped(source, rect, pos2).rgb) - lumaLocalAvg;
+    float lumaEnd1 = luma_bilinear(source, rect, light_scale, pos1) - lumaLocalAvg;
+    float lumaEnd2 = luma_bilinear(source, rect, light_scale, pos2) - lumaLocalAvg;
     bool reached1 = abs(lumaEnd1) >= gradScaled;
     bool reached2 = abs(lumaEnd2) >= gradScaled;
     bool reachedBoth = reached1 && reached2;
@@ -421,9 +466,9 @@ kernel void h3_fxaa(texture2d<float, access::read> source [[texture(0)]],
         for (int i = 0; i < 10; i++)
         {
             if (!reached1)
-                lumaEnd1 = perceptual_luma(sample_bilinear_clamped(source, rect, pos1).rgb) - lumaLocalAvg;
+                lumaEnd1 = luma_bilinear(source, rect, light_scale, pos1) - lumaLocalAvg;
             if (!reached2)
-                lumaEnd2 = perceptual_luma(sample_bilinear_clamped(source, rect, pos2).rgb) - lumaLocalAvg;
+                lumaEnd2 = luma_bilinear(source, rect, light_scale, pos2) - lumaLocalAvg;
             reached1 = abs(lumaEnd1) >= gradScaled;
             reached2 = abs(lumaEnd2) >= gradScaled;
             reachedBoth = reached1 && reached2;
@@ -457,24 +502,26 @@ kernel void h3_fxaa(texture2d<float, access::read> source [[texture(0)]],
     else
         finalPos.x += finalOffset * stepLength;
 
-    float4 result = sample_bilinear_clamped(source, rect, finalPos);
-    destination.write(float4(result.rgb, rgbaM.a), uint2(at));
+    const float3 result = seen_bilinear(source, rect, light_scale, finalPos);
+    destination.write(float4(from_seen(result, light_scale), rgbaM.a), uint2(at));
 }
 
 kernel void h3_smaa_edge(texture2d<float, access::read> source [[texture(0)]],
                           texture2d<float, access::write> destination [[texture(1)]],
-                          constant int4 &rect [[buffer(0)]], uint2 id [[thread_position_in_grid]])
+                          constant aa_parameters &params [[buffer(0)]], uint2 id [[thread_position_in_grid]])
 {
+    const int4 rect = params.rect;
+    const float light_scale = params.light.x;
     if (id.x >= (uint)rect.z || id.y >= (uint)rect.w)
         return;
 
     const int2 at = rect.xy + int2(id.xy);
-    const float k_threshold = 0.08f; // SMAA High preset threshold
+    const float k_threshold = 0.05f; // SMAA Ultra preset threshold
     const float k_local_contrast_adaptation = 2.0f;
 
-    const float L = luma_at(source, rect, at);
-    const float Lleft = luma_at(source, rect, at + int2(-1, 0));
-    const float Ltop = luma_at(source, rect, at + int2(0, -1));
+    const float L = luma_at(source, rect, light_scale, at);
+    const float Lleft = luma_at(source, rect, light_scale, at + int2(-1, 0));
+    const float Ltop = luma_at(source, rect, light_scale, at + int2(0, -1));
 
     float2 delta;
     delta.x = abs(L - Lleft); // vertical edge on left border
@@ -487,10 +534,10 @@ kernel void h3_smaa_edge(texture2d<float, access::read> source [[texture(0)]],
         return;
     }
 
-    const float Lright = luma_at(source, rect, at + int2(1, 0));
-    const float Lbottom = luma_at(source, rect, at + int2(0, 1));
-    const float Lleftleft = luma_at(source, rect, at + int2(-2, 0));
-    const float Ltoptop = luma_at(source, rect, at + int2(0, -2));
+    const float Lright = luma_at(source, rect, light_scale, at + int2(1, 0));
+    const float Lbottom = luma_at(source, rect, light_scale, at + int2(0, 1));
+    const float Lleftleft = luma_at(source, rect, light_scale, at + int2(-2, 0));
+    const float Ltoptop = luma_at(source, rect, light_scale, at + int2(0, -2));
 
     float maxDelta = max(delta.x, delta.y);
     maxDelta = max(maxDelta, abs(L - Lright));
@@ -500,6 +547,20 @@ kernel void h3_smaa_edge(texture2d<float, access::read> source [[texture(0)]],
 
     edges *= step(maxDelta, k_local_contrast_adaptation * delta);
     destination.write(float4(edges.x, edges.y, 0.0f, 0.0f), uint2(at));
+}
+
+// 1 for the end of the run that is nearer to this pixel, half for each when they are as far
+static float2 nearer_end(int d1, int d2)
+{
+    return d1 == d2 ? float2(0.5f, 0.5f) : d1 < d2 ? float2(1.0f, 0.0f) : float2(0.0f, 1.0f);
+}
+
+// Keeps square corners: blend only a quarter there, as SMAA's corner rounding of 25 does. At a corner the crossing
+// edge goes on past its first pixel. At a step of a slanted edge it does not, and those are what to smooth.
+// past_neg / past_pos: whether it goes on, at the two ends, on the negative and on the positive side.
+static float2 corner_factor(float2 near, float2 past_neg, float2 past_pos)
+{
+    return saturate(1.0f - 0.75f * float2(dot(near, past_neg), dot(near, past_pos)));
 }
 
 // Analytical SMAA trapezoidal crossing-edge area for a line of length (d1 + d2 + 1)
@@ -548,8 +609,9 @@ static float2 smaa_area(float d1, float d2, int e1, int e2)
 
 kernel void h3_smaa_weight(texture2d<float, access::read> source [[texture(0)]],
                           texture2d<float, access::write> destination [[texture(1)]],
-                          constant int4 &rect [[buffer(0)]], uint2 id [[thread_position_in_grid]])
+                          constant aa_parameters &params [[buffer(0)]], uint2 id [[thread_position_in_grid]])
 {
+    const int4 rect = params.rect;
     if (id.x >= (uint)rect.z || id.y >= (uint)rect.w)
         return;
 
@@ -582,12 +644,10 @@ kernel void h3_smaa_weight(texture2d<float, access::read> source [[texture(0)]],
                      (edge_at(source, rect, at + int2(dRight + 1,  0)).x > 0.5f ? 2 : 0);
 
         float2 a = smaa_area((float)dLeft, (float)dRight, eLeft, eRight);
-        // Corner rounding preservation (25% factor)
-        if (dLeft == 0 && (eLeft & 1) != 0 && edge_at(source, rect, at + int2(-1, -1)).y > 0.5f) a.x *= 0.25f;
-        if (dLeft == 0 && (eLeft & 2) != 0 && edge_at(source, rect, at + int2(-1,  1)).y > 0.5f) a.y *= 0.25f;
-        if (dRight == 0 && (eRight & 1) != 0 && edge_at(source, rect, at + int2(1, -1)).y > 0.5f) a.x *= 0.25f;
-        if (dRight == 0 && (eRight & 2) != 0 && edge_at(source, rect, at + int2(1,  1)).y > 0.5f) a.y *= 0.25f;
-        weights.rg = a;
+        const float2 near = nearer_end(dLeft, dRight);
+        weights.rg = a * corner_factor(near,
+            float2(edge_at(source, rect, at + int2(-dLeft, -2)).x, edge_at(source, rect, at + int2(dRight + 1, -2)).x),
+            float2(edge_at(source, rect, at + int2(-dLeft,  1)).x, edge_at(source, rect, at + int2(dRight + 1,  1)).x));
     }
 
     // Vertical edge (left border of pixel): blend horizontally (weights.b = left, weights.a = right)
@@ -613,11 +673,10 @@ kernel void h3_smaa_weight(texture2d<float, access::read> source [[texture(0)]],
                     (edge_at(source, rect, at + int2( 0, dDown + 1)).y > 0.5f ? 2 : 0);
 
         float2 a = smaa_area((float)dUp, (float)dDown, eUp, eDown);
-        if (dUp == 0 && (eUp & 1) != 0 && edge_at(source, rect, at + int2(-1, -1)).x > 0.5f) a.x *= 0.25f;
-        if (dUp == 0 && (eUp & 2) != 0 && edge_at(source, rect, at + int2( 1, -1)).x > 0.5f) a.y *= 0.25f;
-        if (dDown == 0 && (eDown & 1) != 0 && edge_at(source, rect, at + int2(-1, 1)).x > 0.5f) a.x *= 0.25f;
-        if (dDown == 0 && (eDown & 2) != 0 && edge_at(source, rect, at + int2( 1, 1)).x > 0.5f) a.y *= 0.25f;
-        weights.ba = a;
+        const float2 near = nearer_end(dUp, dDown);
+        weights.ba = a * corner_factor(near,
+            float2(edge_at(source, rect, at + int2(-2, -dUp)).y, edge_at(source, rect, at + int2(-2, dDown + 1)).y),
+            float2(edge_at(source, rect, at + int2( 1, -dUp)).y, edge_at(source, rect, at + int2( 1, dDown + 1)).y));
     }
 
     destination.write(weights, uint2(at));
@@ -626,8 +685,10 @@ kernel void h3_smaa_weight(texture2d<float, access::read> source [[texture(0)]],
 kernel void h3_smaa_blend(texture2d<float, access::read> source [[texture(0)]],
                           texture2d<float, access::write> destination [[texture(1)]],
                           texture2d<float, access::read> weights [[texture(2)]],
-                          constant int4 &rect [[buffer(0)]], uint2 id [[thread_position_in_grid]])
+                          constant aa_parameters &params [[buffer(0)]], uint2 id [[thread_position_in_grid]])
 {
+    const int4 rect = params.rect;
+    const float light_scale = params.light.x;
     if (id.x >= (uint)rect.z || id.y >= (uint)rect.w)
         return;
 
@@ -660,13 +721,14 @@ kernel void h3_smaa_blend(texture2d<float, access::read> source [[texture(0)]],
     float2 blendWeights = horiz ? float2(a.x, a.w) : float2(a.y, a.z);
     blendWeights /= max(blendWeights.x + blendWeights.y, 1e-5f);
 
-    float4 c1 = horiz ? mix(center, fetch_clamped(source, rect, at + int2(1, 0)), a.x)
-                      : mix(center, fetch_clamped(source, rect, at + int2(0, 1)), a.y);
-    float4 c2 = horiz ? mix(center, fetch_clamped(source, rect, at + int2(-1, 0)), a.w)
-                      : mix(center, fetch_clamped(source, rect, at + int2(0, -1)), a.z);
+    const float3 seen = to_seen(center.rgb, light_scale);
+    float3 c1 = horiz ? mix(seen, seen_at(source, rect, light_scale, at + int2(1, 0)), a.x)
+                      : mix(seen, seen_at(source, rect, light_scale, at + int2(0, 1)), a.y);
+    float3 c2 = horiz ? mix(seen, seen_at(source, rect, light_scale, at + int2(-1, 0)), a.w)
+                      : mix(seen, seen_at(source, rect, light_scale, at + int2(0, -1)), a.z);
 
-    float4 blended = c1 * blendWeights.x + c2 * blendWeights.y;
-    destination.write(float4(blended.rgb, center.a), uint2(at));
+    float3 blended = c1 * blendWeights.x + c2 * blendWeights.y;
+    destination.write(float4(from_seen(blended, light_scale), center.a), uint2(at));
 }
 
 // cmd_blit_to_swapchain: a full-screen triangle over the letterboxed viewport, linear filtering
@@ -1433,6 +1495,11 @@ static bool metal_present_selftest(MetalBackend &b)
     static_assert(sizeof(scale_parameters) == GPU_SCALE_IMAGE_PARAMETERS_SIZE, "resolve_scale.hlsl's parameters");
     id<MTLBuffer> scale_buffer = [b.device newBufferWithBytes:&scale_parameters length:sizeof(scale_parameters)
                                                       options:MTLResourceStorageModeShared];
+    // The test texture is RGBA8, so use the display-space AA path (zero light scale).
+    const struct { int32_t rect[4]; float light[4]; } aa_parameters = { { 1, 1, 2, 2 }, {} };
+    static_assert(sizeof(aa_parameters) == 32, "aa_post.hlsl's parameters");
+    id<MTLBuffer> aa_buffer = [b.device newBufferWithBytes:&aa_parameters length:sizeof(aa_parameters)
+                                            options:MTLResourceStorageModeShared];
     // AA only sees the inner 2x2 viewport. Green is in a neighbouring viewport. The bright
     // pixel inside must be filtered, alpha preserved, and surrounding texels left untouched.
     uint8_t aa[16][4] = {}, zero_aa[16][4] = {};
@@ -1455,7 +1522,7 @@ static bool metal_present_selftest(MetalBackend &b)
     if (!src_7e3 || !dst_7e3 || !src_pwl || !lin_pwl || !dst_pwl || !src_down || !dst_down || !depth || !stencil ||
         !dst_20e4 || !dst_unorm24 || !ramps || !src_gamma_a || !src_gamma_b || !dst_gamma_a || !dst_gamma_b ||
         !src_scale || !dst_scale || !scale_buffer || !src_present || !dst_present ||
-        !src_aa || !dst_fxaa || !aa_edges || !aa_weights || !dst_smaa) {
+        !aa_buffer || !src_aa || !dst_fxaa || !aa_edges || !aa_weights || !dst_smaa) {
         t.check("test resources", false, "allocation failed");
         return false;
     }
@@ -1486,11 +1553,10 @@ static bool metal_present_selftest(MetalBackend &b)
         run(k_kernel_display_gamma, src_gamma_a, dst_gamma_a, nil, ramps, 0, 2, 1);
         run(k_kernel_display_gamma, src_gamma_b, dst_gamma_b, nil, ramps, 4352, 2, 1);
         run(k_kernel_resolve_scale, src_scale, dst_scale, nil, scale_buffer, 0, 2, 2);
-        // The first 16 bytes of scale_buffer are also the AA rect (1,1,2,2).
-        run(k_kernel_fxaa, src_aa, dst_fxaa, nil, scale_buffer, 0, 2, 2);
-        run(k_kernel_smaa_edge, src_aa, aa_edges, nil, scale_buffer, 0, 2, 2);
-        run(k_kernel_smaa_weight, aa_edges, aa_weights, nil, scale_buffer, 0, 2, 2);
-        run(k_kernel_smaa_blend, src_aa, dst_smaa, aa_weights, scale_buffer, 0, 2, 2);
+        run(k_kernel_fxaa, src_aa, dst_fxaa, nil, aa_buffer, 0, 2, 2);
+        run(k_kernel_smaa_edge, src_aa, aa_edges, nil, aa_buffer, 0, 2, 2);
+        run(k_kernel_smaa_weight, aa_edges, aa_weights, nil, aa_buffer, 0, 2, 2);
+        run(k_kernel_smaa_blend, src_aa, dst_smaa, aa_weights, aa_buffer, 0, 2, 2);
         [e endEncoding];
         const NewRenderEncoder new_encoder = ^(MTLRenderPassDescriptor *pass) {
             return [commands renderCommandEncoderWithDescriptor:pass];
@@ -1616,22 +1682,23 @@ extern "C" uint32_t metal_cmd_antialias(s_gpu_backend *gpu, s_gpu_image *source,
                               uint32_t offset, uint32_t width, uint32_t height)
 {
     MetalBackend &b = metal(gpu);
-    const char *name = edges ? "SMAA" : "FXAA";
-    if (!source || !destination || !buffer_range(b, name, params, offset, 16))
+    const char *name = weights ? "SMAA" : "FXAA";
+    if (!source || (!destination && !(edges && weights)) || !buffer_range(b, name, params, offset, 32))
         return 0;
     id<MTLBuffer> buffer = metal_buffer(params)->buffer;
     id<MTLTexture> src = pass_source(b, name, metal_image(source));
-    id<MTLTexture> dst = pass_destination(b, name, metal_image(destination));
-    if (!edges)
-        return run_kernel(b, name, k_kernel_fxaa, src, dst, nil, buffer, offset, width, height);
-    if (!weights)
-        return 0;
-    id<MTLTexture> e = pass_destination(b, name, metal_image(edges));
-    id<MTLTexture> w = pass_destination(b, name, metal_image(weights));
     // Helper dispatches share a serial encoder. Each step reads the previous step's output.
-    return run_kernel(b, name, k_kernel_smaa_edge, src, e, nil, buffer, offset, width, height) &&
-           run_kernel(b, name, k_kernel_smaa_weight, e, w, nil, buffer, offset, width, height) &&
-           run_kernel(b, name, k_kernel_smaa_blend, src, dst, w, buffer, offset, width, height);
+    if (edges) {
+        id<MTLTexture> e = pass_destination(b, name, metal_image(edges));
+        id<MTLTexture> w = pass_destination(b, name, metal_image(weights));
+        return run_kernel(b, name, k_kernel_smaa_edge, src, e, nil, buffer, offset, width, height) &&
+               run_kernel(b, name, k_kernel_smaa_weight, e, w, nil, buffer, offset, width, height);
+    }
+    id<MTLTexture> dst = pass_destination(b, name, metal_image(destination));
+    if (!weights)
+        return run_kernel(b, name, k_kernel_fxaa, src, dst, nil, buffer, offset, width, height);
+    id<MTLTexture> w = pass_destination(b, name, metal_image(weights));
+    return run_kernel(b, name, k_kernel_smaa_blend, src, dst, w, buffer, offset, width, height);
 }
 
 MetalColorLoadFunctions metal_color_load_functions(MetalBackend &b, uint32_t mode)
