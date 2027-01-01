@@ -1848,6 +1848,10 @@ function withholdCredit(match, mine) {
         const columns = NO_CREDIT.get(statRules(Number(viewId)));
         if (!columns || !mine[viewId])
             continue;
+        if (match.void) { // voidMatch: as if it was never played
+            mine[viewId] = { ...before };
+            continue;
+        }
         for (const column of columns)
             if (before[column] === undefined)
                 delete mine[viewId][column];
@@ -1857,23 +1861,49 @@ function withholdCredit(match, mine) {
 }
 
 const didNothing = (p) => !p.kills && !p.assists && p.score <= 0 && !Object.keys(p.medals).length;
+
+// the session and the player's record of the match a game result is about, or nothing when it is not their latest
+function resultMatch(xuid, game, t) {
+    // Several sessions can still have this player's closing write. Replaying an older one
+    // would restore its pre-match counters and rating over progress from subsequent games.
+    let session, latest;
+    for (const m of matches.values()) {
+        const rec = m.stats.get(xuid);
+        if (rec && rec.skill && rec.closed && (!latest || rec.closed > latest.closed)) {
+            session = m;
+            latest = rec;
+        }
+    }
+    return !latest || latest.idle || !latest.skill.finished || latest.matchNo !== session.matchNo ||
+        t - latest.closed > IDLE_RESULT_MS || latest.skill.view !== skillViewForIndex(game.xlast, game.ranked)
+        ? {} : { session, latest };
+}
+
+// A matchmaking match that was not played on a released game: everybody in it, bots too, goes back to what they had
+// before it, and nobody is rated for it.
+function voidMatch(players, game, t) {
+    for (const p of players) {
+        const { session, latest } = resultMatch(p.xuid, game, t);
+        if (!latest)
+            continue;
+        for (const [xuid, rec] of session.stats) {
+            if (rec.matchNo !== latest.matchNo || rec.leagueClosed)
+                continue;
+            rec.void = rec.idle = true;
+            if (stats.has(xuid))
+                withholdCredit(rec, stats.get(xuid));
+        }
+        rateMatch(session, p.xuid);
+        saveStats();
+    }
+}
+
 function noteIdlePlayers(players, game, t) {
-    const view = skillViewForIndex(game.xlast, game.ranked);
     for (const p of players) {
         if (!didNothing(p))
             continue;
-        // Several sessions can still have this player's closing write. Replaying an older one
-        // would restore its pre-match counters and rating over progress from subsequent games.
-        let session, latest;
-        for (const m of matches.values()) {
-            const rec = m.stats.get(p.xuid);
-            if (rec && rec.skill && rec.closed && (!latest || rec.closed > latest.closed)) {
-                session = m;
-                latest = rec;
-            }
-        }
-        if (!latest || latest.idle || !latest.skill.finished || latest.matchNo !== session.matchNo ||
-            t - latest.closed > IDLE_RESULT_MS || latest.skill.view !== view)
+        const { session, latest } = resultMatch(p.xuid, game, t);
+        if (!latest)
             continue;
         latest.idle = true;
         const mine = stats.get(p.xuid);
@@ -2434,8 +2464,12 @@ function routeSearch(req, body) {
     const me = clientFor(account.xuid);
     const title = req.title || TITLE;
     const results = [];
+    if (title === TITLE && keptApart(account.xuid))
+        return [200, { sessions: [] }];
     for (const s of sessions.values()) {
         if (!(s.flags & 0x08) || !s.qosEnabled || !online(s.hostXuid))
+            continue;
+        if (title === TITLE && (keptApart(s.hostXuid) || keptApart(s.ownerXuid)))
             continue;
         if (s.hostXuid === exclude || s.members.has(exclude))
             continue;
@@ -4213,6 +4247,7 @@ function parseGameResult(body) {
         ranked: !!(options && options[78]),
         xlast: options && options[80], // matchmaking_options.xlast_index in the game's mpmo chunk
         teams: !!(description && description[12]),
+        file,
         players: [],
     };
     for (let i = 0; i < 16; i++) {
@@ -4297,12 +4332,13 @@ function careerPlayer(p) {
 // the game's events), kept a while in DATA_DIR/results to check matches against their game type's rules. At most
 // RESULT_FILES_KEPT files (about 40 KB each), none older than GAME_KEEP_MS.
 const RESULTS_DIR = path.join(DATA_DIR, 'results');
+// One that did not count (not from a released game) is kept as .void.bin.
 const RESULT_FILES_KEPT = 1500;
-function keepResultFile(game, body, t) {
+function keepResultFile(game, body, t, ending = '.bin') {
     try {
         fs.mkdirSync(RESULTS_DIR, { recursive: true });
-        fs.writeFileSync(path.join(RESULTS_DIR, `${t}_${game.id}.bin`), body, { mode: 0o600 });
-        const files = fs.readdirSync(RESULTS_DIR).filter((f) => /^\d+_[0-9a-f]+\.bin$/.test(f)).sort();
+        fs.writeFileSync(path.join(RESULTS_DIR, `${t}_${game.id}${ending}`), body, { mode: 0o600 });
+        const files = fs.readdirSync(RESULTS_DIR).filter((f) => /^\d+_[0-9a-f]+(\.void)?\.bin$/.test(f)).sort();
         files.forEach((f, i) => {
             if (i < files.length - RESULT_FILES_KEPT || t - Number(f.split('_')[0]) > GAME_KEEP_MS)
                 fs.unlinkSync(path.join(RESULTS_DIR, f));
@@ -4310,6 +4346,38 @@ function keepResultFile(game, body, t) {
     } catch (e) {
         log('game result file not kept:', e.message);
     }
+}
+
+// Matchmaking is for released games. DATA_DIR/program-check.js, which each server keeps to itself, says whether a game
+// result came from one: true, false, or null when it cannot tell. Without that file every result counts.
+// One that did not counts for nothing, and the players whose machine sent it get no other players in matchmaking until a
+// released game sends one for them (a custom game will do). Custom games stay open to everybody.
+const PROGRAM_CHECK = path.resolve(DATA_DIR, 'program-check.js');
+function fromReleasedGame(game, senders) {
+    if (!fs.existsSync(PROGRAM_CHECK))
+        return null;
+    try {
+        const says = require(PROGRAM_CHECK)(game.file, senders.map((p) =>
+            ({ gamertag: accounts.get(p.xuid).gamertag, version: clientFor(p.xuid).version })));
+        return typeof says === 'boolean' ? says : null;
+    } catch (e) {
+        log('program check failed:', e.message);
+        return null;
+    }
+}
+
+const keptApart = (xuid) => !!(accounts.get(xuid) || {}).unreleased;
+function keepApart(xuid, apart) {
+    if (keptApart(xuid) === apart)
+        return;
+    const account = accounts.get(xuid);
+    if (apart)
+        account.unreleased = true;
+    else
+        delete account.unreleased;
+    saveAccounts();
+    log('matchmaking:', JSON.stringify(account.gamertag), apart ? 'kept apart, not on a released game'
+        : 'back with everybody, on a released game');
 }
 
 // A game result counts once, for the players in it who have an account here, and only when it comes from the machine
@@ -4349,6 +4417,18 @@ function routeGameResult(body, ip) {
     for (const [id, when] of countedGames)
         if (t - when > GAME_KEEP_MS)
             countedGames.delete(id);
+    const released = fromReleasedGame(game, senders);
+    if (released !== null)
+        for (const p of senders)
+            keepApart(p.xuid, !released);
+    if (released === false) {
+        if (game.playlist) {
+            keepResultFile(game, body, t, '.void.bin');
+            voidMatch(known, game, t);
+        }
+        return JSON.stringify(game.map) + ' ' + JSON.stringify(game.playlist || 'custom game') + ' for ' +
+            known.map((p) => JSON.stringify(accounts.get(p.xuid).gamertag)).join(', ') + ', not from a released game';
+    }
     const at = new Date(t).toISOString();
     for (const player of known) {
         const p = careerPlayer(player);

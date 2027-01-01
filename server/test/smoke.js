@@ -1368,7 +1368,7 @@ async function main() {
 
     // the host's carnage report at the end of a game: kills, medals and weapons on the service record, each game once
     assert.strictEqual(rec.career, null, 'no games uploaded yet');
-    const report = (uniqueId, people, le = true, xlast = 9) => {
+    const report = (uniqueId, people, le = true, xlast = 9, mark = '') => {
         const chunk = (type, size, fill) => {
             const c = Buffer.alloc(size);
             c.write(le ? [...type].reverse().join('') : type, 0, 'latin1');
@@ -1387,7 +1387,7 @@ async function main() {
         };
         const half = (c, at, v) => (le ? c.writeUInt16LE(v << 1 | 1, at) : c.writeUInt16BE(v << 1 | 1, at));
         const file = Buffer.concat([
-            chunk('_blf', 48, () => {}),
+            chunk('_blf', 48, (c) => c.write(mark, 12)),
             chunk('mpgd', 384, (c) => { c.writeBigUInt64LE(uniqueId, 13); text(c, 285, 'Guardian'); }),
             chunk('mpmo', 104, (c) => {
                 if (xlast === null) { // custom game: no hopper
@@ -2126,6 +2126,68 @@ async function main() {
         await idleWrite(c.token, c.xuid, 1, 0, 1, 0);
         [aGlobal, aRating] = await look(a.xuid);
         assert.deepStrictEqual([aGlobal[4], aGlobal[11], aRating], [aBefore[4], aBefore[11], null], 'still nothing');
+
+        // Matchmaking is for released games: the server's own program-check.js says which game a result came from. A
+        // match on any other is as if it was never played, for everybody in it, and the player whose machine sent it
+        // meets nobody in matchmaking until a released game sends a result for them.
+        const check = path.join(dir, 'data', 'program-check.js');
+        fs.writeFileSync(check, `module.exports = (file, senders) => {
+            if (!senders.length || !senders[0].gamertag || typeof senders[0].version !== 'string')
+                throw new Error('senders');
+            if (file.includes('trouble'))
+                throw new Error('a check that breaks');
+            return file.includes('own build') ? false : file.includes('release') ? true : null;
+        };`);
+        const lobby = async (who, id) => {
+            await call('POST', `${T}/sessions`, { sessionId: id, flags: 8, publicSlots: 8, privateSlots: 0,
+                xnaddr: b64(36, 7), xnkey: b64(16, 9), properties: [int('10000015', 77)] }, who.token);
+            assert.strictEqual((await call('POST', `${T}/sessions/${id}/modify`, { qosEnabled: true }, who.token))[0], 200);
+        };
+        assert.strictEqual((await call('POST', '/xlive/v1/players', { xuid: b.xuid, gamertag: b.name,
+            machineId: b.machineId, macAddress: b.macHex, hostAddress: '127.0.0.1', port: 3075 }, b.token))[0], 200);
+        await lobby(a, 'AE1EA5ED00000001');
+        await lobby(b, 'AE1EA5ED00000002');
+        const finds = async (who, id) => (await call('POST', `${T}/sessions/search`, { maxResults: 50, numUsers: 1,
+            properties: [int('10000015', 77)], contexts: [] }, who.token))[1].sessions.some((x) => x.sessionId === id);
+        const meet = async () => [await finds(a, 'AE1EA5ED00000002'), await finds(b, 'AE1EA5ED00000001')];
+        assert.deepStrictEqual(await meet(), [true, true]);
+        const play = async () => {
+            for (const t of [a.token, c.token]) {
+                await idleWrite(t, a.xuid, 0, 0, 0, 0);
+                await idleWrite(t, c.xuid, 1, 0, 0, 0);
+            }
+            await idleWrite(a.token, a.xuid, 0, 1, 1, 1);
+            await idleWrite(a.token, c.xuid, 1, 0, 1, 0);
+        };
+        const games = async () => (await web('/web/v1/players/' + encodeURIComponent(a.name)))[1].career.games;
+        const busy = [{ name: a.name, xuid: a.xuid, won: true, kills: 50, deaths: 0, doubles: 3 }];
+        const before = [await look(a.xuid), await look(c.xuid), await games()];
+        await play();
+        assert.notDeepStrictEqual(await look(a.xuid), before[0], 'paid before the game result');
+        assert.ok((await upload(report(0x1D20n, busy, true, 4, 'own build'))).endsWith('DONE'));
+        assert.deepStrictEqual([await look(a.xuid), await look(c.xuid), await games()], before, 'never played');
+        assert.deepStrictEqual(await meet(), [false, false], 'kept apart');
+        assert.ok(fs.readdirSync(path.join(dir, 'data', 'results')).some((f) => f.endsWith('.void.bin')));
+        await idleWrite(c.token, a.xuid, 0, 1, 1, 1); // c's machine's copy, late
+        assert.deepStrictEqual(await look(a.xuid), before[0], 'still never played');
+        // a result the check cannot place, or breaks on, counts and changes nothing else
+        for (const [i, mark] of ['', 'trouble'].entries()) {
+            assert.ok((await upload(report(0x1D30n + BigInt(i), busy, true, null, mark))).endsWith('DONE'));
+            assert.deepStrictEqual([await games(), await meet()], [++before[2], [false, false]]);
+        }
+        // a custom game on a released game ends it
+        assert.ok((await upload(report(0x1D22n, busy, true, null, 'own build'))).endsWith('DONE'));
+        assert.strictEqual(await games(), before[2], 'nor does a custom game on another game count');
+        assert.ok((await upload(report(0x1D23n, busy, true, null, 'release'))).endsWith('DONE'));
+        assert.deepStrictEqual([await games(), await meet()], [before[2] + 1, [true, true]]);
+        // and a match on a released game pays as always
+        await play();
+        assert.ok((await upload(report(0x1D24n, busy, true, 4, 'release'))).endsWith('DONE'));
+        [aGlobal, aRating] = await look(a.xuid);
+        assert.ok(aGlobal[4] === (before[0][0][4] || 0) + 1 && aRating[63] > 3, 'paid and rated');
+        for (const id of ['AE1EA5ED00000001', 'AE1EA5ED00000002'])
+            await call('DELETE', `${T}/sessions/${id}`, undefined, id.endsWith('1') ? a.token : b.token);
+        fs.rmSync(check);
     }
 
     // File Share: a uploads a game type and a screenshot to its share (the game's own compressed BLF files), b looks
