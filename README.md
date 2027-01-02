@@ -58,19 +58,22 @@
 <h3 align="center">Standalone · Beta</h3>
 
 <p align="center">
-  <strong><a href="https://github.com/madebyjordan/halo-3-reloaded/releases/tag/v1.0.0-beta.18">v1.0.0-beta.18</a></strong> &nbsp;·&nbsp; 30 Dec 2026 &nbsp;·&nbsp; <strong>Newest</strong>
+  <strong><a href="https://github.com/madebyjordan/halo-3-reloaded/releases/tag/v1.0.0-beta.19">v1.0.0-beta.19</a></strong> &nbsp;·&nbsp; 1 Jan 2027 &nbsp;·&nbsp; <strong>Newest</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.18/Halo3-Setup.exe"><img src="docs/readme/windows-setup.svg" alt="Download v1.0.0-beta.18 for Windows · Installer"></a>
-  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.18/Halo3-Windows-Portable.zip"><img src="docs/readme/windows-zip.svg" alt="Download v1.0.0-beta.18 for Windows · Portable ZIP"></a>
-  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.18/Halo3-x86_64.AppImage"><img src="docs/readme/linux-appimage.svg" alt="Download v1.0.0-beta.18 for Linux · AppImage"></a>
-  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.18/Halo3-v1.0.0-beta.18-Linux-x86_64.tar.gz"><img src="docs/readme/linux-tar.svg" alt="Download v1.0.0-beta.18 for Linux · tar.gz"></a>
-  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.18/Halo3-macos-arm64.dmg"><img src="docs/readme/macos-arm64.svg" alt="Download v1.0.0-beta.18 for macOS · Apple silicon"></a>
-  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.18/Halo3-macos-x86_64.dmg"><img src="docs/readme/macos-intel.svg" alt="Download v1.0.0-beta.18 for macOS · Intel"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.19/Halo3-Setup.exe"><img src="docs/readme/windows-setup.svg" alt="Download v1.0.0-beta.19 for Windows · Installer"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.19/Halo3-Windows-Portable.zip"><img src="docs/readme/windows-zip.svg" alt="Download v1.0.0-beta.19 for Windows · Portable ZIP"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.19/Halo3-x86_64.AppImage"><img src="docs/readme/linux-appimage.svg" alt="Download v1.0.0-beta.19 for Linux · AppImage"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.19/Halo3-v1.0.0-beta.19-Linux-x86_64.tar.gz"><img src="docs/readme/linux-tar.svg" alt="Download v1.0.0-beta.19 for Linux · tar.gz"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.19/Halo3-macos-arm64.dmg"><img src="docs/readme/macos-arm64.svg" alt="Download v1.0.0-beta.19 for macOS · Apple silicon"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.19/Halo3-macos-x86_64.dmg"><img src="docs/readme/macos-intel.svg" alt="Download v1.0.0-beta.19 for macOS · Intel"></a>
+  <a href="https://github.com/madebyjordan/halo-3-reloaded/releases/download/v1.0.0-beta.19/Halo3-Reloaded-Android-arm64.apk"><img src="docs/readme/android-arm64.svg" alt="Download v1.0.0-beta.19 for Android · ARM64 APK"></a>
 </p>
 
 <!-- standalone-downloads:end -->
+
+**Android Preview** for beta.19 targets ARM64 devices running Android 9 or later with Vulkan 1.1 or newer. [Set up the Android APK](port/packaging/android/README.md).
 
 > **Back up your saves before switching versions.** Loading a beta checkpoint in an older release can overwrite your progress.
 
@@ -91,7 +94,7 @@ Already installed? Open **Menu → Games → Manage games** to link your copy. S
 | --- | --- |
 | Windows x64 | Windows 10 or 11 with Vulkan 1.3 |
 | Linux x86-64 | glibc 2.31 or later with Vulkan 1.3 |
-| macOS | macOS 14.4 or later, Apple silicon or Intel |
+| macOS | Apple silicon or Intel with tier 2 argument buffers. Source builds target macOS 12 or later. Beta 18 requires 14.4 or later. |
 
 The standalone beta also supports Windows Vista SP2 or later and Vulkan 1.2 on Linux. Check the download rows above for the platforms available on each channel.
 
@@ -169,13 +172,15 @@ Your gamertag, rank, stats and friends follow the profile. Campaign saves and se
 <details>
 <summary><strong>Graphics, crashes and frame drops</strong></summary>
 
-- **Renderer** — On Windows, **Display → Renderer → Auto** tries Vulkan first. Direct3D 12, 11 and 10, and OpenGL are experimental. Linux also offers experimental OpenGL. macOS uses MoltenVK. Allow time for initial shader preparation and keep the disc folder connected if the launcher prepares compatible shaders.
+- **Renderer** — On Windows, **Display → Renderer → Auto** tries Vulkan first. Direct3D 12, 11 and 10, and OpenGL are experimental. Linux also offers experimental OpenGL. The [Mac app built from source](port/build/macos/README-macos.md#choosing-a-renderer) prefers native Metal on supported Apple silicon Macs running macOS 13 or later. Intel Macs and macOS 12 use MoltenVK. Allow time for initial shader preparation and keep the disc folder connected if the launcher prepares compatible shaders.
 - **Frame pacing** — **Settings → Display → VSync → Auto** waits for the display at 30 FPS. On Windows, choose **On** and match **FPS Cap** to your refresh rate. For G-SYNC or FreeSync, enable it on your monitor and driver, select **Fullscreen**, then turn on **Variable Refresh**. The game uses borderless fullscreen. On Linux, set the cap a few frames below your refresh rate.
 - **Launch failures** — On Windows and Linux, check `halo3.log`, `last-failed-halo3.log` and `setup.log` in the data folder. Exit 88 means graphics startup failed. Exit 89 means the device was lost during play.
 - **Frame drops** — Under **Settings → Display**, choose **Copy Last Match Summary** or **Save Last Match Report** (`performance-match.txt`) before the next match.
 - **Performance Profiling** records detailed local timings and can reduce FPS. It defaults on in beta and development builds when diagnostics are enabled. **Performance Overlay** and **Game Diagnostics** also record basic timings. Turn all three off to stop recording. You choose whether to send exported files. [How to read a performance report](port/tools/PERFORMANCE.md)
 
 For individual frames in any mode, use **Copy Last 30 Seconds** or **Save Last 30 Seconds** soon after the drop. This window includes menus. Saving writes `performance.txt`. Each export replaces its own previous file and shows the location.
+
+For [per-frame timings and help interpreting the report](docs/engine/frame-profiling.md), use **Save Last 30 Seconds** with profiling enabled. On Direct3D 11, turn profiling on explicitly to include individual GPU passes. Automatic profiling keeps whole-frame GPU time.
 
 **Performance Overlay** defaults to **Off**. Choose **FPS**, **Frame Graph** for the last five seconds, or **Detailed**. CPU shows how much of your computer's total CPU capacity the game used. Draw shows CPU time on the rendering thread. GPU shows measured GPU time. Missing timings appear as **n/a**.
 
@@ -228,6 +233,8 @@ To reopen setup on Mac, hold **Option**. On Linux, pass `--setup`. Where availab
 Choose **Repair game files** on Windows or **Repair Files** on Linux at the bottom of the launcher if the game won't start or a map won't load. On Windows, hold **Shift** while opening Halo 3 if you normally skip the launcher.
 
 Repair checks the game maps, installed ODST maps, and generated game data. It asks for your own Halo 3 or ODST Disc 2 ISO if it needs to replace disc files. The first check on an older install can take a few minutes while it rebuilds shaders. Your saves, profiles and settings stay in place.
+
+If the playlist stays **(Not Available)** after signing in, try Repair. After a successful check, the launcher clears the online cache so the game can download fresh matchmaking data.
 
 On Windows, **Repair game files** also checks the launcher, updater and setup tools. It can restore the updater and version file offline when they match the launcher's built-in copies. Other damaged program files need a verified download of the same release. Repair checks the selected update channel separately. A failed update check won't stop the game data scan. You choose whether to install an offered update.
 

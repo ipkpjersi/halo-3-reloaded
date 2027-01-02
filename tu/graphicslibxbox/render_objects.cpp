@@ -2370,7 +2370,13 @@ void c_player_view::render()
     render_objects_clear_draw_counts();
     if (c_performance_throttles::m_current_throttles.decal_fade_distance_scale != 0.0f)
     {
+#if !defined(_XBOX) || defined(__clang__)
+        // Both decal visibility and opacity use this view's inverse distance scale.
+        g_decal_distance_inverse = 1.0f / (c_performance_throttles::m_current_throttles.decal_fade_distance_scale *
+            render_quality_draw_distance());
+#else
         g_decal_distance_inverse = 1.0f / c_performance_throttles::m_current_throttles.decal_fade_distance_scale;
+#endif
         c_data_iterator<s_decals_cluster_request> iterator;
         iterator.m_iterator.absolute_index = -1;
         iterator.m_iterator.index = -1;

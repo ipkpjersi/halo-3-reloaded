@@ -44,7 +44,7 @@ enum port_setting {
     PORT_SETTING_FRAME_INTERPOLATION, // [display] frame_interpolation HALO3_INTERPOLATE 0 | 1 (live)
     PORT_SETTING_VSYNC,         // [display] vsync          HALO3_VSYNC          auto | 1 | 0                     (live)
     PORT_SETTING_VARIABLE_REFRESH, // [display] variable_refresh HALO3_VRR       0 | 1 (G-SYNC, FreeSync)         (live)
-    PORT_SETTING_RENDERER,      // [display] renderer       HALO3_RENDERER       auto | vulkan | d3d12
+    PORT_SETTING_RENDERER,      // [display] renderer       HALO3_RENDERER       next launch, platform-specific
     PORT_SETTING_DRAW_DISTANCE, // [display] draw_distance  HALO3_DRAW_DISTANCE  1 | 2 | 4                        (live)
     PORT_SETTING_ANISOTROPY,    // [display] anisotropy     HALO3_ANISOTROPY     0 | 4 | 8 | 16                   (live)
     PORT_SETTING_ANTIALIASING,  // [display] antialiasing   HALO3_AA             off | fxaa | smaa                (live)
@@ -158,6 +158,11 @@ unsigned long port_config_value(int setting, char *out, unsigned long capacity);
 const char *port_config_default(int setting);
 // A setting that applies at the next launch has been changed from the value this run started with.
 int port_config_restart_pending(int setting);
+// The API actually presenting frames is independent of the preference for the next launch.
+// Both strings are process-lifetime constants. A null reason means no fallback.
+void port_config_report_renderer(const char *api, const char *reason);
+PORT_MS_ABI const char *port_config_active_renderer(void);
+const char *port_config_renderer_fallback(void);
 // What the renderer the game started with cannot do: the reason, as the setting's row in the menu gives it (0: it can).
 // The renderer says so when it starts. The setting keeps its value, for a launch with one that can.
 void port_config_set_unavailable(int setting, const char *why);
@@ -185,6 +190,7 @@ unsigned long port_config_fps_cap(void); // 0 uncapped, 30..1000
 enum { PORT_PERF_OFF, PORT_PERF_FPS, PORT_PERF_GRAPH, PORT_PERF_DETAILED };
 PORT_MS_ABI int port_config_performance_overlay(void);
 PORT_MS_ABI int port_config_performance_profiling(void);
+PORT_MS_ABI int port_config_profiling_explicit(void); // enabled by the player or launch, not inherited from diagnostics
 PORT_MS_ABI int port_config_frame_interpolation(void);
 int port_config_vsync(void);        // -1 auto (on at 30 FPS, off above), 0 off, 1 on
 PORT_MS_ABI int port_config_variable_refresh(void); // 1: the display follows the game's frames (off by default)

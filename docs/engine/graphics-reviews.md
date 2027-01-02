@@ -82,7 +82,7 @@ Each object close enough gets its own shadow, cast along the main direction of t
 
 ### Which moving lights are drawn
 
-**Understood** · [`fade_and_process_highest_priority_visible_lights`](../../tu/graphicslibxbox/render_lights.cpp#L507)
+**Understood** · [`fade_and_process_highest_priority_visible_lights`](../../tu/graphicslibxbox/render_lights.cpp#L529)
 
 At most 16 lights compete, strongest first, and only a set number are drawn. A light that loses its place fades out over several frames and then waits 60 frames before it may return, so lights do not flicker in and out. Some cutscenes switch this off and draw all of them at full strength. A light that casts shadows first draws the objects and level near it from its own position. Small lights take a cheaper route: they are listed and added to every surface in one go.
 

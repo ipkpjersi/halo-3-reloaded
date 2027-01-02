@@ -1,6 +1,13 @@
 // port/sdk/d3d: the Vulkan 1.3 backend (see vulkan_backend.h). Host C++: no exceptions, RTTI or dynamic
 // initializers; the C library through gpu_crt.h; Vulkan through vulkan_mini.h and the loader opened at run time.
+#ifdef __ANDROID__
+#include "vulkan_bc.h"
+#include <pthread.h>
+#include "vulkan_565.h"
+#include "vulkan_spirv_11.h"
+#endif
 #include "vulkan_internal.h"
+#include "vulkan_abi6.h"
 #include "../online/lan_host.h"
 #include "../runtime/diagnostics.h"
 #include "../runtime/performance.h"
@@ -355,8 +362,7 @@ static bool load_device_functions(s_vulkan_backend *backend)
                   : (PFN_##name)vk.vkGetDeviceProcAddr(backend->device, #name #suffix);
     VULKAN_MINI_DEVICE_PROMOTED_FUNCTIONS(LOAD_PROMOTED)
 #undef LOAD_PROMOTED
-    // what every device runs: the vertex streams' dynamic stride; the rest is checked where it is chosen
-    if (vk.vkCmdBindVertexBuffers2 == 0) {
+    if (backend->dynamic_vertex_stride && vk.vkCmdBindVertexBuffers2 == 0) {
         vulkan_log(backend, "vulkan: the device has no vkCmdBindVertexBuffers2 (VK_EXT_extended_dynamic_state)");
         complete = false;
     }
@@ -386,6 +392,7 @@ static const char *window_system_extension(uint32_t window_system)
     case k_vulkan_window_system_xlib: return VK_KHR_XLIB_SURFACE_EXTENSION_NAME;
     case k_vulkan_window_system_xcb: return VK_KHR_XCB_SURFACE_EXTENSION_NAME;
     case k_vulkan_window_system_wayland: return VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
+    case k_vulkan_window_system_android: return VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
     case k_vulkan_window_system_metal: return VK_EXT_METAL_SURFACE_EXTENSION_NAME;
     case k_vulkan_window_system_headless: return VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME;
     default: return 0;
@@ -399,11 +406,24 @@ static VkResult create_instance(s_vulkan_backend *backend, const s_vulkan_backen
     uint32_t loader_version = VK_API_VERSION_1_0;
     if (vk.vkEnumerateInstanceVersion != 0)
         vk.vkEnumerateInstanceVersion(&loader_version);
+#ifdef __ANDROID__
+    if (loader_version < VK_API_VERSION_1_1) {
+        vulkan_log(backend, "vulkan: Android requires a Vulkan 1.1 loader");
+        return VK_ERROR_INCOMPATIBLE_DRIVER;
+    }
+    // An adb test override can lower the negotiated API but never raise it.
+    const char *maximum = getenv("HALO3_VULKAN_MAX");
+    if (maximum && strcmp(maximum, "1.1") == 0)
+        loader_version = VK_API_VERSION_1_1;
+    else if (maximum && strcmp(maximum, "1.2") == 0 && loader_version > VK_API_VERSION_1_2)
+        loader_version = VK_API_VERSION_1_2;
+#else
     if (loader_version < VK_API_VERSION_1_2) {
         vulkan_log(backend, "vulkan: the loader supports Vulkan %u.%u; 1.2 is required (1.3 preferred)",
                    VK_API_VERSION_MAJOR(loader_version), VK_API_VERSION_MINOR(loader_version));
         return VK_ERROR_INCOMPATIBLE_DRIVER;
     }
+#endif
 
     uint32_t extension_count = 0;
     vk.vkEnumerateInstanceExtensionProperties(0, &extension_count, 0);
@@ -454,7 +474,8 @@ static VkResult create_instance(s_vulkan_backend *backend, const s_vulkan_backen
     application.pEngineName = "halo3-port";
     application.engineVersion = 1;
     // 1.3 where the loader has it (devices still report their own: a 1.2 device runs with its extensions)
-    application.apiVersion = loader_version >= VK_API_VERSION_1_3 ? VK_API_VERSION_1_3 : VK_API_VERSION_1_2;
+    application.apiVersion = loader_version >= VK_API_VERSION_1_3 ? VK_API_VERSION_1_3 :
+                             loader_version >= VK_API_VERSION_1_2 ? VK_API_VERSION_1_2 : VK_API_VERSION_1_1;
     backend->api_version = application.apiVersion; // the device's is at most this (select_physical_device)
 
     // Validation messages from instance creation itself go through the same callback.
@@ -528,6 +549,8 @@ struct s_device_features {
 // The promoted extensions a device has (bit k_promoted_*); 1.3 has them all in core.
 static uint32_t promoted_extensions(s_vulkan_backend *backend, VkPhysicalDevice device, uint32_t api_version)
 {
+    if (api_version < VK_API_VERSION_1_2)
+        return 0;
     if (api_version >= VK_API_VERSION_1_3)
         return (1u << k_promoted_count) - 1u;
     uint32_t count = 0;
@@ -560,6 +583,12 @@ static void chain_features(s_device_features *features, uint32_t api_version, ui
     features->api_version = api_version;
     features->extensions = extensions;
     features->features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    // Even VkPhysicalDeviceVulkan11Features was only introduced in 1.2.
+    // ABI 7 needs no promoted features when using the 1.1 shader path.
+    if (api_version < VK_API_VERSION_1_2) {
+        features->tail = &features->features.pNext;
+        return;
+    }
     features->features.pNext = &features->vulkan11;
     features->vulkan11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
     features->vulkan11.pNext = &features->vulkan12;
@@ -616,32 +645,58 @@ static bool render_passes_forced()
     return value != 0 && value[0] == '1';
 }
 
-// Whether a device can run the backend: Vulkan 1.3, or 1.2 with VK_EXT_extended_dynamic_state; scalar block layout
-// (the shaders' D3D buffer packing); dynamic rendering or imageless framebuffers (the render pass fallback); and a
-// queue family with graphics and compute. *out_reason says why not.
+// All devices need graphics and compute. Android 1.1 uses storage-buffer vertex
+// fetch and ordinary framebuffers. Newer devices use the existing dynamic state
+// and rendering or imageless framebuffer paths.
 static bool device_is_suitable(s_vulkan_backend *backend, VkPhysicalDevice device,
                                const VkPhysicalDeviceProperties &properties, uint32_t *out_family,
                                const char **out_reason)
 {
     s_vulkan_functions &vk = backend->vk;
     const uint32_t api_version = device_api_version(backend, properties);
+#ifdef __ANDROID__
+    if (api_version < VK_API_VERSION_1_1) {
+        *out_reason = "Vulkan 1.1 not supported";
+        return false;
+    }
+    if (api_version < VK_API_VERSION_1_2 && !backend->memory_views) {
+        *out_reason = "Vulkan 1.1 needs an ABI 7 shader pack (shaderpack --xenos --xenos-abi 7 --no-opt)";
+        return false;
+    }
+#else
     if (api_version < VK_API_VERSION_1_2) {
         *out_reason = "Vulkan 1.2 not supported";
         return false;
     }
+#endif
     s_device_features features;
     chain_features(&features, api_version, promoted_extensions(backend, device, api_version));
     query_features(backend, device, &features);
-    if (!features.vulkan12.scalarBlockLayout) {
+    if (api_version < VK_API_VERSION_1_2) {
+        if (!features.features.features.shaderClipDistance) {
+            *out_reason = "no shaderClipDistance for Xenos shaders";
+            return false;
+        }
+        if (!features.features.features.shaderStorageBufferArrayDynamicIndexing) {
+            *out_reason = "no shaderStorageBufferArrayDynamicIndexing for ABI 7";
+            return false;
+        }
+    } else if (!features.vulkan12.scalarBlockLayout) {
         *out_reason = "no scalarBlockLayout";
         return false;
-    }
-    if (!features.extended_dynamic_state.extendedDynamicState) {
-        *out_reason = "no VK_EXT_extended_dynamic_state";
+    } else if (!features.vulkan13.dynamicRendering && !features.vulkan12.imagelessFramebuffer) {
+        *out_reason = "neither dynamicRendering nor imagelessFramebuffer";
         return false;
     }
-    if (!features.vulkan13.dynamicRendering && !features.vulkan12.imagelessFramebuffer) {
-        *out_reason = "neither dynamicRendering nor imagelessFramebuffer";
+    // Android Xenos packs have no fixed-function vertex inputs. Their shaders
+    // fetch vertices via device addresses or storage buffers with explicit strides.
+#ifdef __ANDROID__
+    const bool needs_dynamic_stride = !backend->xenos_requested;
+#else
+    const bool needs_dynamic_stride = true;
+#endif
+    if (needs_dynamic_stride && !features.extended_dynamic_state.extendedDynamicState) {
+        *out_reason = "no VK_EXT_extended_dynamic_state";
         return false;
     }
     uint32_t family_count = 0;
@@ -780,31 +835,31 @@ static uint32_t choose_depth_format(s_vulkan_backend *backend)
     return VK_FORMAT_UNDEFINED;
 }
 
-static bool supports_xenos_abi6(s_vulkan_backend *backend, const s_device_features &features)
+#ifdef __APPLE__
+static bool supports_moltenvk_abi7_textures(s_vulkan_backend *backend)
 {
-    const VkPhysicalDeviceVulkan12Features &v12 = features.vulkan12;
-    if (!v12.bufferDeviceAddress || !features.features.features.shaderSampledImageArrayDynamicIndexing ||
-        !v12.runtimeDescriptorArray || !v12.descriptorBindingSampledImageUpdateAfterBind ||
-        !v12.descriptorBindingPartiallyBound || !v12.descriptorBindingUpdateUnusedWhilePending)
-        return false;
-
+    constexpr uint32_t images = XE_BINDING_SAMPLER, samplers = 6 * XE_SAMPLER_VARIANT_STRIDE;
+    constexpr uint32_t other_resources = XE_BINDING_VERTEX_FETCH + 1 + XE_D3D12_VERTEX_STREAMS +
+                                         XE_D3D12_MEMEXPORT_BUFFERS;
     VkPhysicalDeviceDescriptorIndexingProperties indexing = {};
     indexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES;
     VkPhysicalDeviceProperties2 query = {};
     query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
     query.pNext = &indexing;
     backend->vk.vkGetPhysicalDeviceProperties2(backend->physical_device, &query);
-    const VkPhysicalDeviceLimits &limits = query.properties.limits;
-    constexpr uint32_t constants = 4;
-    return indexing.maxDescriptorSetUpdateAfterBindSampledImages >= XE_V6_IMAGES &&
-           indexing.maxDescriptorSetUpdateAfterBindSamplers >= XE_V6_SAMPLERS &&
-           indexing.maxPerStageDescriptorUpdateAfterBindSampledImages >= XE_V6_IMAGES &&
-           indexing.maxPerStageDescriptorUpdateAfterBindSamplers >= XE_V6_SAMPLERS &&
-           indexing.maxPerStageUpdateAfterBindResources >= XE_V6_IMAGES + XE_V6_SAMPLERS + constants &&
-           indexing.maxUpdateAfterBindDescriptorsInAllPools >= XE_V6_IMAGES + XE_V6_SAMPLERS &&
-           limits.maxBoundDescriptorSets >= 2 && limits.maxPerStageDescriptorUniformBuffers >= constants &&
-           limits.maxDescriptorSetUniformBuffersDynamic >= constants && limits.maxPerStageResources >= constants &&
-           limits.maxPushConstantsSize >= sizeof(xe_push_v6);
+    return indexing.maxDescriptorSetUpdateAfterBindSampledImages >= images &&
+           indexing.maxDescriptorSetUpdateAfterBindSamplers >= samplers &&
+           indexing.maxPerStageDescriptorUpdateAfterBindSampledImages >= images &&
+           indexing.maxPerStageDescriptorUpdateAfterBindSamplers >= samplers &&
+           indexing.maxPerStageUpdateAfterBindResources >= images + samplers + other_resources &&
+           indexing.maxUpdateAfterBindDescriptorsInAllPools >= (images + samplers) * VULKAN_TEXTURE_SETS_PER_POOL;
+}
+#endif
+
+static bool supports_xenos_abi6(s_vulkan_backend *backend, const s_device_features &features)
+{
+    return vulkan_abi6_fits(backend->vk.vkGetPhysicalDeviceProperties2, backend->physical_device,
+                            features.features.features, features.vulkan12);
 }
 
 extern "C" uint32_t vulkan_backend_supports_xenos_abi6(const s_vulkan_backend *backend)
@@ -834,7 +889,7 @@ static VkResult create_device(s_vulkan_backend *backend)
             vulkan_log(backend, "vulkan: pipeline statistics unsupported, recording timestamps only");
     }
     enabled.vulkan11.shaderDrawParameters = supported.vulkan11.shaderDrawParameters;
-    enabled.vulkan12.scalarBlockLayout = VK_TRUE;
+    enabled.vulkan12.scalarBlockLayout = supported.vulkan12.scalarBlockLayout;
     enabled.vulkan12.uniformBufferStandardLayout = supported.vulkan12.uniformBufferStandardLayout;
     enabled.vulkan12.samplerMirrorClampToEdge = supported.vulkan12.samplerMirrorClampToEdge;
     enabled.vulkan12.shaderFloat16 = supported.vulkan12.shaderFloat16;
@@ -869,6 +924,15 @@ static VkResult create_device(s_vulkan_backend *backend)
         }
         enabled.features.features.tessellationShader = supported.features.features.tessellationShader;
         enabled.features.features.geometryShader = supported.features.features.geometryShader;
+#ifdef __APPLE__
+        // Monterey has no buffer device addresses. MoltenVK exposes enough samplers for ABI 7
+        // through tier 2 argument buffers, with the update-after-bind limits on set 1 only.
+        if (backend->memory_views && supported.vulkan12.descriptorBindingSampledImageUpdateAfterBind &&
+            supports_moltenvk_abi7_textures(backend)) {
+            enabled.vulkan12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+            backend->texture_update_after_bind = true;
+        }
+#endif
         if (supports_xenos_abi6(backend, supported)) {
             enabled.features.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
             enabled.vulkan12.runtimeDescriptorArray = VK_TRUE;
@@ -881,10 +945,15 @@ static VkResult create_device(s_vulkan_backend *backend)
     backend->device_address = enabled.vulkan12.bufferDeviceAddress != 0;
     backend->tessellation = enabled.features.features.tessellationShader != 0;
     backend->geometry = enabled.features.features.geometryShader != 0;
+#ifdef __ANDROID__
+    backend->has_bc = enabled.features.features.textureCompressionBC != 0;
+    backend->texture_565 = vulkan_565_format(backend->vk.vkGetPhysicalDeviceFormatProperties, backend->physical_device);
+#endif
     backend->clip_distance = enabled.features.features.shaderClipDistance != 0;
     backend->full_draw_index = enabled.features.features.fullDrawIndexUint32 != 0;
     backend->synchronization2 = enabled.vulkan13.synchronization2 != 0;
     backend->dynamic_rendering = enabled.vulkan13.dynamicRendering != 0;
+    backend->dynamic_vertex_stride = supported.extended_dynamic_state.extendedDynamicState != 0;
     backend->sampler_anisotropy = enabled.features.features.samplerAnisotropy != 0;
     backend->sampler_mirror_clamp_to_edge = enabled.vulkan12.samplerMirrorClampToEdge != 0;
     backend->storage_write_without_format = enabled.features.features.shaderStorageImageWriteWithoutFormat != 0;
@@ -937,7 +1006,8 @@ static VkResult create_device(s_vulkan_backend *backend)
         // dynamic state 2 (core 1.3), their fragment output part dynamic rendering
         int32_t library_setting = 1;
         environment_integer("HALO3_PIPELINE_LIBRARY", &library_setting);
-        if (backend->xenos_requested && library_setting != 0 && supported.extended_dynamic_state2.extendedDynamicState2 &&
+        if (backend->xenos_requested && library_setting != 0 && backend->dynamic_vertex_stride &&
+            supported.extended_dynamic_state2.extendedDynamicState2 &&
             backend->dynamic_rendering &&
             has_extension(available, count, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) &&
             has_extension(available, count, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME)) {
@@ -964,11 +1034,11 @@ static VkResult create_device(s_vulkan_backend *backend)
         }
         free(available);
     }
-    if (backend->api_version < VK_API_VERSION_1_3) {
+    if (backend->api_version >= VK_API_VERSION_1_2 && backend->api_version < VK_API_VERSION_1_3) {
         // a 1.2 device: the promoted extensions it has, with the features chosen above as 1.3 core ones
         enabled.dynamic_rendering.dynamicRendering = enabled.vulkan13.dynamicRendering;
         enabled.synchronization2.synchronization2 = enabled.vulkan13.synchronization2;
-        enabled.extended_dynamic_state.extendedDynamicState = VK_TRUE;
+        enabled.extended_dynamic_state.extendedDynamicState = supported.extended_dynamic_state.extendedDynamicState;
         enabled.extended_dynamic_state2.extendedDynamicState2 = supported.extended_dynamic_state2.extendedDynamicState2;
         enabled.demote.shaderDemoteToHelperInvocation = enabled.vulkan13.shaderDemoteToHelperInvocation;
         enabled.image_robustness.robustImageAccess = enabled.vulkan13.robustImageAccess;
@@ -1002,7 +1072,7 @@ static VkResult create_device(s_vulkan_backend *backend)
         backend->checkpoints = 0;
     // Without pipeline libraries every pipeline is monolithic; keyed by its whole state, each new cull mode, depth
     // test, depth bias or stencil value compiled another one on the draw thread (a hitch each). Extended dynamic state
-    // (required) sets all of that at bind time instead, like a linked pipeline; depth bias enable needs extended
+    // sets all of that at bind time instead, like a linked pipeline; depth bias enable needs extended
     // dynamic state 2, otherwise bias stays on in the pipeline and a zero bias turns it off.
     backend->dynamic_depth_bias_enable =
         (backend->api_version >= VK_API_VERSION_1_3 || enabled.extended_dynamic_state2.extendedDynamicState2) &&
@@ -1015,7 +1085,8 @@ static VkResult create_device(s_vulkan_backend *backend)
     {
         int32_t dynamic_setting = 1;
         environment_integer("HALO3_DYNAMIC_PIPELINES", &dynamic_setting);
-        backend->dynamic_monolithic = !backend->pipeline_library && dynamic_setting != 0 && vk.vkCmdSetCullMode != 0 &&
+        backend->dynamic_monolithic = supported.extended_dynamic_state.extendedDynamicState &&
+                                      !backend->pipeline_library && dynamic_setting != 0 && vk.vkCmdSetCullMode != 0 &&
                                       vk.vkCmdSetFrontFace != 0 && vk.vkCmdSetDepthTestEnable != 0 &&
                                       vk.vkCmdSetDepthWriteEnable != 0 && vk.vkCmdSetDepthCompareOp != 0 &&
                                       vk.vkCmdSetStencilTestEnable != 0 && vk.vkCmdSetStencilOp != 0;
@@ -1025,7 +1096,8 @@ static VkResult create_device(s_vulkan_backend *backend)
     }
     vulkan_log(backend, "vulkan: Vulkan %u.%u device: %s, %s barriers, Xenos memory by %s",
                VK_API_VERSION_MAJOR(backend->api_version), VK_API_VERSION_MINOR(backend->api_version),
-               backend->dynamic_rendering ? "dynamic rendering" : "render passes (imageless framebuffers)",
+               backend->dynamic_rendering ? "dynamic rendering" :
+               backend->api_version < VK_API_VERSION_1_2 ? "render passes (bound views)" : "render passes (imageless framebuffers)",
                backend->synchronization2 ? "synchronization2" : "1.0", backend->memory_views ? "storage buffers (ABI 7)"
                                                                      : "device address");
     vk.vkGetDeviceQueue(backend->device, backend->queue_family, 0, &backend->queue);
@@ -1150,10 +1222,10 @@ static VkRenderPass render_pass_get(s_vulkan_backend *backend, const uint32_t *c
     return pass;
 }
 
-// An imageless framebuffer of `pass` for attachments like `images` (the pass's attachments in order) of `width` x
-// `height`. VK_NULL_HANDLE when it cannot be made.
+// With imageless framebuffers we can reuse a framebuffer across matching views.
+// A core 1.1 framebuffer refers to the actual views until they retire.
 static VkFramebuffer framebuffer_get(s_vulkan_backend *backend, VkRenderPass pass, uint32_t width, uint32_t height,
-                                     s_vulkan_image *const *images, uint32_t count)
+                                     s_vulkan_image *const *images, const VkImageView *views, uint32_t count)
 {
     s_vulkan_framebuffer_entry key;
     memset(&key, 0, sizeof(key));
@@ -1161,6 +1233,11 @@ static VkFramebuffer framebuffer_get(s_vulkan_backend *backend, VkRenderPass pas
     key.width = width;
     key.height = height;
     key.attachment_count = count;
+    const bool imageless = backend->api_version >= VK_API_VERSION_1_2;
+#ifdef __ANDROID__
+    if (!imageless)
+        memcpy(key.views, views, count * sizeof(*views));
+#endif
     for (uint32_t i = 0; i < count; i++) {
         const s_vulkan_image_desc &desc = images[i]->desc;
         key.formats[i] = desc.format;
@@ -1199,8 +1276,12 @@ static VkFramebuffer framebuffer_get(s_vulkan_backend *backend, VkRenderPass pas
     attachments.pAttachmentImageInfos = count != 0 ? infos : 0;
     VkFramebufferCreateInfo create = {};
     create.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-    create.pNext = &attachments;
-    create.flags = VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT;
+    if (imageless) {
+        create.pNext = &attachments;
+        create.flags = VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT;
+    } else {
+        create.pAttachments = count ? views : 0;
+    }
     create.renderPass = pass;
     create.attachmentCount = count;
     create.width = width;
@@ -1281,7 +1362,7 @@ static bool begin_rendering_native(s_vulkan_backend *backend, VkCommandBuffer co
     const VkRenderPass pass = render_pass_get(backend, formats, color_count, depth_format, VK_SAMPLE_COUNT_1_BIT, load_ops);
     const VkFramebuffer framebuffer =
         pass != VK_NULL_HANDLE ? framebuffer_get(backend, pass, rendering.renderArea.extent.width,
-                                                 rendering.renderArea.extent.height, images, count)
+                                                 rendering.renderArea.extent.height, images, views, count)
                                : VK_NULL_HANDLE;
     if (framebuffer == VK_NULL_HANDLE) {
         vulkan_log(backend, "vulkan: no render pass for a rendering of %u attachments: its draws are dropped", count);
@@ -1293,7 +1374,7 @@ static bool begin_rendering_native(s_vulkan_backend *backend, VkCommandBuffer co
     attachments.pAttachments = count != 0 ? views : 0;
     VkRenderPassBeginInfo begin = {};
     begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    begin.pNext = &attachments;
+    begin.pNext = backend->api_version >= VK_API_VERSION_1_2 ? &attachments : 0;
     begin.renderPass = pass;
     begin.framebuffer = framebuffer;
     begin.renderArea = rendering.renderArea;
@@ -1360,6 +1441,8 @@ static VkDescriptorPool create_descriptor_pool(s_vulkan_backend *backend, bool f
     VkDescriptorPoolCreateInfo create = {};
     create.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     create.flags = freeable ? VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT : 0u;
+    if (textures && backend->texture_update_after_bind)
+        create.flags |= VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     create.maxSets = textures ? VULKAN_TEXTURE_SETS_PER_POOL : 2048;
     create.poolSizeCount = textures ? sizeof(texture_sizes) / sizeof(texture_sizes[0]) : sizeof(sizes) / sizeof(sizes[0]);
     create.pPoolSizes = textures ? texture_sizes : sizes;
@@ -2672,10 +2755,10 @@ static void release_slice(s_vulkan_backend *backend, s_vulkan_memory_block *&lis
     }
 }
 
-static VkDeviceMemory allocate_texture_memory(s_vulkan_backend *backend, s_vulkan_image *image,
-                                               VkMemoryRequirements requirements)
+static VkDeviceMemory allocate_texture_memory(s_vulkan_backend *backend, s_vulkan_image *image)
 {
     uint32_t flags = 0;
+    VkMemoryRequirements requirements;
     VkMemoryDedicatedRequirements dedicated = {};
     dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS;
     PFN_vkGetImageMemoryRequirements2 get_requirements = backend->vk.vkGetImageMemoryRequirements2;
@@ -2688,6 +2771,8 @@ static VkDeviceMemory allocate_texture_memory(s_vulkan_backend *backend, s_vulka
         result.pNext = &dedicated;
         get_requirements(backend->device, &query, &result);
         requirements = result.memoryRequirements;
+    } else {
+        backend->vk.vkGetImageMemoryRequirements(backend->device, image->image, &requirements);
     }
     const uint32_t sampled_usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (get_requirements && !dedicated.requiresDedicatedAllocation && !dedicated.prefersDedicatedAllocation &&
@@ -2810,7 +2895,15 @@ extern "C" s_vulkan_buffer *vulkan_buffer_create(s_vulkan_backend *backend, uint
 {
     s_vulkan_functions &vk = backend->vk;
     usage |= memory_usage == k_vulkan_memory_gpu ? (uint32_t)VK_BUFFER_USAGE_TRANSFER_DST_BIT : 0u;
-    if (backend->device_address)
+    bool device_address = backend->device_address != 0;
+#ifdef __ANDROID__
+    // The emulator maps each addressable allocation separately. Transfer-only staging
+    // buffers can share driver allocations, avoiding HVF's 512-slot limit during streaming.
+    if (memory_usage != k_vulkan_memory_gpu &&
+        (usage == VK_BUFFER_USAGE_TRANSFER_SRC_BIT || usage == VK_BUFFER_USAGE_TRANSFER_DST_BIT))
+        device_address = false;
+#endif
+    if (device_address)
         usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     if (s_vulkan_buffer *pooled = buffer_pool_take(backend, size, usage, memory_usage))
         return pooled;
@@ -2867,9 +2960,9 @@ extern "C" s_vulkan_buffer *vulkan_buffer_create(s_vulkan_backend *backend, uint
         VkMemoryRequirements requirements;
         vk.vkGetBufferMemoryRequirements(backend->device, buffer->buffer, &requirements);
 #ifdef HALO3_64BIT
-        buffer->memory = allocate_memory(backend, requirements, required, preferred, &flags, true, 0, avoid);
+        buffer->memory = allocate_memory(backend, requirements, required, preferred, &flags, device_address, 0, avoid);
 #else
-        buffer->memory = allocate_memory(backend, requirements, required, preferred, &flags, true, avoid);
+        buffer->memory = allocate_memory(backend, requirements, required, preferred, &flags, device_address, avoid);
 #endif
     }
     if (buffer->memory == VK_NULL_HANDLE) {
@@ -2889,7 +2982,7 @@ extern "C" s_vulkan_buffer *vulkan_buffer_create(s_vulkan_backend *backend, uint
         vulkan_buffer_destroy(backend, buffer);
         return 0;
     }
-    if (backend->buffer_addresses && backend->vk.vkGetBufferDeviceAddress != 0) {
+    if (device_address && backend->buffer_addresses && backend->vk.vkGetBufferDeviceAddress != 0) {
         VkBufferDeviceAddressInfo info = {};
         info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
         info.buffer = buffer->buffer;
@@ -2904,7 +2997,8 @@ extern "C" void vulkan_buffer_device_address(const s_vulkan_backend *backend, co
                                              uint32_t *out_lo, uint32_t *out_hi)
 {
     VkDeviceAddress address = 0;
-    if (buffer != 0 && backend->device_address && backend->vk.vkGetBufferDeviceAddress != 0) {
+    if (buffer != 0 && (buffer->usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) &&
+        backend->vk.vkGetBufferDeviceAddress != 0) {
         VkBufferDeviceAddressInfo info = {};
         info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
         info.buffer = buffer->buffer;
@@ -3256,6 +3350,23 @@ static uint32_t format_aspect(uint32_t format)
     }
 }
 
+// Keep the logical format for uploads and descriptor queries. Both 565 layouts
+// use the same two bytes per texel. Only the Vulkan image and its views differ.
+static VkFormat image_format(const s_vulkan_backend *backend, uint32_t format, VkComponentMapping *components = nullptr)
+{
+#ifdef __ANDROID__
+    if (format == VK_FORMAT_B5G6R5_UNORM_PACK16) {
+        if (components && backend->texture_565 == VK_FORMAT_R5G6B5_UNORM_PACK16)
+            vulkan_swap_565(*components);
+        return backend->texture_565;
+    }
+#else
+    (void)backend;
+    (void)components;
+#endif
+    return (VkFormat)format;
+}
+
 extern "C" s_vulkan_image *vulkan_image_create(s_vulkan_backend *backend, const s_vulkan_image_desc *desc)
 {
     s_vulkan_functions &vk = backend->vk;
@@ -3263,6 +3374,15 @@ extern "C" s_vulkan_image *vulkan_image_create(s_vulkan_backend *backend, const 
     if (image == 0)
         return 0;
     image->desc = *desc;
+#ifdef __ANDROID__
+    image->upload_format = desc->format;
+    if (!backend->has_bc) {
+        VkFormat decoded = vulkan_bc::decoded_format(desc->format);
+        if (decoded != VK_FORMAT_UNDEFINED)
+            image->desc.format = decoded;
+    }
+    desc = &image->desc;
+#endif
     if (image->desc.usage == 0)
         image->desc.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (image->desc.depth == 0)
@@ -3278,7 +3398,14 @@ extern "C" s_vulkan_image *vulkan_image_create(s_vulkan_backend *backend, const 
     create.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     create.flags = image_create_flags(*desc);
     create.imageType = desc->view_type == VK_IMAGE_VIEW_TYPE_3D ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
-    create.format = (VkFormat)desc->format;
+    create.format = image_format(backend, desc->format);
+#ifdef __ANDROID__
+    if (create.format == VK_FORMAT_UNDEFINED) {
+        vulkan_log(backend, "vulkan: no supported texture format for %u", desc->format);
+        free(image);
+        return 0;
+    }
+#endif
     create.extent.width = desc->width;
     create.extent.height = desc->height;
     create.extent.depth = image->desc.depth;
@@ -3296,11 +3423,11 @@ extern "C" s_vulkan_image *vulkan_image_create(s_vulkan_backend *backend, const 
         free(image);
         return 0;
     }
+#ifdef HALO3_64BIT
+    image->memory = allocate_texture_memory(backend, image);
+#else
     VkMemoryRequirements requirements;
     vk.vkGetImageMemoryRequirements(backend->device, image->image, &requirements);
-#ifdef HALO3_64BIT
-    image->memory = allocate_texture_memory(backend, image, requirements);
-#else
     uint32_t flags = 0;
     image->memory = allocate_memory(backend, requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &flags);
@@ -3321,12 +3448,12 @@ extern "C" s_vulkan_image *vulkan_image_create(s_vulkan_backend *backend, const 
         view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         view.image = image->image;
         view.viewType = (VkImageViewType)desc->view_type;
-        view.format = (VkFormat)desc->format;
         view.components.r = (VkComponentSwizzle)(desc->swizzle & 0xffu);
         view.components.g = (VkComponentSwizzle)((desc->swizzle >> 8) & 0xffu);
         view.components.b = (VkComponentSwizzle)((desc->swizzle >> 16) & 0xffu);
         view.components.a = (VkComponentSwizzle)(desc->swizzle >> 24);
         view.subresourceRange.aspectMask = image->aspect;
+        view.format = image_format(backend, desc->format, &view.components);
         view.subresourceRange.levelCount = image->desc.mip_levels;
         view.subresourceRange.layerCount = image->desc.array_layers;
         result = vk.vkCreateImageView(backend->device, &view, 0, &image->view);
@@ -3357,6 +3484,27 @@ extern "C" void vulkan_image_destroy(s_vulkan_backend *backend, s_vulkan_image *
     image_destroy_now(backend, image);
 }
 
+#ifdef __ANDROID__
+// Called only after the last submission using a retired view has completed.
+// Dropping the cache entry on logical retirement could free an in-flight framebuffer.
+static void forget_framebuffers(s_vulkan_backend *backend, VkImageView view)
+{
+    s_vulkan_render_passes &cache = backend->render_passes;
+    render_passes_lock(backend);
+    for (uint32_t i = cache.framebuffer_count; i > 0; --i) {
+        s_vulkan_framebuffer_entry &entry = cache.framebuffers[i - 1];
+        for (uint32_t j = 0; j < entry.attachment_count; ++j) {
+            if (entry.views[j] != view)
+                continue;
+            backend->vk.vkDestroyFramebuffer(backend->device, entry.framebuffer, 0);
+            entry = cache.framebuffers[--cache.framebuffer_count];
+            break;
+        }
+    }
+    render_passes_unlock(backend);
+}
+#endif
+
 static void image_destroy_now(s_vulkan_backend *backend, s_vulkan_image *image)
 {
     if (image == 0)
@@ -3368,6 +3516,11 @@ static void image_destroy_now(s_vulkan_backend *backend, s_vulkan_image *image)
             if (backend->bindless.set != VK_NULL_HANDLE)
                 for (uint32_t binding = 0; binding < 4; ++binding)
                     bindless_forget(backend, binding, vulkan_gpu_detail::handle_cast<uint64_t>(view));
+#ifdef __ANDROID__
+            if (backend->api_version < VK_API_VERSION_1_2 &&
+                (image->desc.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)))
+                forget_framebuffers(backend, view);
+#endif
             backend->vk.vkDestroyImageView(backend->device, view, 0);
         }
     }
@@ -3400,7 +3553,6 @@ extern "C" VkImageView vulkan_image_array_view(s_vulkan_backend *backend, s_vulk
     view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     view.image = image->image;
     view.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-    view.format = (VkFormat)image->desc.format;
     if (image->sampled_view != VK_NULL_HANDLE) {
         view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
         view.components.r = view.components.g = view.components.b = view.components.a = VK_COMPONENT_SWIZZLE_R;
@@ -3411,6 +3563,7 @@ extern "C" VkImageView vulkan_image_array_view(s_vulkan_backend *backend, s_vulk
         view.components.b = (VkComponentSwizzle)((image->desc.swizzle >> 16) & 0xffu);
         view.components.a = (VkComponentSwizzle)(image->desc.swizzle >> 24);
     }
+    view.format = image_format(backend, image->desc.format, &view.components);
     view.subresourceRange.levelCount = image->desc.mip_levels;
     view.subresourceRange.layerCount = image->desc.array_layers;
     if (backend->vk.vkCreateImageView(backend->device, &view, 0, &image->array_view) != VK_SUCCESS)
@@ -3436,12 +3589,12 @@ extern "C" VkImageView vulkan_image_swizzled_view(s_vulkan_backend *backend, s_v
     view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     view.image = image->image;
     view.viewType = (VkImageViewType)image->desc.view_type;
-    view.format = (VkFormat)image->desc.format;
     view.components.r = (VkComponentSwizzle)(swizzle & 0xffu);
     view.components.g = (VkComponentSwizzle)((swizzle >> 8) & 0xffu);
     view.components.b = (VkComponentSwizzle)((swizzle >> 16) & 0xffu);
     view.components.a = (VkComponentSwizzle)(swizzle >> 24);
     view.subresourceRange.aspectMask = image->aspect;
+    view.format = image_format(backend, image->desc.format, &view.components);
     view.subresourceRange.levelCount = image->desc.mip_levels;
     view.subresourceRange.layerCount = image->desc.array_layers;
     if (backend->vk.vkCreateImageView(backend->device, &view, 0, &image->swizzled_view) != VK_SUCCESS)
@@ -3477,9 +3630,18 @@ extern "C" VkResult vulkan_image_upload(s_vulkan_backend *backend, s_vulkan_imag
 {
     if (device_lost(backend))
         return VK_ERROR_DEVICE_LOST;
+#ifdef __ANDROID__
+    const uint32_t source_format = image->upload_format;
+    const bool decode = source_format != image->desc.format;
+    uint32_t channels = 0, w, h;
+    if (decode && !vulkan_format_block_info(image->desc.format, &w, &h, &channels))
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+#else
+    const uint32_t source_format = image->desc.format;
+#endif
     uint32_t block_width, block_height, block_bytes;
-    if (!vulkan_format_block_info(image->desc.format, &block_width, &block_height, &block_bytes)) {
-        vulkan_log(backend, "vulkan: image upload: unknown block size of format %u", image->desc.format);
+    if (!vulkan_format_block_info(source_format, &block_width, &block_height, &block_bytes)) {
+        vulkan_log(backend, "vulkan: image upload: unknown block size of format %u", source_format);
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
     }
     [[clang::uninitialized]] VkBufferImageCopy local_copies[16];
@@ -3561,6 +3723,26 @@ extern "C" VkResult vulkan_image_upload(s_vulkan_backend *backend, s_vulkan_imag
         copy.imageExtent.depth = depth;
     }
     uint32_t staging_size = size;
+#ifdef __ANDROID__
+    if (decode) {
+        // Expand directly into the mapped staging allocation, one aligned region per mip.
+        uint64_t bytes = 0;
+        for (uint32_t i = 0; i < region_count; ++i) {
+            auto &copy = copies[i];
+            bytes = (bytes + 3u) & ~uint64_t(3u);
+            copy.bufferOffset = bytes;
+            copy.bufferRowLength = copy.bufferImageHeight = 0;
+            bytes += uint64_t(copy.imageExtent.width) * copy.imageExtent.height * copy.imageExtent.depth *
+                     copy.imageSubresource.layerCount * channels;
+            if (bytes > UINT32_MAX) {
+                if (copies != local_copies) free(copies);
+                if (ends != local_ends) free(ends);
+                return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+        }
+        staging_size = uint32_t(bytes);
+    } else
+#endif
     if (repack) {
         staging_size = 0;
         for (uint32_t i = 0; i < region_count; i++)
@@ -3590,6 +3772,20 @@ extern "C" VkResult vulkan_image_upload(s_vulkan_backend *backend, s_vulkan_imag
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
     uint8_t *mapped = (uint8_t *)staging->mapped + staging_base;
+#ifdef __ANDROID__
+    if (decode) {
+        for (uint32_t i = 0; i < region_count; ++i) {
+            const auto &r = regions[i];
+            auto &copy = copies[i];
+            const uint32_t pitch = r.row_pitch ? r.row_pitch : ((r.width + 3) / 4) * block_bytes;
+            const uint32_t slice = r.slice_pitch ? r.slice_pitch : pitch * ((r.height + 3) / 4);
+            vulkan_bc::decode_region(image->upload_format, (const uint8_t *)data + r.offset, pitch, slice,
+                                     r.width, r.height, copy.imageExtent.depth * copy.imageSubresource.layerCount,
+                                     block_bytes, channels, mapped + copy.bufferOffset);
+            copy.bufferOffset += staging_base;
+        }
+    } else
+#endif
     if (repack) {
         uint32_t offset = 0;
         for (uint32_t i = 0; i < region_count; i++) {
@@ -3639,7 +3835,12 @@ extern "C" VkResult vulkan_image_upload_2d(s_vulkan_backend *backend, s_vulkan_i
                                            uint32_t layer, const void *data, uint32_t row_pitch)
 {
     uint32_t block_width, block_height, block_bytes;
-    if (!vulkan_format_block_info(image->desc.format, &block_width, &block_height, &block_bytes))
+#ifdef __ANDROID__
+    const uint32_t source_format = image->upload_format;
+#else
+    const uint32_t source_format = image->desc.format;
+#endif
+    if (!vulkan_format_block_info(source_format, &block_width, &block_height, &block_bytes))
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
     s_vulkan_image_region region = {};
     region.mip_level = mip_level;
@@ -3710,6 +3911,17 @@ extern "C" VkShaderModule vulkan_shader_module_create(s_vulkan_backend *backend,
     // The built-in compute shaders are dxc vulkan1.3 output (SPIR-V 1.6), which a 1.2 driver rejects. They use
     // nothing 1.6 added, so on a 1.2 device the copy declares SPIR-V 1.5 instead.
     uint32_t *patched = 0;
+#ifdef __ANDROID__
+    if (backend->api_version < VK_API_VERSION_1_2) {
+        patched = (uint32_t *)malloc(size_bytes);
+        if (!patched || !vulkan_spirv_11(code, size_bytes, patched, &create.codeSize)) {
+            vulkan_log(backend, "vulkan: unsupported SPIR-V for Vulkan 1.1. Rebuild ABI 7 with --no-opt");
+            free(patched);
+            return VK_NULL_HANDLE;
+        }
+        create.pCode = patched;
+    } else
+#endif
     if (backend->api_version < VK_API_VERSION_1_3 && code[1] > 0x00010500u) {
         patched = (uint32_t *)malloc(size_bytes);
         if (patched) {
@@ -4158,6 +4370,12 @@ extern "C" VkDescriptorSetLayout vulkan_descriptor_set_layout_get(s_vulkan_backe
                                                                   const s_vulkan_layout_binding *bindings,
                                                                   uint32_t count)
 {
+    return vulkan_descriptor_set_layout_with_flags(backend, bindings, count, 0);
+}
+
+VkDescriptorSetLayout vulkan_descriptor_set_layout_with_flags(s_vulkan_backend *backend,
+    const s_vulkan_layout_binding *bindings, uint32_t count, VkDescriptorSetLayoutCreateFlags flags)
+{
     // Canonical form: sorted by binding number.
     s_vulkan_layout_binding *sorted = (s_vulkan_layout_binding *)calloc(count + 1, sizeof(s_vulkan_layout_binding));
     if (sorted == 0)
@@ -4173,7 +4391,7 @@ extern "C" VkDescriptorSetLayout vulkan_descriptor_set_layout_get(s_vulkan_backe
     uint32_t hash = vulkan_hash_bytes(2166136261u, sorted, count * sizeof(s_vulkan_layout_binding));
     const s_vulkan_set_layout_entry *found =
         cache_find(backend->set_layouts, backend->set_layout_index, hash, [&](const s_vulkan_set_layout_entry &entry) {
-            return entry.binding_count == count &&
+            return entry.flags == flags && entry.binding_count == count &&
                    memcmp(entry.bindings, sorted, count * sizeof(s_vulkan_layout_binding)) == 0;
         });
     if (found != 0) {
@@ -4201,10 +4419,12 @@ extern "C" VkDescriptorSetLayout vulkan_descriptor_set_layout_get(s_vulkan_backe
     }
     VkDescriptorSetLayoutCreateInfo create = {};
     create.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    create.flags = flags;
     create.bindingCount = count;
     create.pBindings = vk_bindings;
     s_vulkan_set_layout_entry entry = {};
     entry.hash = hash;
+    entry.flags = flags;
     entry.binding_count = count;
     entry.bindings = sorted;
     VkResult result = backend->vk.vkCreateDescriptorSetLayout(backend->device, &create, 0, &entry.layout);
@@ -4222,6 +4442,13 @@ extern "C" VkDescriptorSetLayout vulkan_descriptor_set_layout_get(s_vulkan_backe
     }
     return entry.layout;
 }
+
+#ifdef __ANDROID__
+// Layout handles live until device destruction. Only the render thread adds
+// entries, but an insertion can move the array while a worker wraps a pipeline.
+// Protect the copy and the insertion, never the Vulkan driver call.
+static pthread_mutex_t s_layout_table = PTHREAD_MUTEX_INITIALIZER;
+#endif
 
 static const s_vulkan_pipeline_layout_entry *find_pipeline_layout(const s_vulkan_backend *backend,
                                                                    VkPipelineLayout layout)
@@ -4273,8 +4500,15 @@ VkPipelineLayout vulkan_pipeline_layout_with_push(s_vulkan_backend *backend,
         vulkan_log(backend, "vulkan: vkCreatePipelineLayout failed: %s", vulkan_result_string(result));
         return VK_NULL_HANDLE;
     }
-    if (cache_insert(&backend->pipeline_layouts, &backend->pipeline_layout_count, &backend->pipeline_layout_capacity,
-                     &backend->pipeline_layout_index, entry) == 0) {
+#ifdef __ANDROID__
+    pthread_mutex_lock(&s_layout_table);
+#endif
+    const bool inserted = cache_insert(&backend->pipeline_layouts, &backend->pipeline_layout_count,
+                                       &backend->pipeline_layout_capacity, &backend->pipeline_layout_index, entry) != 0;
+#ifdef __ANDROID__
+    pthread_mutex_unlock(&s_layout_table);
+#endif
+    if (!inserted) {
         backend->vk.vkDestroyPipelineLayout(backend->device, entry.layout, 0);
         return VK_NULL_HANDLE;
     }
@@ -4332,11 +4566,17 @@ static s_vulkan_pipeline *make_pipeline(s_vulkan_backend *backend, VkPipeline ha
     pipeline->layout = layout;
     pipeline->bind_point = bind_point;
     pipeline->null_binding = null_binding;
+#ifdef __ANDROID__
+    pthread_mutex_lock(&s_layout_table);
+#endif
     const s_vulkan_pipeline_layout_entry *entry = find_pipeline_layout(backend, layout);
     if (entry != 0) {
         pipeline->set_count = entry->set_count;
         memcpy(pipeline->set_layouts, entry->set_layouts, sizeof(pipeline->set_layouts));
     }
+#ifdef __ANDROID__
+    pthread_mutex_unlock(&s_layout_table);
+#endif
     return pipeline;
 }
 
@@ -4458,6 +4698,14 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
     dynamic.dynamicStateCount = !backend->dynamic_monolithic ? k_static_dynamic_count
                                 : backend->dynamic_depth_bias_enable ? k_all_dynamic_count
                                                                      : k_all_dynamic_count - 1u;
+    // With shader-based vertex fetch, viewport and scissor suffice.
+    if (!backend->dynamic_vertex_stride) {
+        if (input.vertexBindingDescriptionCount != 0) {
+            vulkan_log(backend, "vulkan: fixed-function vertex inputs require dynamic stride");
+            return 0;
+        }
+        dynamic.dynamicStateCount = 2; // viewport and scissor
+    }
     dynamic.pDynamicStates = dynamic_states;
     VkFormat color_formats[VULKAN_MAX_COLOR_ATTACHMENTS];
     for (uint32_t i = 0; i < state->color_attachment_count; i++)
@@ -4512,7 +4760,7 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
                                                 vertex_input != 0 ? vertex_input->null_binding : 0xffffffffu);
     if (pipeline != 0) {
         pipeline->dynamic_viewport_scissor = true;
-        pipeline->dynamic_vertex_stride = true;
+        pipeline->dynamic_vertex_stride = backend->dynamic_vertex_stride != 0;
         if (backend->dynamic_monolithic) {
             // bound with the draw's state (vulkan_cmd_bind_pipeline_state), else the state it was made with
             pipeline->dynamic = 1;
@@ -6774,6 +7022,17 @@ extern "C" VkResult vulkan_surface_create_wayland(s_vulkan_backend *backend, voi
                            "vkCreateWaylandSurfaceKHR");
 }
 
+extern "C" VkResult vulkan_surface_create_android(s_vulkan_backend *backend, void *window)
+{
+    if (!window || !surface_available(backend, k_vulkan_window_system_android, backend->vk.vkCreateAndroidSurfaceKHR != 0))
+        return VK_ERROR_INITIALIZATION_FAILED;
+    VkAndroidSurfaceCreateInfoKHR create = {};
+    create.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+    create.window = static_cast<ANativeWindow *>(window);
+    return surface_created(backend, backend->vk.vkCreateAndroidSurfaceKHR(backend->instance, &create, 0, &backend->surface),
+                           "vkCreateAndroidSurfaceKHR");
+}
+
 extern "C" VkResult vulkan_surface_create_metal(s_vulkan_backend *backend, void *layer)
 {
     if (!surface_available(backend, k_vulkan_window_system_metal, backend->vk.vkCreateMetalSurfaceEXT != 0))
@@ -7002,9 +7261,12 @@ extern "C" VkResult vulkan_swapchain_acquire(s_vulkan_backend *backend, uint32_t
     uint32_t image = 0;
     port_profile_probe probe = {};
     port_profile_step(&probe, pp_acquire);
-    VkResult result = backend->vk.vkAcquireNextImageKHR(backend->device, backend->swapchain, ~0ull,
+    // Android can stop consuming buffers while the activity is losing its window.
+    const uint64_t timeout = backend->window_system == k_vulkan_window_system_android ? 50000000ull : ~0ull;
+    VkResult result = backend->vk.vkAcquireNextImageKHR(backend->device, backend->swapchain, timeout,
                                                         frame.acquire_semaphore, VK_NULL_HANDLE, &image);
     port_profile_step(&probe, pp_none);
+    if (result == VK_TIMEOUT) return VK_NOT_READY;
     if (result == VK_ERROR_DEVICE_LOST)
         report_device_loss(backend);
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
@@ -7870,11 +8132,28 @@ extern "C" uint32_t vulkan_cmd_fxaa(s_vulkan_backend *backend, s_vulkan_image *s
     return backend->image_passes[pass].failed == 0 ? 1u : 0u;
 }
 
-extern "C" uint32_t vulkan_cmd_smaa(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *edges,
-                                    s_vulkan_image *weights, s_vulkan_image *destination, s_vulkan_buffer *parameters,
-                                    uint32_t parameters_offset, uint32_t width, uint32_t height)
+extern "C" uint32_t vulkan_cmd_smaa_weights(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *edges,
+                                            s_vulkan_image *weights, s_vulkan_buffer *parameters,
+                                            uint32_t parameters_offset, uint32_t width, uint32_t height)
 {
-    if (source == 0 || edges == 0 || weights == 0 || destination == 0 || parameters == 0 ||
+    if (source == 0 || edges == 0 || weights == 0 || parameters == 0)
+        return 0;
+    image_pass(backend, "vulkan_cmd_smaa_edge", k_vulkan_image_pass_smaa_edge, k_aa_smaa_edge_spirv,
+               sizeof(k_aa_smaa_edge_spirv), source, edges, parameters, parameters_offset, k_vulkan_aa_parameters_size,
+               width, height);
+    if (backend->image_passes[k_vulkan_image_pass_smaa_edge].failed != 0)
+        return 0;
+    image_pass(backend, "vulkan_cmd_smaa_weight", k_vulkan_image_pass_smaa_weight, k_aa_smaa_weight_spirv,
+               sizeof(k_aa_smaa_weight_spirv), edges, weights, parameters, parameters_offset,
+               k_vulkan_aa_parameters_size, width, height);
+    return backend->image_passes[k_vulkan_image_pass_smaa_weight].failed == 0 ? 1u : 0u;
+}
+
+extern "C" uint32_t vulkan_cmd_smaa_blend(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *weights,
+                                          s_vulkan_image *destination, s_vulkan_buffer *parameters,
+                                          uint32_t parameters_offset, uint32_t width, uint32_t height)
+{
+    if (source == 0 || weights == 0 || destination == 0 || parameters == 0 ||
         (destination->desc.usage & VK_IMAGE_USAGE_STORAGE_BIT) == 0)
         return 0;
     uint32_t blend_pass;
@@ -7891,16 +8170,6 @@ extern "C" uint32_t vulkan_cmd_smaa(s_vulkan_backend *backend, s_vulkan_image *s
     } else {
         return 0;
     }
-    image_pass(backend, "vulkan_cmd_smaa_edge", k_vulkan_image_pass_smaa_edge, k_aa_smaa_edge_spirv,
-               sizeof(k_aa_smaa_edge_spirv), source, edges, parameters, parameters_offset, k_vulkan_aa_parameters_size,
-               width, height);
-    if (backend->image_passes[k_vulkan_image_pass_smaa_edge].failed != 0)
-        return 0;
-    image_pass(backend, "vulkan_cmd_smaa_weight", k_vulkan_image_pass_smaa_weight, k_aa_smaa_weight_spirv,
-               sizeof(k_aa_smaa_weight_spirv), edges, weights, parameters, parameters_offset,
-               k_vulkan_aa_parameters_size, width, height);
-    if (backend->image_passes[k_vulkan_image_pass_smaa_weight].failed != 0)
-        return 0;
     image_pass2(backend, "vulkan_cmd_smaa_blend", blend_pass, blend_spirv, blend_spirv_size, source, weights,
                 destination, parameters, parameters_offset, k_vulkan_aa_parameters_size, width, height);
     return backend->image_passes[blend_pass].failed == 0 ? 1u : 0u;

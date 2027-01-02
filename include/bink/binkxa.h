@@ -1,7 +1,7 @@
 #ifndef BINK_BINKXA_H
 #define BINK_BINKXA_H
 
-#ifdef PORT_MACOS_ARM64
+#if defined(PORT_MACOS_ARM64) || defined(PORT_ANDROID)
 #include "cseries/pointer_utilities.h"
 #endif
 
@@ -9,7 +9,7 @@ struct XAUDIOSOURCEVOICE {
     unsigned int handle;
 };
 
-#ifdef PORT_MACOS_ARM64
+#if defined(PORT_MACOS_ARM64) || defined(PORT_ANDROID)
 typedef void *bink_voice_argument;
 typedef void *bink_source_voice_argument;
 

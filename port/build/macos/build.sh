@@ -22,14 +22,15 @@ case ${1:-} in
   --arm64-metal) export PORT_MACOS_GAME_ARCH=arm64; metal_test=1; shift ;;
   --arm64) export PORT_MACOS_GAME_ARCH=arm64; shift ;;
 esac
-# Both Apple silicon executables offer Metal alongside the default MoltenVK path.
+# Both Apple silicon executables offer Metal with MoltenVK as a fallback.
 # Keep the test executable separate so local experiments cannot replace the app build.
 native_metal=0
 if [ "$PORT_MACOS_GAME_ARCH" = arm64 ]; then native_metal=1; fi
 jobs=${1:-$(sysctl -n hw.ncpu)}
 out=${OUT_DIR:-$repo/build-pc/macos}
-min=14.4
-tgt=$PORT_MACOS_GAME_ARCH-apple-macos$min
+export PORT_MACOS_MINIMUM
+PORT_MACOS_MINIMUM=$(plutil -extract LSMinimumSystemVersion raw "$here/Info.plist")
+tgt=$PORT_MACOS_GAME_ARCH-apple-macos$PORT_MACOS_MINIMUM
 cd "$repo"
 probe=$(mktemp -d "$repo/.casecheck.XXXXXX"); touch "$probe/a" "$probe/A"; n=$(ls "$probe" | wc -l); rm -rf "$probe"
 if [ "$n" -ne 2 ]; then
@@ -73,12 +74,14 @@ stale_deps=$(python3 "$here/stale.py" "$obj")
 stale() {
   local src=$1 o=$2
   [[ -n ${FORCE:-} || ! -f $o || ! -f ${o%.o}.d || $src -nt $o || $here/build.sh -nt $o ||
+     $here/Info.plist -nt $o ||
      $'\n'$stale_deps$'\n' == *$'\n'"$o"$'\n'* ]]
 }
 stale_game() {
   local src=$1 o=$2
   stale "$src" "$o" ||
     [[ ! -f ${o%.o}.raw || $here/compile_unit.sh -nt $o || $here/ir2macho.py -nt $o ||
+       $here/../arm64_fp.py -nt $o ||
        $here/game-renames.txt -nt $o || port/sdk/runtime/ms_libc_linux64.map -nt $o ]]
 }
 
@@ -121,7 +124,7 @@ add() {
   link_objects+=("$o")
 }
 for f in port/sdk/*/*.c; do
-  case $f in *_windows.c|*_linux.c) continue ;; esac
+  case $f in *_windows.c|*_linux.c|*_android.c) continue ;; esac
   add c "$f" rt
 done
 for f in port/sdk/*/*_macos.m; do add m "$f" rt; done

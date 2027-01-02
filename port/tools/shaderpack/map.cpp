@@ -6,26 +6,48 @@
 #define TOOL_LIBRARY // shaderpack's entry point is in main.cpp
 #include "shaderpack.h"
 
+#ifdef __ANDROID__
+#include <sys/mman.h>
+#endif
+
 bool map_open(Str path, Map_File *m) {
     *m = Map_File{};
+#ifdef __ANDROID__
+    // A single map can exceed 500 MiB. Only fault in the pages with shader tags.
+    int fd = open(str_cstr(path), O_RDONLY | O_CLOEXEC);
+    struct stat st;
+    void *data = MAP_FAILED;
+    if (fd >= 0) {
+        if (fstat(fd, &st) == 0 && st.st_size > 0)
+            data = mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+        close(fd);
+    }
+    if (data == MAP_FAILED) {
+        errfln("shaderpack: cannot map %s", path);
+        return false;
+    }
+    bool ok = map_open_bytes(path, {(u8 *)data, st.st_size, st.st_size}, m);
+    m->mapped = true;
+    return ok;
+#else
     Array<u8> b;
     if (!read_entire_file(path, &b)) {
         errfln("shaderpack: cannot read %s", path);
         return false;
     }
     return map_open_bytes(path, b, m);
+#endif
 }
 
 bool map_open_bytes(Str path, Array<u8> b, Map_File *m) {
     *m = Map_File{};
+    m->b = b;
     if (b.len < 0x3000 || be32(b, 0) != 0x68656164 || be32(b, 4) != 11) {
         errfln("shaderpack: %s is not a Halo 3 (v11) cache file", path);
-        b.free_all();
         return false;
     }
     u32 masks[4] = {be32(b, 0x46c), be32(b, 0x470), be32(b, 0x474), be32(b, 0x478)};
     m->path = path;
-    m->b = b;
     m->vbase = be32(b, 0x2e8);
     m->tag_file = (isize)(u32)(be32(b, 0x47c + 8 * 2) + masks[2]);
     m->tag_size = (isize)be32(b, 0x480 + 16);
@@ -48,6 +70,17 @@ bool map_open_bytes(Str path, Array<u8> b, Map_File *m) {
         return false;
     }
     return true;
+}
+
+void map_close(Map_File *m) {
+#ifdef __ANDROID__
+    if (m->mapped) {
+        munmap(m->b.data, m->b.len);
+        *m = {};
+        return;
+    }
+#endif
+    m->b.free_all();
 }
 
 // tag-space pointer -> file offset (bounds-checked against the tag section)

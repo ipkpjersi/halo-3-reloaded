@@ -61,6 +61,8 @@ struct s_sv_seed {
     int layer;
 };
 
+#include "mp_bots_survey_budget.inl"
+
 struct s_survey {
     int phase;             // 0 nothing, 1 waiting for a player to read the physics from, 2 spreading, 3 making the map, 4 done, 5 failed
     long start_tick, ticks, wait_ticks;
@@ -68,16 +70,13 @@ struct s_survey {
     int w, h;
     int layer_count, move_count, cols_scanned;
     int queue_head, queue_tail;
-    long rays_before, rays;
+    long rays;
     double ms;
     int seed_count;
     s_sv_seed seeds[SV_MAX_SEEDS];
     bool overflow;
     int moves_by_kind[k_sv_kinds];
-    long ray_budget;        // collision rays a tick, set from what they cost on this machine (about 5 ms a tick)
-    double window_ms;       // when the current measuring window began, and the rays at that point
-    long window_rays, window_ticks;
-    float us_per_ray;
+    s_sv_budget budget;
     // making the map
     int make_step, make_cursor;
     float spacing;
@@ -101,6 +100,12 @@ static const int k_sv_dy[8] = { 0, 1, 0, -1, 1, 1, -1, -1 };
 
 static double sv_now_ms(void)
 {
+    static long long frequency;
+    if (!frequency)
+        QueryPerformanceFrequency((_LARGE_INTEGER *)&frequency);
+    long long now;
+    if (frequency > 0 && QueryPerformanceCounter((_LARGE_INTEGER *)&now))
+        return (double)now * 1000.0 / (double)frequency;
     return (double)GetTickCount();
 }
 
@@ -602,6 +607,7 @@ static void sv_begin(long now_tick)
 {
     memset(&g_sv, 0, sizeof(g_sv));
     g_sv.phase = 1;
+    g_sv.budget.rays_per_tick = 1500;
     g_sv.start_tick = now_tick;
     if (global_scenario && global_scenario->players.address &&
         global_scenario->players.count > 0)
@@ -1074,29 +1080,8 @@ static void sv_link_from(int a)
 // One tick of the survey. True when it is over (done or failed: g_sv.phase says which).
 static bool sv_step(long now_tick)
 {
-    double t0 = sv_now_ms();
-    long rays0 = g_static_rays;
-    // (A tick's share: so many collision rays while spreading, so many waypoints while linking. The rays a tick are
-    // set every second from how long they took: about 5 ms a tick of the game's time.)
-    if (g_sv.ray_budget <= 0) {
-        g_sv.ray_budget = 1500;
-        g_sv.window_ms = t0;
-        g_sv.window_rays = g_static_rays;
-        g_sv.window_ticks = 0;
-    }
-    if (++g_sv.window_ticks >= 30) {
-        long rays = g_static_rays - g_sv.window_rays;
-        double ms = t0 - g_sv.window_ms;
-        if (rays > 5000 && ms > 0.0 && bot_sim_seed() == 0) { // (a seeded simulation does as much on any machine)
-            g_sv.us_per_ray = (float)(ms * 1000.0 / (double)rays);
-            long fit = (long)(5000.0f / (g_sv.us_per_ray > 0.05f ? g_sv.us_per_ray : 0.05f));
-            g_sv.ray_budget = fit < 800 ? 800 : (fit > 20000 ? 20000 : fit);
-        }
-        g_sv.window_ms = t0;
-        g_sv.window_rays = g_static_rays;
-        g_sv.window_ticks = 0;
-    }
-    const long ray_budget = g_sv.ray_budget;
+    const double t0 = sv_now_ms();
+    const long rays0 = g_static_rays;
     g_sv.ticks++;
     if (g_sv.phase == 1) {
         // The physics comes from a player's biped: wait for one (a few seconds at most, then the fallbacks).
@@ -1121,23 +1106,23 @@ static bool sv_step(long now_tick)
             return true;
         }
         g_sv.phase = 2;
-        g_sv.rays_before = g_static_rays;
     }
     if (g_sv.phase == 2) {
         while (g_sv.queue_head < g_sv.queue_tail && !g_sv.overflow) {
             sv_work_moves(g_sv_queue[g_sv.queue_head++]);
-            if (g_static_rays - rays0 > ray_budget)
+            if (g_static_rays - rays0 > g_sv.budget.rays_per_tick)
                 break;
         }
-        if (g_sv.queue_head < g_sv.queue_tail && !g_sv.overflow) {
-            g_sv.ms += sv_now_ms() - t0;
+        const double ms = sv_now_ms() - t0;
+        const long rays = g_static_rays - rays0;
+        g_sv.ms += ms;
+        g_sv.rays += rays;
+        g_sv.budget.sample(rays, ms, bot_sim_seed() != 0);
+        if (g_sv.queue_head < g_sv.queue_tail && !g_sv.overflow)
             return false;
-        }
-        g_sv.rays = g_static_rays - g_sv.rays_before;
         g_sv.phase = 3;
         g_sv.make_step = 0;
         g_sv.make_cursor = 0;
-        g_sv.ms += sv_now_ms() - t0;
         return false;
     }
     if (g_sv.phase == 3) {
@@ -1171,8 +1156,8 @@ static bool sv_step(long now_tick)
                 g_sv.layer_count, reached, g_sv.move_count, g_sv.moves_by_kind[0], g_sv.moves_by_kind[1], g_sv.moves_by_kind[2],
                 g_sv.moves_by_kind[3], g_sv.moves_by_kind[4], g_sv.rays, (int)g_sv.ms, g_sv.ticks, (int)(g_sv.spacing * 100.0f),
                 g_nav.count, g_sv.links, g_sv.specials_by_kind[1], g_sv.specials_by_kind[2], g_sv.specials_by_kind[3],
-                g_sv.specials_by_kind[4], g_sv.seed_count, g_sv.overflow ? 1 : 0, (int)(g_sv.us_per_ray * 100.0f),
-                g_sv.ray_budget);
+                g_sv.specials_by_kind[4], g_sv.seed_count, g_sv.overflow ? 1 : 0, (int)(g_sv.budget.us_per_ray * 100.0f),
+                g_sv.budget.rays_per_tick);
             if (bot_tele_on())
                 bot_tele_out(line);
             else

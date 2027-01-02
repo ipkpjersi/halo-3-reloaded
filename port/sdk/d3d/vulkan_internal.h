@@ -52,8 +52,8 @@ struct s_vulkan_retire_list {
 
 /* Each frame slot's staging ring: the staging memory of the uploads the frame records ahead of its commands (a new
  * texture's levels, a buffer's first contents), reused once the slot's fence has signalled. A texture the game first
- * draws mid-frame then costs no staging allocation (a driver call and fresh pages to fault in for every texture). An
- * occasional streaming burst borrows up to four extra pages from the buffer pool until the slot's fence signals. */
+ * draws mid-frame then costs no staging allocation (a driver call and fresh pages to fault in for every texture). A
+ * streaming burst borrows extra pages on demand until the slot's fence signals. */
 #define VULKAN_STAGING_RING_BYTES (32u << 20)
 #define VULKAN_STAGING_OVERFLOW_BYTES (16u << 20)
 struct s_vulkan_staging_page {
@@ -117,7 +117,13 @@ struct s_vulkan_frame {
     bool trace_passes, trace_full, trace_overflow, trace_upgrade_attempted;
     struct s_vulkan_gpu_pass_span *pass_trace_spans; /* allocated only when HALO3_GPU_PASS_TRACE is on */
     struct s_vulkan_staging_page staging_ring;
+#ifdef __ANDROID__
+    // Area changes can stage 115 MiB in one frame. Two extra pages on
+    // demand avoid mapping hundreds of small buffers after the first 96 MiB.
+    struct s_vulkan_staging_page staging_overflow[6];
+#else
     struct s_vulkan_staging_page staging_overflow[4];
+#endif
 };
 
 #define VULKAN_NO_IMAGE 0xffffffffu
@@ -144,6 +150,7 @@ struct s_vulkan_persistent_set {
 
 struct s_vulkan_set_layout_entry {
     uint32_t hash;
+    VkDescriptorSetLayoutCreateFlags flags;
     uint32_t binding_count;
     struct s_vulkan_layout_binding *bindings;  /* sorted by binding */
     VkDescriptorSetLayout layout;
@@ -211,6 +218,9 @@ struct s_vulkan_image {
                                   storage image's own view keeps the identity; created lazily */
     uint32_t swizzled_view_swizzle; /* VULKAN_SWIZZLE of swizzled_view */
     struct s_vulkan_image_desc desc;
+#ifdef __ANDROID__
+    uint32_t upload_format; // The source may be BC even when the image stores decoded texels.
+#endif
     uint32_t aspect;         /* VkImageAspectFlags */
     uint32_t layout;         /* VkImageLayout of every subresource (the backend moves whole images) */
     uint32_t attachment_dirty; /* nonzero if written/cleared as an attachment since its last barrier */
@@ -338,7 +348,8 @@ struct s_vulkan_memory_set {
 };
 
 /* The dynamic rendering fallback (vulkan_backend.cpp, begin_rendering_native): render passes by formats and load ops,
- * imageless framebuffers by render pass, size and attachment descriptions; both kept for the device's life. */
+ * imageless framebuffers by render pass, size and attachment descriptions. Vulkan 1.1 also keys on views
+ * and releases their framebuffers when the actual GPU images retire. */
 #define VULKAN_RENDER_PASS_ATTACHMENTS (VULKAN_MAX_COLOR_ATTACHMENTS + 1u) /* colors, then depth / stencil */
 struct s_vulkan_render_pass_entry {
     uint32_t formats[VULKAN_RENDER_PASS_ATTACHMENTS]; /* VkFormat; VK_FORMAT_UNDEFINED: unused */
@@ -354,6 +365,9 @@ struct s_vulkan_framebuffer_entry {
     uint32_t formats[VULKAN_RENDER_PASS_ATTACHMENTS], usage[VULKAN_RENDER_PASS_ATTACHMENTS],
         flags[VULKAN_RENDER_PASS_ATTACHMENTS], image_width[VULKAN_RENDER_PASS_ATTACHMENTS],
         image_height[VULKAN_RENDER_PASS_ATTACHMENTS], layers[VULKAN_RENDER_PASS_ATTACHMENTS];
+#ifdef __ANDROID__
+    VkImageView views[VULKAN_RENDER_PASS_ATTACHMENTS];
+#endif
     VkFramebuffer framebuffer; /* last: entries compare up to it */
 };
 struct s_vulkan_render_passes {
@@ -457,6 +471,10 @@ struct s_vulkan_backend {
     uint32_t device_address;   /* bufferDeviceAddress is on: buffers get SHADER_DEVICE_ADDRESS (vulkan_buffer_device_address) */
     uint32_t tessellation;     /* tessellationShader is on */
     uint32_t geometry;         /* geometryShader is on */
+#ifdef __ANDROID__
+    bool has_bc;
+    VkFormat texture_565;
+#endif
     uint32_t clip_distance;    /* shaderClipDistance is on */
     uint32_t xenos_requested;  /* the creator asked for them */
     uint32_t trace_reflections;       /* pixel shaders take vulkan_spirv_patch_reflections (reflection_trace.h) */
@@ -557,10 +575,12 @@ struct s_vulkan_backend {
 
     s_vulkan_buffer *null_vertex_buffer;  /* k_xenos_vertex_null_buffer_data, created on first use */
 
-    /* Vulkan 1.2 devices and ABI 7 packs. */
-    uint32_t api_version;       /* the version the device runs at: 1.3, or 1.2 with the promoted extensions it has */
-    uint32_t dynamic_rendering; /* vkCmdBeginRendering; 0: render passes into imageless framebuffers instead */
+    /* Vulkan capabilities and ABI 7 packs. */
+    uint32_t api_version;       /* negotiated version, capped by both the loader and the device */
+    uint32_t dynamic_rendering; /* vkCmdBeginRendering; 0: render passes instead */
+    uint32_t dynamic_vertex_stride; /* vkCmdBindVertexBuffers2; 0: shader vertex fetch only */
     uint32_t memory_views;      /* the creator's pack is ABI 7: guest memory through set 2, no device addresses */
+    bool texture_update_after_bind; /* use indexed descriptor limits for the ABI 7 texture set */
     s_vulkan_buffer *null_storage_buffer; /* set 2's unbound entries (vulkan_cmd_bind_xenos_memory), on first use */
     struct s_vulkan_memory_set memory_sets[VULKAN_MEMORY_SET_CACHE];
     struct s_vulkan_render_passes render_passes;
@@ -583,6 +603,8 @@ struct s_vulkan_backend {
     const void *command_markers[8192]; /* the caller's marker of a vulkan_cmd_checkpoint command */
 };
 
+VkDescriptorSetLayout vulkan_descriptor_set_layout_with_flags(s_vulkan_backend *backend,
+    const s_vulkan_layout_binding *bindings, uint32_t count, VkDescriptorSetLayoutCreateFlags flags);
 VkPipelineLayout vulkan_pipeline_layout_with_push(s_vulkan_backend *backend, const VkDescriptorSetLayout *sets,
                                                   uint32_t count, const VkPushConstantRange &push);
 bool vulkan_bindless_create(s_vulkan_backend *backend);

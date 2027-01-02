@@ -741,10 +741,11 @@ int op_xenos_layout(s_gpu_backend *gpu, s_shader_pack *pack, s_gpu_xenos_layout 
     const uint32_t samplers = 6u * XE_SAMPLER_VARIANT_STRIDE, images = XE_BINDING_SAMPLER;
     if (abi6 && !vulkan_backend_supports_xenos_abi6(v))
         return 0;
-    if (!abi6 && (limits.maxPerStageDescriptorSamplers < samplers || limits.maxDescriptorSetSamplers < samplers ||
-        limits.maxPerStageDescriptorSampledImages < images || limits.maxDescriptorSetSampledImages < images ||
-        limits.maxPerStageDescriptorUniformBuffers < blocks || limits.maxDescriptorSetUniformBuffersDynamic < blocks ||
-        limits.maxBoundDescriptorSets < 2)) {
+    const bool texture_limits_ok = v->texture_update_after_bind ||
+        (limits.maxPerStageDescriptorSamplers >= samplers && limits.maxDescriptorSetSamplers >= samplers &&
+         limits.maxPerStageDescriptorSampledImages >= images && limits.maxDescriptorSetSampledImages >= images);
+    if (!abi6 && (!texture_limits_ok || limits.maxPerStageDescriptorUniformBuffers < blocks ||
+                  limits.maxDescriptorSetUniformBuffersDynamic < blocks || limits.maxBoundDescriptorSets < 2)) {
         vulkan_log(v, "vulkan: the device's descriptor limits are below the Xenos pipeline layout's (192 samplers, 128 "
                       "sampled images, 6 dynamic uniform buffers): the Xenos shader pack cannot be used");
         return 0;
@@ -768,7 +769,8 @@ int op_xenos_layout(s_gpu_backend *gpu, s_shader_pack *pack, s_gpu_xenos_layout 
             const VkDescriptorType type = b < images ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLER;
             textures[b] = { b, (uint32_t)type, 1, all };
         }
-        set_layouts[XE_SET_TEXTURES] = vulkan_descriptor_set_layout_get(v, textures, images + samplers);
+        set_layouts[XE_SET_TEXTURES] = vulkan_descriptor_set_layout_with_flags(v, textures, images + samplers,
+            v->texture_update_after_bind ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT : 0);
     }
     if (set_layouts[0] == VK_NULL_HANDLE || set_layouts[1] == VK_NULL_HANDLE)
         return 0;
@@ -1305,6 +1307,8 @@ gpu_result op_surface_create(s_gpu_backend *gpu, uint32_t window_system, void *d
         return gpu_result_of(vulkan_surface_create_xcb(vk(gpu), display, (uint32_t)window));
     case k_gpu_window_system_wayland:
         return gpu_result_of(vulkan_surface_create_wayland(vk(gpu), display, (void *)window));
+    case k_gpu_window_system_android:
+        return gpu_result_of(vulkan_surface_create_android(vk(gpu), (void *)window));
     case k_gpu_window_system_metal:
         return gpu_result_of(vulkan_surface_create_metal(vk(gpu), (void *)window));
     case k_gpu_window_system_headless:
@@ -1441,6 +1445,9 @@ const s_gpu_backend_ops k_ops = {
     op_swapchain_acquire,
     op_cmd_blit_to_swapchain,
     op_swapchain_present,
+    nullptr, // cmd_xenos_vertex_input
+    nullptr, // loads_color_inside_pass
+    nullptr, // cmd_begin_rendering_with_load
 };
 
 } // namespace
@@ -1511,6 +1518,7 @@ extern "C" gpu_result vulkan_gpu_backend_create(const s_gpu_backend_create_info 
                            : info->window_system == k_gpu_window_system_xlib     ? (uint32_t)k_vulkan_window_system_xlib
                            : info->window_system == k_gpu_window_system_xcb      ? (uint32_t)k_vulkan_window_system_xcb
                            : info->window_system == k_gpu_window_system_wayland  ? (uint32_t)k_vulkan_window_system_wayland
+                           : info->window_system == k_gpu_window_system_android  ? (uint32_t)k_vulkan_window_system_android
                            : info->window_system == k_gpu_window_system_metal    ? (uint32_t)k_vulkan_window_system_metal
                            : info->window_system == k_gpu_window_system_headless ? (uint32_t)k_vulkan_window_system_headless
                                                                                   : (uint32_t)k_vulkan_window_system_none;

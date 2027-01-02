@@ -3,14 +3,6 @@
 #include <assert.h>
 #include <dlfcn.h>
 
-static char message[2 * sizeof(unsigned long) + 3];
-
-void PORT_MS_ABI port_write_error(const char *text)
-{
-    assert(strlen(text) < sizeof(message));
-    memcpy(message, text, strlen(text) + 1);
-}
-
 int main(void)
 {
     Dl_info loaded;
@@ -18,9 +10,13 @@ int main(void)
     assert(dl_iterate_phdr(port_find_code, 0) == 1);
     assert(port_image_base == (unsigned long)loaded.dli_fbase);
     assert(port_code_begin <= (unsigned long)&main && (unsigned long)&main < port_code_end);
-    port_write_hex(0x123456789abcdef0ul);
-    assert(!strcmp(message, "0x123456789abcdef0"));
-    port_write_hex(1);
-    assert(!strcmp(message, "0x0000000000000001"));
+
+    port_crash_report report = {0};
+    port_write_hex(&report, 0x123456789abcdef0ul);
+    assert(!strcmp(report.text, "0x123456789abcdef0"));
+    port_append(&report, " ");
+    port_write_hex(&report, 1);
+    assert(!strcmp(report.text, "0x123456789abcdef0 0x0000000000000001"));
+    assert(report.used == strlen(report.text));
     return 0;
 }

@@ -36,9 +36,18 @@
 #include "../../data/geometry_swap.h"
 #include "../../data/texture_convert.h"
 #include "material_detail.h"
+#include "../xam/guide_ingame.h"
 #include "../runtime/port_config.h"
 #include "../runtime/port_runtime.h"
 #include "../runtime/port_window.h"
+#ifdef __ANDROID__
+#include "../runtime/platform_android.h"
+#include <sys/system_properties.h>
+#include <sys/mman.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <pthread.h>
+#endif
 #include "../kernel/storage.h"
 extern "C" {
 #include "../kernel/storage_host.h"
@@ -58,7 +67,7 @@ extern "C" void PORT_MS_ABI port_sleep_until_counter(long long counter);
 extern "C" uint32_t PORT_MS_ABI GetCurrentThreadId(void);
 extern "C" void PORT_MS_ABI Sleep(uint32_t milliseconds);
 extern "C" PORT_MS_ABI unsigned int port_config_anisotropy(void);
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
 extern "C" bool PORT_MS_ABI port_campaign_can_service_network();
 extern "C" void PORT_MS_ABI port_campaign_service_network();
 #endif
@@ -107,6 +116,13 @@ static_assert(sizeof(void *) != 8 || (sizeof(s_port_vk_compute_dispatch) == 40 &
 uint32_t g_port_vk_resource_touch_epoch = 1; // atomic: the pager and render thread share it
 
 namespace {
+
+#ifdef __ANDROID__
+int g_requested_map;
+int g_android_playing;
+bool g_android_emulator;
+uint32_t g_emulator_uploads;
+#endif
 
 // Vulkan pipeline wrappers read the layout table. Let workers compile in parallel and exclude operations that can
 // add a layout (including lazy image passes). Library compilation and optimization use only raw handles. The other
@@ -604,7 +620,8 @@ bool xenos_startup();
 void xenos_shutdown();
 // pipeline libraries and their prewarm (shader pack version 3)
 void prewarm_start();
-void xe_queue_portable_seed();
+enum e_xe_seed_mode { k_xe_seed_full, k_xe_seed_menu, k_xe_seed_fragment_hints };
+void xe_queue_portable_seed(e_xe_seed_mode mode = k_xe_seed_full);
 void prewarm_stop();
 void prewarm_frame();
 void xe_memory_trim();
@@ -792,13 +809,16 @@ const char *pipeline_prewarm_status(); // the background pipeline work so far, f
 // HALO3_FRAME_TRACE=<ms> (with HALO3_FRAME_STATS): one stderr line per presented frame whose present-to-present
 // interval is at least <ms> (0: every frame), with where the frame's time went: the device frame's CPU span (its
 // first command to its present), gpu_frame_begin (the wait for the slot's fence and the destruction of what it
-// retired), the GPU time of the last finished frame (timestamps), and this frame's pipeline creations, synchronous
+// retired), and this frame's pipeline creations, synchronous
 // uploads, memory allocations, texture conversions, memexport copies made and draws, and the backend's binds (recorded,
 // skipped as redundant), image barrier commands (and transitions that needed none), texture sets written and exports
 // read back for a CPU lock of their memory.
 struct s_frame_trace {
     bool on;
     double threshold;
+    long long last_present;
+    double last_cpu;
+    struct { uint32_t serial, frame; } pending[GPU_FRAMES_MAX + 1];
     long long frame_begun;          // counter when begin_frame opened the frame
     // Render-thread timestamps for the tail of the PREVIOUS frame. first_begin
     // survives command list splits that reset frame_begun mid-frame.
@@ -1140,7 +1160,7 @@ template<class F> void record_sync(const F &f, [[maybe_unused]] bool service_cam
     s_record_request r = {cmd, record_head(), nullptr, false};
     record_enqueue_request(&r);
     while (!r.done) {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
         if (service_campaign) {
             port_gpu_monitor_wait_for(g_record.monitor, 32);
             if (!r.done) {
@@ -2197,26 +2217,37 @@ void pipeline_stats_end(long long started)
 void frame_trace_present(long long now)
 {
     s_frame_trace &t = g_frame_trace;
-    static long long last_present;
     if (!t.on)
         return;
-    const double interval = last_present != 0 ? frame_stats_ms(last_present, now) : 0.0;
-    static double last_cpu;
+    const double interval = t.last_present != 0 ? frame_stats_ms(t.last_present, now) : 0.0;
     const double cpu = port_gpu_thread_cpu_ms();
-    const double cpu_ms = cpu >= 0.0 && last_cpu > 0.0 ? cpu - last_cpu : -1.0;
-    last_cpu = cpu;
-    last_present = now;
-    s_gpu_stats b;
+    const double cpu_ms = cpu >= 0.0 && t.last_cpu > 0.0 ? cpu - t.last_cpu : -1.0;
+    t.last_cpu = cpu;
+    t.last_present = now;
+    s_gpu_stats b = {};
     gpu_get_stats(g_gpu, &b);
+    // Write CPU evidence immediately, even if a later frame hangs. Only emit a
+    // GPU result for a traced, single-submission frame when its own query retires.
+    // A quiet frame below the threshold can still retire a previous spike.
+    auto &old = t.pending[b.timed_serial % (GPU_FRAMES_MAX + 1)];
+    if (b.timed_serial && old.serial == b.timed_serial && b.gpu_frame_ms >= 0) {
+        char text[112];
+        snprintf(text, sizeof(text), "ftrace-gpu: frame %u serial %u gpu %.2f\n",
+                 old.frame, old.serial, (double)b.gpu_frame_ms);
+        port_write_error(text);
+        old.serial = 0;
+    }
     if (interval >= t.threshold) {
         const s_gpu_stats &a = t.base;
-        char text[400];
+        const uint32_t serial = b.frame_serial == a.frame_serial + 1 ? b.frame_serial : 0;
+        if (serial) t.pending[serial % (GPU_FRAMES_MAX + 1)] = {serial, g_presented};
+        char text[512];
         snprintf(text, sizeof(text),
-                 "ftrace: frame %u interval %.2f span %.2f begin %.2f gpu %.2f pso %u %.2f sync %u alloc %u "
+                 "ftrace: frame %u interval %.2f span %.2f begin %.2f serial %u pso %u %.2f sync %u alloc %u "
                  "tex %u %.2f exports %u draws %u reused %u texparts %.2f %.2f cpu %.2f binds pipe %u %u dyn %u "
                  "sets %u %u index %u %u barriers %u %u texsets %u readbacks %u atlas %u %u ring_splits %u\n",
                  g_presented, interval, t.frame_begun != 0 ? frame_stats_ms(t.frame_begun, now) : 0.0, t.begin_ms,
-                 (double)b.gpu_frame_ms, t.pipelines, t.pipeline_ms,
+                 serial, t.pipelines, t.pipeline_ms,
                  b.immediate_submits - a.immediate_submits, b.memory_allocations - a.memory_allocations,
                  t.textures, t.texture_ms, t.exports, t.draws,
                  b.buffers_reused - a.buffers_reused, t.texture_convert_ms, t.texture_upload_ms, cpu_ms,
@@ -2484,8 +2515,9 @@ struct s_resolve_filter {
 s_resolve_filter g_resolved_headers, g_resolved_bases;
 // Texture memory the CPU wrote through a lock (port_vk_texture_written): its texels are in host order
 s_map g_host_order_memory;  // texture base or mip address -> 1
-// Both are records about memory, which the game's resource pager rewrites on its own thread (port_vk_memory_streamed)
-// while the render thread converts and binds textures: every use of the two maps holds this spin lock.
+s_map g_keep_relief;        // texture header address -> 1: Material Detail leaves it alone (port_vk_texture_keep_relief)
+// All are records about memory, which the game's resource pager rewrites on its own thread (port_vk_memory_streamed)
+// while the render thread converts and binds textures: every use of the maps holds this spin lock.
 int g_memory_records_lock;
 struct s_memory_records_lock {
     s_memory_records_lock()
@@ -2495,6 +2527,12 @@ struct s_memory_records_lock {
     }
     ~s_memory_records_lock() { __atomic_store_n(&g_memory_records_lock, 0, __ATOMIC_RELEASE); }
 };
+bool keeps_relief(const void *texture_header)
+{
+    s_memory_records_lock lock;
+    uint32_t kept = 0;
+    return map_find(&g_keep_relief, key_of(texture_header), &kept) && kept != 0;
+}
 // Logical render targets: logical_target ID -> index + 1 of the target last drawn into it (logical_written), and serial
 s_map g_logical_owner;
 uint32_t g_logical_serial;
@@ -2578,7 +2616,7 @@ void end_pass()
 }
 
 bool begin_pass(s_gpu_image *const *colors, uint32_t count, const s_target_entry *depth_target,
-                const s_gpu_clear *clear)
+                const s_gpu_clear *clear, const s_gpu_color_load *load = nullptr)
 {
     s_gpu_image *depth = depth_target != 0 ? depth_target->image : 0;
     g_diag_pass_start = 0;
@@ -2592,7 +2630,10 @@ bool begin_pass(s_gpu_image *const *colors, uint32_t count, const s_target_entry
             g_diag_pass_start = port_diag_timer();
         }
     }
-    gpu_cmd_begin_rendering(g_gpu, colors, count, depth, clear);
+    if (load)
+        gpu_cmd_begin_rendering_with_load(g_gpu, colors, count, depth, clear, load);
+    else
+        gpu_cmd_begin_rendering(g_gpu, colors, count, depth, clear);
     pass_format_changed();
     clear_pass_attachments();
     if (!gpu_rendering(g_gpu, 0, 0))
@@ -2906,8 +2947,27 @@ void return_color_snapshot(s_texture_entry *texture)
 
 constexpr uint32_t k_shadow_map_logical_target = 2;
 
+static bool using_native_metal()
+{
+#if defined(HALO3_NATIVE_METAL)
+    return g_gpu->caps.kind == k_gpu_backend_metal;
+#else
+    return false;
+#endif
+}
+
+bool metal_option(const char *name)
+{
+    const char *setting = getenv(name);
+    return !setting || strcmp(setting, "0") != 0;
+}
+
 bool can_exchange_resolve_images()
 {
+    if (using_native_metal()) {
+        static const bool enabled = metal_option("HALO3_METAL_RESOLVE_HANDOFF");
+        return enabled;
+    }
     return g_vk || g_gpu->caps.kind == k_gpu_backend_d3d12;
 }
 
@@ -2931,11 +2991,12 @@ bool color_conversion_destination(const s_gpu_image_desc &desc)
 // every depth image. This does not grant it colour snapshot support.
 bool can_exchange_shadow_maps()
 {
-    return can_exchange_resolve_images() || g_gpu->caps.kind == k_gpu_backend_d3d11;
+    return g_vk || g_gpu->caps.kind == k_gpu_backend_d3d12 || g_gpu->caps.kind == k_gpu_backend_d3d11;
 }
 
 bool can_exchange_float_targets()
 {
+    if (using_native_metal()) return can_exchange_resolve_images();
     if (g_vk) return true;
     if (g_gpu->caps.kind != k_gpu_backend_d3d12) return false;
     // For measuring the cost of adding storage views separately from the saved copies.
@@ -3263,7 +3324,8 @@ s_target_entry *target_for(const s_port_vk_surface *surface)
     // backings if both support storage. Keep the original RT allocation as fallback.
     const uint32_t rt_usage = desc.usage;
     if (!surface->depth && !surface->msaa_samples && can_exchange_float_targets() &&
-        (g_vk || (host_format == k_gpu_format_r16g16b16a16_sfloat && xe_bloom_target(surface->logical_target))) &&
+        (g_vk || using_native_metal() ||
+         (host_format == k_gpu_format_r16g16b16a16_sfloat && xe_bloom_target(surface->logical_target))) &&
         (texel_layout(surface->d3d_format) == k_xenos_format_16_16_16_16_float ||
          texel_layout(surface->d3d_format) == k_xenos_format_2_10_10_10_float) &&
         gpu_format_storage(g_gpu, host_format))
@@ -3796,18 +3858,19 @@ void logical_discard_contents(s_target_entry *entry)
     }
 }
 
-bool logical_needs_sync(const s_target_entry *entry)
+bool logical_clear_pending(const s_target_entry *entry)
 {
-    if (!has_logical_target(entry))
-        return false;
-    if (logical_active_owner(entry) != 0)
-        return true;
     for (const s_logical_clear &pending : g_logical_clears) {
         if (pending.logical_target == entry->logical_target && pending.serial > entry->content &&
             (pending.depth != 0) == (entry->depth != 0))
             return true;
     }
     return false;
+}
+
+bool logical_needs_sync(const s_target_entry *entry)
+{
+    return has_logical_target(entry) && (logical_active_owner(entry) != 0 || logical_clear_pending(entry));
 }
 
 // If `entry` would need logical_sync_owner via gpu_cmd_reinterpret_7e3 from `owner->image` (and has no pending
@@ -3836,7 +3899,7 @@ s_target_entry *logical_7e3_owner(s_target_entry *entry)
 
 // If `entry` would need logical_sync_owner via gpu_cmd_convert_pwl from `owner->image` (and has no pending
 // logical_apply_clear), returns `owner` and writes `*out_encode`; else NULL. Used by port_vk_resolve to convert
-// directly into the resolve texture without an intermediate copy through `entry->image`.
+// directly into the resolve texture without an intermediate copy through `entry->image`, and by color_load_source.
 s_target_entry *logical_pwl_owner(s_target_entry *entry, uint32_t *out_encode)
 {
     if (entry == 0 || entry->depth)
@@ -3934,6 +3997,56 @@ uint32_t attached_color_slots(uint32_t written)
     return slots;
 }
 
+bool needs_same_format_copy(const s_target_entry *owner, const s_target_entry *target)
+{
+    return !owner->depth && owner->host_format == target->host_format && owner->msaa == target->msaa &&
+           owner->width == target->width && owner->height == target->height;
+}
+
+s_gpu_image *color_load_source(s_target_entry *target, uint32_t *mode)
+{
+    if (!has_logical_target(target) || target->pending_clear_flags || logical_clear_pending(target))
+        return 0;
+    *mode = k_gpu_color_load_copy;
+    s_target_entry *owner = logical_active_owner(target);
+    if (owner == 0)
+        return target->snapshot_texture ? target_read_image(target) : 0;
+    if (owner->pending_clear_flags)
+        return 0;
+    uint32_t encode = 0;
+    if (logical_pwl_owner(target, &encode) != 0)
+        *mode = encode ? k_gpu_color_load_pwl_encode : k_gpu_color_load_pwl_decode;
+    else if (!needs_same_format_copy(owner, target))
+        return 0;
+    return target_read_image(owner);
+}
+
+bool find_color_load(s_target_entry *const *targets, s_gpu_image *const *colors, uint32_t count,
+                     const s_target_entry *depth, s_gpu_color_load *load)
+{
+    if (!using_native_metal() || g_active_query)
+        return false;
+    static const bool enabled = metal_option("HALO3_METAL_COLOR_LOAD");
+    if (!enabled)
+        return false;
+    s_gpu_image *depth_image = depth != 0 ? depth->image : 0;
+    for (load->slot = 0; load->slot < count; load->slot++) {
+        s_target_entry *target = targets[load->slot];
+        if (!target || target->msaa || (depth && same_logical_target(target, depth)))
+            continue;
+        bool aliases = false;
+        for (uint32_t j = 0; j < count; j++)
+            if (j != load->slot && targets[j] && same_logical_target(target, targets[j]))
+                aliases = true;
+        if (aliases)
+            continue;
+        load->source = color_load_source(target, &load->mode);
+        if (load->source != 0 && xe_layout_call(gpu_loads_color_inside_pass, g_gpu, colors, count, depth_image, load))
+            return true;
+    }
+    return false;
+}
+
 // Makes the bound targets of `slots` (attached_color_slots) the current rendering (begun anew only when they changed);
 // `touches`: whether what is about to be drawn or cleared touches depth or stencil (pass_depth).
 // When `out_slots != 0`, unwritten color slots that would require a logical_sync are dropped before opening a new pass
@@ -4002,10 +4115,14 @@ bool ensure_pass(bool touches, uint32_t slots, uint32_t written = 0xfu, uint32_t
             }
         }
     }
-    // the targets take up what their logical target holds, then own it
-    for (uint32_t i = 0; i < 4; i++) {
+    // A pending conversion can still need the old owner. Finish it in the normal sync order.
+    s_gpu_color_load load = {};
+    s_target_entry *const loaded = !overwrite && !g_pending_7e3_texture &&
+        find_color_load(targets, colors, count, depth_target, &load) ? targets[load.slot] : nullptr;
+    for (uint32_t i = 0; i < count; i++) {
         materialize_pending_7e3_for_owner(targets[i]);
-        logical_sync(targets[i]);
+        if (targets[i] != loaded)
+            logical_sync(targets[i]);
     }
     materialize_pending_7e3_for_owner(depth_target);
     logical_sync(depth_target);
@@ -4014,7 +4131,7 @@ bool ensure_pass(bool touches, uint32_t slots, uint32_t written = 0xfu, uint32_t
     uint32_t discard_snapshots = 0;
     for (uint32_t i = 0; i < count; ++i) {
         auto *t = targets[i];
-        if (!t || t == overwrite || !t->snapshot_texture) continue;
+        if (!t || t == overwrite || t == loaded || !t->snapshot_texture) continue;
         bool full_clear = (t->pending_clear_flags & k_gpu_clear_color) &&
             (!depth_target || (depth_target->host_width >= t->host_width && depth_target->host_height >= t->host_height));
         for (uint32_t j = 0; full_clear && j < count; ++j)
@@ -4058,8 +4175,11 @@ bool ensure_pass(bool touches, uint32_t slots, uint32_t written = 0xfu, uint32_t
         }
         depth_target->pending_clear_flags &= ~(k_gpu_clear_depth | k_gpu_clear_stencil);
     }
-    if (!begin_pass(colors, count, depth != 0 ? depth_target : 0, pass_clear.flags != 0 ? &pass_clear : 0))
+    if (!begin_pass(colors, count, depth != 0 ? depth_target : 0, pass_clear.flags != 0 ? &pass_clear : 0,
+                    loaded ? &load : nullptr))
         return false;
+    if (loaded)
+        unlink_color_snapshot(loaded); // logical_written below assigns the new content serial
     if (extra_clear_mask != 0) {
         for (uint32_t i = 0; i < count; i++) {
             if ((extra_clear_mask & (1u << i)) == 0)
@@ -4693,7 +4813,7 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
                              xenos_d3dformat_texture_format(desc.d3d_format) == 60u;
     if (desc.dimension == k_xenos_dimension_2d && (info.pc_format == k_pc_format_bc5_snorm || detail_ctx1) &&
         info.layers == 1 && desc.levels >= 3 && desc.width >= 128 && desc.height >= 128 &&
-        port_config_material_detail()) {
+        port_config_material_detail() && !keeps_relief(texture->key)) {
         const long long detail_started = g_frame_trace.on ? frame_stats_now() : 0;
         static bool reported[2] = {};
         if (!reported[detail_ctx1]) {
@@ -4736,6 +4856,10 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
         image_desc.mip_levels = reflection_layout(*reflection, reflection_offset, &reflection_bytes);
     }
     const long long create_started = g_frame_trace.on ? frame_stats_now() : 0;
+#ifdef __ANDROID__
+    if (g_android_emulator)
+        __atomic_add_fetch(&g_emulator_uploads, 1u, __ATOMIC_RELAXED);
+#endif
     entry->image = gpu_image_create(g_gpu, &image_desc);
     if (create_started != 0)
         g_frame_trace.texture_create_ms += frame_stats_ms(create_started, frame_stats_now());
@@ -6559,6 +6683,11 @@ void desired_swapchain_extent(uint32_t *out_w, uint32_t *out_h, unsigned long *o
     port_window_extent(&win_w, &win_h, &win_rev);
     if (out_window_revision != 0)
         *out_window_revision = win_rev;
+    if (port_window_system() == PORT_WINDOW_SYSTEM_ANDROID && win_w != 0 && win_h != 0) {
+        *out_w = win_w;
+        *out_h = win_h;
+        return;
+    }
     if (port_window_system() != PORT_WINDOW_SYSTEM_WAYLAND) {
         *out_w = rw;
         *out_h = rh;
@@ -6616,6 +6745,17 @@ uint32_t limit_present_queue()
 #endif
 }
 
+#ifdef __ANDROID__
+bool g_android_surface;
+
+void release_android_surface()
+{
+    gpu_surface_destroy(g_gpu); // waits for submitted work and destroys the swapchain first
+    g_android_surface = false;
+    port_android_surface_released();
+}
+#endif
+
 gpu_result create_swapchain(bool allow_offscreen = true)
 {
     g_swapchain_revision = port_config_revision();
@@ -6633,11 +6773,45 @@ gpu_result create_swapchain(bool allow_offscreen = true)
         device_log_text("swapchain creation failed: ");
         port_write_error(gpu_result_string(result));
         port_write_error("\n");
-        if (allow_offscreen)
-            g_window = 0;
+#ifdef __ANDROID__
+        if (allow_offscreen) release_android_surface();
+#else
+        if (allow_offscreen) g_window = 0;
+#endif
     }
     return result;
 }
+
+#ifdef __ANDROID__
+// The guest and host both buffer the entire cache during a transfer.
+constexpr uint32_t k_emulator_cache_limit = 256u * 1024u * 1024u;
+void pipeline_cache_save(bool wait);
+
+static void retire_android_surface()
+{
+    if (port_android_surface_retiring()) {
+        release_android_surface();
+        // Android can recreate the surface during startup. Don't transfer a
+        // large, partial driver cache while the first frames are still loading.
+        if (g_android_emulator && g_presented >= 120 && !gpu_device_lost(g_gpu))
+            pipeline_cache_save(false);
+        port_write_error("port: Android presentation surface released\n");
+    }
+}
+
+static void prepare_android_surface()
+{
+    retire_android_surface();
+    ANativeWindow *window = port_android_render_window();
+    if (!window || g_android_surface) return;
+    if (gpu_surface_create(g_gpu, k_gpu_window_system_android, nullptr, (uintptr_t)window) != k_gpu_ok) {
+        port_android_surface_released();
+        return;
+    }
+    g_android_surface = true;
+    if (create_swapchain(false) != k_gpu_ok) release_android_surface();
+}
+#endif
 
 // ---- the persistent pipeline cache ----
 
@@ -6675,6 +6849,10 @@ void *pipeline_cache_load(const char *file_name, uint32_t *out_size)
     *out_size = 0;
     g_pipeline_cache_path[0] = '\0';
     g_pipeline_cache_written_size = g_pipeline_cache_written_hash = 0;
+#ifdef __ANDROID__
+    char qemu[PROP_VALUE_MAX];
+    g_android_emulator = __system_property_get("ro.boot.qemu", qemu) > 0 && !strcmp(qemu, "1");
+#endif
     const char *setting = getenv("HALO3_PIPELINE_CACHE");
     if ((setting != 0 && strcmp(setting, "0") == 0) || !port_storage_data_file(file_name, g_pipeline_cache_path))
         return 0;
@@ -6687,6 +6865,14 @@ void *pipeline_cache_load(const char *file_name, uint32_t *out_size)
     if (length >= (long)sizeof(header) && fseek(file, 0, 0) == 0 && fread(&header, sizeof(header), 1, file) == 1 &&
         header.magic == k_pipeline_cache_magic && header.version == k_pipeline_cache_version &&
         (long)header.size == length - (long)sizeof(header) && header.size != 0) {
+#ifdef __ANDROID__
+        if (g_android_emulator && header.size > k_emulator_cache_limit) {
+            // Replay the learned keys. A successful smaller snapshot can replace this file.
+            device_log_text("emulator pipeline cache exceeds 256 MiB, using observed keys\n");
+            fclose(file);
+            return 0;
+        }
+#endif
         data = malloc(header.size);
         if (data != 0 && (fread(data, 1, header.size, file) != header.size ||
                           pipeline_cache_hash((const uint8_t *)data, header.size) != header.hash)) {
@@ -6703,8 +6889,68 @@ void *pipeline_cache_load(const char *file_name, uint32_t *out_size)
     *out_size = header.size;
     g_pipeline_cache_written_size = header.size; // what the file already holds
     g_pipeline_cache_written_hash = header.hash;
+#ifdef __ANDROID__
+    char text[80];
+    snprintf(text, sizeof(text), "loaded Android pipeline cache (%u bytes)\n", header.size);
+    device_log_text(text);
+#endif
     return data;
 }
+
+#ifdef __ANDROID__
+// The emulator also holds a transfer buffer while copying the host driver cache.
+// Write into file-backed pages so Android can reclaim them as the transfer advances.
+void android_save_emulator_cache(size_t size, uint32_t *last_size, uint32_t *last_hash)
+{
+    // Request a bounded Vulkan subset while a map is resident.
+    if (*last_size >= k_emulator_cache_limit)
+        return;
+    if (size > k_emulator_cache_limit)
+        size = k_emulator_cache_limit;
+    // A size query is cheap. Avoid a full host-to-guest transfer for a nearly
+    // unchanged large cache. The small observed-key file is saved independently.
+    if (*last_size >= 128u * 1024u * 1024u && size >= *last_size && size - *last_size < *last_size / 100u)
+        return;
+    char path[sizeof(g_pipeline_cache_path) + 4];
+    snprintf(path, sizeof(path), "%s.tmp", g_pipeline_cache_path);
+    const int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return;
+    const size_t bytes = sizeof(s_pipeline_cache_header) + size;
+    // Reserve space first: running out of disk during a mapped write would cause SIGBUS.
+    void *mapping = posix_fallocate(fd, 0, bytes) == 0
+        ? mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    if (mapping == MAP_FAILED) {
+        close(fd);
+        unlink(path);
+        return;
+    }
+    auto *header = (s_pipeline_cache_header *)mapping;
+    uint8_t *data = (uint8_t *)(header + 1);
+    size_t written = size;
+    const gpu_result result = gpu_get_pipeline_cache(g_gpu, data, &written);
+    const bool valid = (result == k_gpu_ok || result == k_gpu_incomplete) && written && written <= size;
+    const uint32_t hash = valid ? pipeline_cache_hash(data, (uint32_t)written) : 0;
+    const bool changed = valid && (written != *last_size || hash != *last_hash);
+    *header = { k_pipeline_cache_magic, k_pipeline_cache_version, (uint32_t)written, hash };
+    const bool saved = changed && msync(mapping, bytes, MS_SYNC) == 0;
+    munmap(mapping, bytes);
+    const bool sized = saved && (written == size || ftruncate(fd, sizeof(*header) + written) == 0);
+    close(fd);
+    if (sized && port_host_rename_file(path, g_pipeline_cache_path) == 0) {
+        *last_size = (uint32_t)written;
+        *last_hash = hash;
+        char text[96];
+        snprintf(text, sizeof(text), "saved emulator pipeline cache (%u bytes%s)\n", *last_size,
+                 result == k_gpu_incomplete ? ", subset" : "");
+        device_log_text(text);
+    } else {
+        unlink(path);
+        if (!valid || changed)
+            device_log_text("cannot write the emulator pipeline cache\n");
+    }
+}
+#endif
 
 // The backend's pipeline cache written to the file unless its contents are what was last written (*last_size,
 // *last_hash, updated). Any thread: the cache is internally synchronized, and this touches no other device state.
@@ -6713,22 +6959,41 @@ void pipeline_cache_write(uint32_t *last_size, uint32_t *last_hash)
     size_t size = 0;
     if (gpu_get_pipeline_cache(g_gpu, 0, &size) != k_gpu_ok || size == 0 || size > 0x7fffffffu)
         return;
-    uint8_t *data = (uint8_t *)malloc(size);
-    if (data == 0)
+#ifdef __ANDROID__
+    if (g_android_emulator) {
+        android_save_emulator_cache(size, last_size, last_hash);
         return;
-    gpu_result result = gpu_get_pipeline_cache(g_gpu, data, &size);
-    const uint32_t hash = pipeline_cache_hash(data, (uint32_t)size);
-    if ((result == k_gpu_ok || result == k_gpu_incomplete) && (size != *last_size || hash != *last_hash)) {
-        s_pipeline_cache_header header = { k_pipeline_cache_magic, k_pipeline_cache_version, (uint32_t)size, hash };
-        FILE *file = fopen(g_pipeline_cache_path, "wb");
-        if (file == 0 || fwrite(&header, sizeof(header), 1, file) != 1 || fwrite(data, 1, size, file) != size)
-            device_log_text("cannot write the pipeline cache\n");
-        else
-            *last_size = (uint32_t)size, *last_hash = hash;
-        if (file != 0)
-            fclose(file);
     }
-    free(data);
+#endif
+    s_pipeline_cache_header *blob = (s_pipeline_cache_header *)malloc(sizeof(*blob) + size);
+    if (!blob)
+        return;
+    uint8_t *data = (uint8_t *)(blob + 1);
+    const size_t capacity = size;
+    gpu_result result = gpu_get_pipeline_cache(g_gpu, data, &size);
+    if ((result != k_gpu_ok && result != k_gpu_incomplete) || !size || size > capacity) {
+        free(blob);
+        return;
+    }
+    const uint32_t hash = pipeline_cache_hash(data, (uint32_t)size);
+    if (size != *last_size || hash != *last_hash) {
+        *blob = { k_pipeline_cache_magic, k_pipeline_cache_version, (uint32_t)size, hash };
+#ifdef __ANDROID__
+        // Android may reclaim the process mid-save. Keep the last complete cache until the replacement is ready.
+        const bool saved = result == k_gpu_ok &&
+            port_host_write_file_atomic(g_pipeline_cache_path, blob, sizeof(*blob) + size) == 0;
+#else
+        FILE *file = fopen(g_pipeline_cache_path, "wb");
+        bool saved = file && fwrite(blob, 1, sizeof(*blob) + size, file) == sizeof(*blob) + size;
+        if (file && fclose(file) != 0)
+            saved = false;
+#endif
+        if (saved)
+            *last_size = (uint32_t)size, *last_hash = hash;
+        else
+            device_log_text("cannot write the pipeline cache\n");
+    }
+    free(blob);
 }
 
 bool prewarm_save_pipeline_cache(bool wait);
@@ -6757,6 +7022,12 @@ void pipeline_cache_present()
 {
     if (g_presented % k_pipeline_cache_quiet_frames == 0)
         xe_key_cache_save(false);
+#ifdef __ANDROID__
+    // Keep saving the small key list. Snapshot the emulator's large driver
+    // cache when the surface goes away or the game exits, between frames.
+    if (g_android_emulator)
+        return;
+#endif
     const uint32_t created = gpu_pipelines_created(g_gpu);
     if (created != g_pipeline_cache_seen) {
         g_pipeline_cache_seen = created;
@@ -7134,23 +7405,15 @@ void PORT_MS_ABI port_ui_atlas_write(unsigned x, unsigned y, unsigned width, uns
     write(coverage);
 }
 
-static bool using_native_metal()
-{
-#if defined(HALO3_NATIVE_METAL)
-    return g_gpu->caps.kind == k_gpu_backend_metal;
-#else
-    return false;
-#endif
-}
 
 // The settings that would do nothing with the renderer the game started with: their rows in the menu say so.
 static void report_unavailable_settings()
 {
     const bool vulkan = g_gpu->caps.kind == k_gpu_backend_vulkan;
-    const char *const other = vulkan ? "This graphics driver cannot do it." : "Needs Vulkan, chosen in the launcher.";
+    const char *const other = vulkan ? "This graphics driver cannot do it." : "Needs Vulkan. Choose it under Display > Renderer.";
     port_config_set_unavailable(PORT_SETTING_ANTIALIASING, g_vk || using_native_metal() ? 0 : other); // (port_vk_apply_antialiasing)
     port_config_set_unavailable(PORT_SETTING_REFLECTIONS, vulkan && g_xenos ? 0 : other); // (reflections.h)
-    const char *const effects = g_gpu->caps.scene_effects ? 0 : "Needs Vulkan or Direct3D 12, chosen in the launcher.";
+    const char *const effects = g_gpu->caps.scene_effects ? 0 : "Needs Vulkan or Direct3D 12. Choose it under Display > Renderer.";
     port_config_set_unavailable(PORT_SETTING_AMBIENT_OCCLUSION, effects);
     port_config_set_unavailable(PORT_SETTING_SHARPENING, effects);
 }
@@ -7168,7 +7431,8 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
     // for, else (unless HALO3_RENDERER_FALLBACK=0) the next that starts and takes the pack's module format. The log
     // lines until one is up carry the first one's name.
     uint32_t kinds[3];
-    const uint32_t kind_count = gpu_backend_candidates(gpu_renderer_requested(), kinds);
+    const uint32_t requested = gpu_renderer_requested();
+    const uint32_t kind_count = gpu_backend_candidates(requested, kinds);
     if (kind_count == 0) {
         g_log_name = "renderer";
         return fail("HALO3_RENDERER", "no renderer is available");
@@ -7275,6 +7539,11 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
     create.device_index = -1;
     const char *why = "no renderer";
     const char *what = "gpu_backend_create";
+    const char *fallback = "The selected renderer could not start. See halo3.log for details.";
+    if (requested == k_gpu_renderer_d3d12 && kinds[0] != k_gpu_backend_d3d12) {
+        fallback = "Direct3D 12 is unavailable on this system.";
+        PD_EVENT(PD_GPU_ERROR, PD_DX12_STARTUP, PD_DX12_UNAVAILABLE, 0, 0);
+    }
     for (uint32_t i = 0; i < kind_count && g_gpu == 0; i++) {
         const uint32_t kind = kinds[i];
         g_log_name = gpu_backend_name(kind);
@@ -7334,6 +7603,26 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
                         g_pack = shader_pack_open(installed);
                 }
             }
+            // With no DXIL pack the generic search can find Vulkan's pack instead.
+            // Validate before creating a DX12 device, and let setup repair its own
+            // cached pack once. A custom pack or a device failure never triggers a rebuild.
+            if (kind == k_gpu_backend_d3d12 &&
+                (!g_pack || shader_pack_module_format(g_pack) != SHADER_PACK_MODULE_FORMAT_DXIL)) {
+                why = g_pack ? "the shader pack does not contain DXIL" : shader_pack_last_error();
+                what = "Direct3D 12 shader pack";
+                const char *repair = getenv("HALO3_REPAIR_DXIL");
+                if (requested == k_gpu_renderer_d3d12 && repair && !strcmp(repair, "1")) {
+                    log_text("The cached Direct3D 12 shaders are invalid. Returning to setup.\n");
+                    shader_pack_close(g_pack);
+                    g_pack = 0;
+                    port_exit(H3_REQUEST_DXIL_REPAIR);
+                }
+                if (requested == k_gpu_renderer_d3d12) {
+                    fallback = "Direct3D 12 shaders are missing or invalid. Check setup.log and repair the installation.";
+                    PD_EVENT(PD_GPU_ERROR, PD_DX12_STARTUP, g_pack ? PD_DX12_WRONG_FORMAT : PD_DX12_INVALID_PACK, 0, 0);
+                }
+                continue;
+            }
             if (!g_pack) {
                 why = shader_pack_last_error();
                 what = "shader pack";
@@ -7386,6 +7675,13 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
             free(pipeline_cache_data);
             if (result != k_gpu_ok) {
                 why = gpu_result_string(result);
+                if (requested == k_gpu_renderer_d3d12 && kind == k_gpu_backend_d3d12) {
+                    PD_EVENT(PD_GPU_ERROR, PD_DX12_STARTUP, result, 0, 0);
+                    if (result == k_gpu_unsupported)
+                        fallback = "Direct3D 12 is unsupported by this device or driver. See halo3.log for details.";
+                    else if (result == k_gpu_out_of_memory)
+                        fallback = "Direct3D 12 ran out of memory during startup.";
+                }
                 g_gpu = 0;
                 continue;
             }
@@ -7466,7 +7762,7 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
     // Only the managed launcher can service this request. Give installed
     // backends the first chance and never retry a device loss at runtime.
     if (!g_gpu && kind_count > 1 && desktop_window_required() &&
-        gpu_renderer_requested() == k_gpu_renderer_auto &&
+        requested == k_gpu_renderer_auto &&
         ((!gpu_backend_shader_pack(k_gpu_backend_d3d12) && d3d12_runtime_installed()) ||
          !gpu_backend_shader_pack(k_gpu_backend_d3d11))) {
         const char *request = getenv("HALO3_REQUEST_DIRECT_PACKS");
@@ -7546,6 +7842,9 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
         return fail("fallback texture", "creation failed");
     if (g_xenos && !xenos_startup())
         return fail("Xenos shader pack", "the device cannot run the translated shaders (see above)");
+#ifdef __ANDROID__
+    if (g_window) prepare_android_surface();
+#else
     if (g_window) {
         const gpu_result surface = gpu_surface_create(g_gpu, (uint32_t)port_window_system(), port_window_native_display(),
                                                       (uintptr_t)port_window_native_window());
@@ -7560,6 +7859,7 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
                 return fail("Display buffers", gpu_result_string(swapchain));
         }
     }
+#endif
 
     const s_gpu_caps &caps = g_gpu->caps;
     log_text("up on ");
@@ -7614,6 +7914,16 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
     if (g_frame_stats_window && caps.scene_effects)
         port_write_error(caps.compact_ao ? ", AO format RG16F" : ", AO format RGBA16F");
     port_write_error("\n");
+    // The renderer and backend enums share the same API IDs. Keep the requested
+    // preference intact so a fallback never becomes the player's saved choice.
+    const bool switched = requested != k_gpu_renderer_auto && requested != caps.kind;
+    port_config_report_renderer(caps.api_name, switched ? fallback : nullptr);
+    if (switched && desktop) {
+        char notice[96];
+        snprintf(notice, sizeof(notice), "Using %s this session", caps.api_name);
+        const char *title = requested == k_gpu_renderer_d3d12 ? "Direct3D 12 could not start" : "Renderer changed";
+        guide_toast_post(GUIDE_TOAST_NOTICE, title, notice, "", "Settings > Display > Renderer");
+    }
     report_unavailable_settings();
     record_start();
     __atomic_store_n(&g_started, 1, __ATOMIC_RELEASE);
@@ -7636,6 +7946,7 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
     if (g_perf_active) port_perf_reset();
     g_perf_active = false;
     g_perf_frame = {};
+    g_frame_trace = {};
     if (g_gpu == 0) {
         if (g_window) {
             port_window_close();
@@ -7726,8 +8037,12 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
 #ifdef _WIN32
         __atomic_store_n(&g_display_pacing, 0u, __ATOMIC_RELEASE);
 #endif
+#ifdef __ANDROID__
+        release_android_surface();
+#else
         gpu_swapchain_destroy(g_gpu);
         gpu_surface_destroy(g_gpu);
+#endif
         port_window_close();
         g_window = 0;
     }
@@ -7790,6 +8105,7 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
         g_resolved_bases.clear();
         resolve_state_changed(); // the textures go (slot_resolved)
         map_free(&g_host_order_memory);
+        map_free(&g_keep_relief);
     }
     map_free(&g_logical_owner);
     memset(g_logical_clears, 0, sizeof(g_logical_clears));
@@ -7940,7 +8256,7 @@ void PORT_MS_ABI port_vk_record_release(void)
 {
     if (record_remote() && record_owner())
         __atomic_store_n(&g_record.owner, 0u, __ATOMIC_RELEASE);
-#if defined(_WIN32) || defined(__linux__) // (the systems with an OpenGL backend)
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__)) // desktop OpenGL
     // OpenGL's context belongs to one thread: the next owner waits for it otherwise
     if (g_gpu != 0 && g_gpu->caps.kind == k_gpu_backend_gl)
         gl_gpu_release_thread(g_gpu);
@@ -7986,6 +8302,19 @@ void PORT_MS_ABI port_vk_set_shadows(const s_port_vk_shadows *shadows)
     if (shadows != 0)
         g_shadows = *shadows;
 }
+
+#ifdef __ANDROID__
+void PORT_MS_ABI port_vk_prewarm_map(int map_id)
+{
+    // The lobby never waits for a worker or driver lock.
+    __atomic_store_n(&g_requested_map, map_id, __ATOMIC_RELAXED);
+}
+
+void PORT_MS_ABI port_vk_prewarm_gameplay(int playing)
+{
+    __atomic_store_n(&g_android_playing, playing, __ATOMIC_RELAXED);
+}
+#endif
 
 void PORT_MS_ABI port_vk_shader_register(const void *object, uint32_t stage, const void *microcode, uint32_t size_bytes,
                              uint32_t words_in_host_order, uint64_t semantics)
@@ -8480,6 +8809,14 @@ void PORT_MS_ABI port_vk_shell_trace(int single, unsigned draws, unsigned resolv
     port_write_error(line);
 }
 
+extern "C" int PORT_MS_ABI port_d3d_single_tile_menu()
+{
+    if (!g_gpu || !using_native_metal())
+        return 0;
+    static const bool enabled = metal_option("HALO3_METAL_SINGLE_TILE");
+    return enabled;
+}
+
 int PORT_MS_ABI port_vk_shell_available()
 {
     if (record_remote()) {
@@ -8716,6 +9053,12 @@ void PORT_MS_ABI port_vk_set_depth_stencil(const s_port_vk_surface *surface)
 // A range for the render thread's next xe_apply_placements (any thread).
 void queue_placed(const void *base, uint32_t size, uint32_t streamed)
 {
+#ifdef __ANDROID__
+    // Area changes can fill the queue before the next draw. The recording
+    // worker can apply a complete batch instead of discarding every mesh.
+    if (g_record_worker && __atomic_load_n(&g_placed_count, __ATOMIC_RELAXED) == k_placed_capacity)
+        xe_apply_placements();
+#endif
     placed_lock();
     if (g_placed_count < k_placed_capacity) {
         g_placed[g_placed_count].base = base;
@@ -8728,17 +9071,60 @@ void queue_placed(const void *base, uint32_t size, uint32_t streamed)
     placed_unlock();
 }
 
+#ifdef __ANDROID__
+// Both page and buffer notifications only use an address and size. Keep them behind all
+// published packets and ahead of later draws without making the pager wait
+// for unrelated work. The worker marks each slot done under the same monitor.
+static bool record_placement(s_record_range range, bool streamed)
+{
+    s_record_client client;
+    if (!client.admitted || record_gpu_write(range, nullptr))
+        return false;
+    record_wait_reads(range, streamed ? "streamed-page" : "placed-buffer");
+    struct s_page {
+        s_record_request request;
+        s_placed_range range;
+    };
+    static s_page pages[32];
+    static unsigned next;
+    port_gpu_monitor_lock(g_record.monitor);
+    s_page &page = pages[next];
+    if (page.request.command.run && !page.request.done) {
+        port_gpu_monitor_unlock(g_record.monitor);
+        return false; // full, use the synchronous mailbox
+    }
+    next = (next + 1) % (sizeof(pages) / sizeof(pages[0]));
+    page.range = { range.base, range.size, streamed };
+    page.request = {{[](const void *data) {
+        const auto &r = *static_cast<const s_placed_range *>(data);
+        if (r.streamed) port_vk_memory_streamed(r.base, r.size);
+        else port_vk_memory_placed(r.base, r.size);
+        record_finish_export_invalidation();
+    }, &page.range, 0}, record_head(), nullptr, false};
+    record_enqueue_request(&page.request);
+    port_gpu_monitor_unlock(g_record.monitor);
+    return true;
+}
+#endif
+
 void PORT_MS_ABI port_vk_memory_placed(const void *base, uint32_t size)
 {
+    if (!base || !size)
+        return;
     if (record_remote()) {
         resource_touch_changed();
         record_drop_export_hints();
+#ifdef __ANDROID__
+        if (g_android_emulator && !record_owner() && !port_campaign_can_service_network() &&
+            record_placement({base, size}, false))
+            return;
+#endif
         return record_dispatch([=] {
             port_vk_memory_placed(base, size);
             record_finish_export_invalidation();
         });
     }
-    if (g_started <= 0 || base == 0 || size == 0)
+    if (g_started <= 0)
         return;
     queue_placed(base, size, 0);
     resource_touch_changed();
@@ -8832,6 +9218,18 @@ static void texture_written(const void *texture_header, const s_port_d3d_texture
         map_set(&g_host_order_memory, key_of(source.mip), 1);
 }
 
+void PORT_MS_ABI port_vk_texture_keep_relief(const void *texture_header, uint32_t keep)
+{
+    if (texture_header == 0)
+        return;
+    s_memory_records_lock lock;
+    uint32_t kept = 0;
+    if (!map_find(&g_keep_relief, key_of(texture_header), &kept))
+        kept = 0;
+    if (kept != (keep != 0))
+        map_set(&g_keep_relief, key_of(texture_header), keep != 0);
+}
+
 void PORT_MS_ABI port_vk_texture_written(const void *texture_header)
 {
     s_port_d3d_texture_source source = {};
@@ -8881,9 +9279,13 @@ void PORT_MS_ABI port_vk_memory_streamed(const void *base, uint32_t size)
             port_vk_memory_streamed(base, size);
             record_finish_export_invalidation();
         };
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
         if (!record_owner() && port_campaign_can_service_network())
             return record_sync(invalidate, true);
+#endif
+#ifdef __ANDROID__
+        if (g_android_emulator && !record_owner() && record_placement({base, size}, true))
+            return;
 #endif
         return record_dispatch(invalidate);
     }
@@ -10132,6 +10534,8 @@ static bool resolve_clamp_range(uint32_t source_host_format, uint32_t dest_d3d_f
 // identify the exact same pixels, including on another resolve to this texture.
 static bool handoff_color_snapshot(s_target_entry *source, s_texture_entry *entry, const s_gpu_image_desc &destination)
 {
+    if (using_native_metal() && (source->back_buffer || source->shell_image))
+        return false;
     if (!can_exchange_resolve_images() || !(destination.usage & k_gpu_image_color_attachment) || source->depth || source->msaa ||
         !has_logical_target(source) || !source->content || source->color_exp_bias ||
         source->pending_clear_flags || entry->cpu_read || g_present_resolve >= 0 || resolve_dumping() ||
@@ -10798,8 +11202,38 @@ static void window_close_and_exit(const char *message, int exit_code = 0)
     port_exit(exit_code);
 }
 
+#ifdef __ANDROID__
+// The game thread can be blocked in map I/O while the recording worker is idle.
+// Dispatch retirement there independently of the next game frame. The glue looper
+// only waits on the bounded window acknowledgement, never on the GPU mailbox.
+extern "C" void port_android_gpu_request_retirement(void)
+{
+    static unsigned pending;
+    if (!record_remote() || __atomic_exchange_n(&pending, 1u, __ATOMIC_ACQ_REL)) return;
+    pthread_t request;
+    if (pthread_create(&request, nullptr, [](void *) -> void * {
+            record_sync([] { retire_android_surface(); });
+            __atomic_store_n(&pending, 0u, __ATOMIC_RELEASE);
+            return nullptr;
+        }, nullptr) == 0) {
+        pthread_detach(request);
+    } else {
+        __atomic_store_n(&pending, 0u, __ATOMIC_RELEASE);
+    }
+}
+
+extern "C" void port_android_gpu_retire_surface(void)
+{
+    if (record_remote()) record_sync([] { retire_android_surface(); });
+    else retire_android_surface();
+}
+#endif
+
 static void pump_present_window()
 {
+#ifdef __ANDROID__
+    if (g_window) port_android_window_wait(1);
+#endif
     if (g_window && !__atomic_load_n(&g_window_closed, __ATOMIC_ACQUIRE) && !port_window_pump())
         window_close_and_exit("the window was closed; exiting\n");
 }
@@ -11163,11 +11597,16 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
         gpu_cmd_readback(g_gpu, display);
     bool acquired = false;
     if (!g_record_worker) pump_present_window();
+#ifdef __ANDROID__
+    if (g_window && !g_window_closed) prepare_android_surface();
+    if (g_window && !g_window_closed && g_android_surface && !port_android_surface_retiring()) {
+#else
     if (g_window && !g_window_closed) {
+#endif
         // a live setting changed (Start Menu > Settings) or Wayland resized/toggled mode: remake the swapchain as needed
         const unsigned long revision = port_config_revision();
         unsigned long win_revision = g_swapchain_window_revision;
-        if (port_window_system() == PORT_WINDOW_SYSTEM_WAYLAND)
+        if (port_window_system() == PORT_WINDOW_SYSTEM_WAYLAND || port_window_system() == PORT_WINDOW_SYSTEM_ANDROID)
             port_window_extent(0, 0, &win_revision);
         bool recreate = win_revision != g_swapchain_window_revision;
         if (revision != g_swapchain_revision) {
@@ -11183,7 +11622,10 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
             result = g_window ? gpu_swapchain_acquire(g_gpu, 0) : result;
         }
         acquired = result == k_gpu_ok || result == k_gpu_suboptimal;
-        if (!acquired) {
+#ifdef __ANDROID__
+        if (result == k_gpu_surface_lost && g_android_surface) release_android_surface();
+#endif
+        if (!acquired && result != k_gpu_not_ready) {
             PD_ADD(PM_GPU_ERRORS, 1);
             PD_EVENT(PD_GPU_ERROR, 1, result, g_presented, 0);
         }
@@ -11248,7 +11690,11 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
             if (g_perf_active) g_perf_frame = {};
             return;
         }
-        if (result == k_gpu_out_of_date || result == k_gpu_suboptimal)
+#ifdef __ANDROID__
+        if (result == k_gpu_surface_lost) release_android_surface();
+#endif
+        if (result == k_gpu_out_of_date ||
+            (result == k_gpu_suboptimal && port_window_system() != PORT_WINDOW_SYSTEM_ANDROID))
             create_swapchain();
     }
     if (g_frame_trace.on)
@@ -12848,6 +13294,7 @@ uint32_t g_xe_ring_address[GPU_FRAMES_MAX][2];
 // The translated shaders reach vertex streams and memexport destinations by device address (caps.buffer_device_address:
 // Vulkan), else (Direct3D 12) by byte offsets into the buffers each draw binds as views (xe_location).
 bool g_xe_device_addresses;
+bool g_xe_stream_views;
 s_xe_block_cache *g_xe_blocks; // [k_xe_block_count]
 t_list<s_xe_pipeline_entry> g_xe_pipelines;
 s_map g_xe_pipeline_index;
@@ -13722,6 +14169,7 @@ bool xenos_startup()
     g_xe_set_layout[XE_SET_TEXTURES] = layout.textures;
     g_xe_layout = layout.layout;
     g_xe_device_addresses = caps.buffer_device_address != 0;
+    g_xe_stream_views = !g_xe_device_addresses || using_native_metal();
     for (uint32_t i = 0; i < caps.frames_in_flight; i++) {
         g_xe_constant_set[i] = gpu_bind_group_allocate(g_gpu, g_xe_set_layout[XE_SET_CONSTANTS], k_gpu_bind_persistent);
         if (g_xe_constant_set[i] == GPU_NULL_HANDLE)
@@ -14435,6 +14883,10 @@ s_xe_export *xe_export_for(const void *base, uint32_t size, uint32_t texture, ui
     if (e != 0) {
         report(key_of(base) ^ 0x78657870u, "an exported range overlapping another export (a separate copy is made)");
     }
+    // A first export can precede the first draw. Stage its initial contents
+    // with the frame, just like the grow path above.
+    if (!begin_frame())
+        return 0;
     e = g_xe_exports.push();
     if (e == 0)
         return 0;
@@ -15271,7 +15723,7 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     if (export_slots)
         *export_slots = 0;
     if (meta.element_count == 0) {
-        if (!g_xe_device_addresses)
+        if (g_xe_stream_views)
             memset(views, 0, sizeof(s_gpu_buffer *) * XE_D3D12_VERTEX_STREAMS);
         for (uint32_t r = 0, n; (n = xe_rows_next_run(rows, sizeof(*out) / 16u, &r)) != 0; r += n)
             memset((uint8_t *)out + 16u * r, 0, 16u * n);
@@ -15303,7 +15755,7 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     };
     auto reuse = [&](s_xe_vf_template &cached) {
         g_xe_last_vf_template = &cached;
-        if (!g_xe_device_addresses)
+        if (g_xe_stream_views)
             memcpy(views, cached.views, sizeof(cached.views));
         if (out_ptr != 0)
             *out_ptr = &cached.data;
@@ -15386,11 +15838,11 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
             tpl.ring.frame = 0;
             tpl.vf_gen = 0;
             tpl.export_slots = 0;
-            if (!g_xe_device_addresses)
+            if (g_xe_stream_views)
                 memset(tpl.views, 0, sizeof(tpl.views));
             for (uint32_t slot = 0; slot < tpl.slot_count; ++slot)
                 if (!fill_slot(slot)) return false;
-            if (!g_xe_device_addresses)
+            if (g_xe_stream_views)
                 memcpy(views, tpl.views, sizeof(tpl.views));
             // This fill owns a fresh version even when the next draw must refill
             // mutable streams. xe_block can upload its live rows without a CPU mirror.
@@ -15402,7 +15854,7 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     uint32_t hash = 0;
     const s_xenos_vertex_declaration *declaration = declaration_for(draw.declaration(), &hash);
     if (declaration == 0) {
-        if (!g_xe_device_addresses)
+        if (g_xe_stream_views)
             memset(views, 0, sizeof(s_gpu_buffer *) * XE_D3D12_VERTEX_STREAMS);
         for (uint32_t r = 0, n; (n = xe_rows_next_run(rows, sizeof(*out) / 16u, &r)) != 0; r += n)
             memset((uint8_t *)out + 16u * r, 0, 16u * n);
@@ -15482,7 +15934,7 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     tpl.be_mask = be_mask;
     tpl.used_streams = used_streams;
     tpl.slot_count = slots;
-    if (!g_xe_device_addresses)
+    if (g_xe_stream_views)
         memcpy(views, tpl.views, sizeof(tpl.views));
     tpl.vf_gen = xe_next_vertex_fetch_gen();
     return finish_fill();
@@ -16712,12 +17164,22 @@ t_list<s_xe_replay *> g_xe_async_jobs; // the draw thread's: monolithic pipeline
 s_map g_xe_async_index;                // hash -> head of collision chain (g_xe_async_jobs index + 1)
 
 void xe_key_cache_load();
+void xe_key_observe(s_xe_pipeline_key key);
 void xe_replay_promote(uint32_t xenos);
 void xe_key_cache_write(s_xe_key_file_header *file);
 s_gpu_pipeline *xe_replay_build(const s_xe_replay &job, bool worker = true);
 
 struct s_prewarm {
     uint32_t replay_head, replay_built, replay_used, replay_drawn; // drawn: built by the draw itself
+    uint32_t replay_end; // profile-only jobs beyond this point wait for their map
+#ifdef __ANDROID__
+    t_list<s_xe_replay *> selected;
+    uint32_t selected_head;
+    int selected_map;
+    uint32_t profile_jobs[k_xe_key_capacity]; // replay index + 1, zero if unsupported
+    const uint8_t *profile_lists;
+    uint32_t profile_count, profile_maps;
+#endif
     uint32_t seed_count;
     s_xe_replay *replay_urgent;
     s_xe_key_file_header *key_save;
@@ -16744,6 +17206,9 @@ struct s_prewarm {
     double worker_ms;
 };
 s_prewarm g_prewarm;
+#ifdef __ANDROID__
+void xe_select_profile(int map_id);
+#endif
 bool g_xe_libraries_on;    // the backend has pipeline libraries and the device uses them
 bool g_xe_dynamic_state;   // pipelines take cull / depth / stencil state when bound (libraries, or dynamic monolithic)
 bool g_xe_fast_link;       // graphicsPipelineLibraryFastLinking: link fast, optimize on a worker
@@ -16872,10 +17337,18 @@ s_prewarm_pending prewarm_pending()
     work.key_save = p.key_save != 0;
     work.draw_part = p.urgent.count != 0;
     work.map_key = p.promoted_head < p.promoted.count;
+#ifdef __ANDROID__
+    work.map_key |= p.selected_head < p.selected.count;
+#endif
     work.map_part = p.queue_head < p.queue.count;
     work.cache_save = p.save_requested != 0;
     work.optimize = p.optimize_head < p.optimize.count;
-    work.other_key = p.replay_head < g_xe_replay.count;
+    work.other_key = p.replay_head < p.replay_end;
+#ifdef __ANDROID__
+    if (g_android_emulator)
+        prewarm_emulator(work, p.selected_map > 0 && p.profile_lists,
+                         __atomic_load_n(&g_emulator_uploads, __ATOMIC_RELAXED));
+#endif
     return work;
 }
 
@@ -16913,6 +17386,9 @@ void prewarm_worker(void *)
         }
         if (work == k_prewarm_draw_key || work == k_prewarm_map_key || work == k_prewarm_other_key) {
             s_xe_replay &job = work == k_prewarm_draw_key  ? *p.replay_urgent
+#ifdef __ANDROID__
+                               : p.selected_head < p.selected.count ? *p.selected.items[p.selected_head++]
+#endif
                                : work == k_prewarm_map_key ? *p.promoted.items[p.promoted_head++]
                                                            : g_xe_replay.items[p.replay_head++];
             p.replay_urgent = 0;
@@ -16920,6 +17396,9 @@ void prewarm_worker(void *)
                 continue; // built already, or a draw took it
             job.status = k_xe_replay_building;
             port_gpu_monitor_unlock(p.monitor);
+#ifdef __ANDROID__
+            const long long started = g_android_emulator ? xe_ticks() : 0;
+#endif
             s_gpu_pipeline *pipeline = xe_replay_build(job);
             port_gpu_monitor_lock(p.monitor);
             job.pipeline = pipeline;
@@ -16928,6 +17407,17 @@ void prewarm_worker(void *)
             if (job.promoted)
                 p.promoted_pending--;
             port_gpu_monitor_broadcast(p.monitor);
+#ifdef __ANDROID__
+            // The emulator serializes pipeline creation with video uploads. Yield the driver
+            // longer during gameplay so the renderer gets several frames between
+            // slow compiles. Cache hits run back to back and urgent work wakes us.
+            if (started && !p.quit && !p.replay_urgent && !p.save_requested &&
+                xe_ticks_ms(started, xe_ticks()) > 2.0) {
+                const bool playing = __atomic_load_n(&g_android_playing, __ATOMIC_RELAXED) != 0;
+                const uint32_t remaining = p.selected.count - p.selected_head;
+                port_gpu_monitor_wait_for(p.monitor, prewarm_emulator_delay(playing, remaining));
+            }
+#endif
             continue;
         }
         if (work == k_prewarm_draw_part || work == k_prewarm_map_part) {
@@ -16992,7 +17482,9 @@ void prewarm_start()
     // Metal owns its key list and starts its workers in op_xenos_layout.
     if (g_gpu->caps.kind == k_gpu_backend_metal) {
         const char *seed = getenv("HALO3_METAL_SEED");
-        if (seed && !strcmp(seed, "1")) {
+        if (!seed)
+            xe_queue_portable_seed(k_xe_seed_menu);
+        else if (!strcmp(seed, "1")) {
             xe_queue_portable_seed();
             xe_metal_prewarm_rows();
         }
@@ -17011,6 +17503,11 @@ void prewarm_start()
             threads = threads * 10u + (uint32_t)(*c - '0');
     } else {
         threads = threads > 12u ? 12u : threads;
+#ifdef __ANDROID__
+        // Parallel compiles contend for the same host driver on the Android emulator.
+        if (g_android_emulator)
+            threads = 1;
+#endif
     }
     threads = threads > 16u ? 16u : threads; // HALO3_PIPELINE_THREADS: up to 16
     if (threads == 0)
@@ -17026,7 +17523,10 @@ void prewarm_start()
         g_gpu->caps.kind == k_gpu_backend_d3d11 || g_gpu->caps.kind == k_gpu_backend_d3d10 ||
         g_gpu->caps.kind == k_gpu_backend_gl) {
         g_xe_link_layout_monitor = port_gpu_monitor_create();
+#ifndef __ANDROID__
+        // Android's Vulkan backend synchronizes its layout table internally.
         g_xe_layouts_shared = g_xe_link_layout_monitor != 0 && prewarm_layouts_shared(g_gpu->caps.kind);
+#endif
         if (g_xe_link_layout_monitor != 0)
             xe_key_cache_load();
     }
@@ -17036,7 +17536,7 @@ void prewarm_start()
             g_prewarm.thread_count++;
     }
     if (g_prewarm.thread_count == 0) {
-        g_prewarm.replay_head = g_xe_replay.count;
+        g_prewarm.replay_head = g_prewarm.replay_end;
         port_gpu_monitor_destroy(g_prewarm.monitor);
         g_prewarm.monitor = 0;
     }
@@ -17072,6 +17572,11 @@ void prewarm_stop()
     map_free(&g_xe_async_index);
     p.async.release();
     p.promoted.release();
+#ifdef __ANDROID__
+    p.selected.release();
+    __atomic_store_n(&g_requested_map, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_emulator_uploads, 0u, __ATOMIC_RELAXED);
+#endif
     free(g_xe_replay_vs_head);
     free(g_xe_replay_ps_head);
     free(g_xe_shader_registered);
@@ -17126,6 +17631,16 @@ void prewarm_frame()
     if (p.monitor == 0)
         return;
     port_gpu_monitor_lock(p.monitor);
+#ifdef __ANDROID__
+    const int map = __atomic_load_n(&g_requested_map, __ATOMIC_RELAXED);
+    const bool changed = map != p.selected_map;
+    if (changed)
+        xe_select_profile(map);
+    if (g_android_emulator &&
+        (__atomic_exchange_n(&g_emulator_uploads, 0u, __ATOMIC_RELAXED) >= k_emulator_upload_batch ||
+         (changed && map <= 0)))
+        port_gpu_monitor_broadcast(p.monitor);
+#endif
     for (uint32_t i = 0; i < p.optimized.count; i++)
         gpu_pipeline_replace(g_gpu, p.optimized.items[i].pipeline, p.optimized.items[i].result);
     p.optimized_count += p.optimized.count;
@@ -17237,8 +17752,11 @@ gpu_pipeline_handle xe_library_get(s_xe_library *library, bool worker = false)
     } else if (status == k_xe_library_building) {
         if (!worker)
             g_prewarm.waited++;
+        port_profile_probe probe = {};
+        if (!worker) port_profile_step(&probe, pp_pipeline_wait);
         while (__atomic_load_n(&library->status, __ATOMIC_ACQUIRE) == k_xe_library_building)
             port_gpu_monitor_wait(g_prewarm.monitor); // building means a worker: the monitor exists
+        if (probe.zone) port_profile_step(&probe, pp_none);
     }
     gpu_pipeline_handle handle = library->handle;
     prewarm_unlock();
@@ -17589,16 +18107,16 @@ uint32_t xe_vertex_module(const s_shader_pack_xenos &vs, const s_gpu_graphics_st
 
 // Both exact-pack files and the portable seed go through the same device, state
 // and shader checks. Only a successful lookup of the entire key can serve a draw.
-void xe_queue_replay(s_xe_pipeline_key key, bool monolithic)
+s_xe_replay *xe_queue_replay(s_xe_pipeline_key key, bool monolithic)
 {
     monolithic |= xe_keys_without_state();
     if ((!g_xe_libraries_on && !monolithic) || !xe_key_resolve_formats(key.state))
-        return;
+        return nullptr;
     if (g_xe_dynamic_state && monolithic)
         gpu_graphics_state_static_key(g_gpu, &key.state, &key.state);
     s_shader_pack_xenos vs, ps;
     if (!xe_replay_shaders(key, &vs, &ps))
-        return;
+        return nullptr;
     if ((vs.flags & k_shader_pack_xenos_mesh_layout_no_clip) && key.kind != k_xe_pipeline_vertex)
         key.state.fragcoord_offset[1] = 1;
     if (key.pixel != SHADER_PACK_NOT_FOUND)
@@ -17614,12 +18132,12 @@ void xe_queue_replay(s_xe_pipeline_key key, bool monolithic)
     }
     const uint32_t hash = xe_hash_words(&key, sizeof(key));
     const uint32_t map_key = hash != 0 ? hash : 1u;
-    if (xe_replay_find(key, map_key) != 0)
-        return;
+    if (s_xe_replay *existing = xe_replay_find(key, map_key))
+        return existing;
     uint32_t *head = map_slot(&g_xe_replay_index, map_key, true);
     s_xe_replay *job = head != 0 ? g_xe_replay.push() : 0;
     if (job == 0)
-        return;
+        return nullptr;
     *job = {};
     job->key = key;
     job->next = *head;
@@ -17628,6 +18146,7 @@ void xe_queue_replay(s_xe_pipeline_key key, bool monolithic)
     job->pixel_module = xe_pixel_module(key.pixel != SHADER_PACK_NOT_FOUND ? &ps : nullptr, key.state);
     if (g_xe_libraries_on)
         xe_pipeline_parts(key.kind, job->vertex_module, job->pixel_module, key.extra, key.state, job->parts);
+    return job;
 }
 
 bool xe_key_cache_add(const s_xe_key_file_header &file, uint32_t size, bool seed)
@@ -17656,10 +18175,33 @@ bool xe_key_cache_add(const s_xe_key_file_header &file, uint32_t size, bool seed
     return true;
 }
 
+#ifdef __ANDROID__
+// Match the guest pixel programs, never pack-local indices. The seed
+// supplies the paired vertex shader and state for each early effect.
+bool xe_android_early_effect(uint64_t pixel)
+{
+    switch (pixel) {
+    case 0xe94db6064cd987e1ull: // decals
+    case 0x9d1c27c91ff5d879ull:
+    case 0xee6d005a7c54700cull: // particles
+    case 0x4d3c40bc455e1578ull:
+    case 0x3f358c4401289d15ull:
+    case 0x932eb50346c916a3ull:
+    case 0xb322230a6fceb866ull:
+    case 0x590197033e685501ull:
+    case 0xff39e31e6504a685ull: // lens flare
+    case 0x22bf3a52c9214ef5ull: // Snowbound first encounter
+        return true;
+    default:
+        return false;
+    }
+}
+#endif
+
 // Generated by port/tools/shaderpack/pipeline_seed.py. The table consists of
 // counts, shader hash pairs with a kind and state index, then shared states.
 // No shader bytes, pack-local indices, module IDs or driver data are embedded.
-void xe_queue_seed_table(const uint8_t *seed, size_t size, bool fragment_hints = false)
+void xe_queue_seed_table(const uint8_t *seed, size_t size, e_xe_seed_mode mode = k_xe_seed_full)
 {
     struct s_entry {
         uint32_t vs_lo, vs_hi, ps_lo, ps_hi, kind, state;
@@ -17680,7 +18222,12 @@ void xe_queue_seed_table(const uint8_t *seed, size_t size, bool fragment_hints =
 #endif
     const uint8_t *entries = seed + sizeof(counts);
     const uint8_t *states = entries + counts[0] * sizeof(s_entry);
-    for (uint32_t i = 0; i < counts[0] && (fragment_hints || g_xe_replay.count < k_xe_key_capacity); ++i) {
+    // The portable seed is in first-use order. The first 96 entries cover the menu,
+    // without competing with live draws to compile thousands of in-game pipelines.
+    constexpr uint32_t menu_entries = 96;
+    const uint32_t count = mode == k_xe_seed_menu && counts[0] > menu_entries ? menu_entries : counts[0];
+    const bool fragment_hints = mode == k_xe_seed_fragment_hints;
+    for (uint32_t i = 0; i < count && (fragment_hints || g_xe_replay.count < k_xe_key_capacity); ++i) {
         s_entry e;
         memcpy(&e, entries + i * sizeof(e), sizeof(e));
         if (fragment_hints) {
@@ -17696,7 +18243,20 @@ void xe_queue_seed_table(const uint8_t *seed, size_t size, bool fragment_hints =
             }
             continue;
         }
-        const bool monolithic = (e.kind & k_xe_key_monolithic) != 0;
+        bool monolithic = (e.kind & k_xe_key_monolithic) != 0;
+#ifdef __ANDROID__
+        // Menu, lobby and the first common gameplay draws in observed order.
+        // A full seed walk competes with live texture uploads for the driver.
+        constexpr uint32_t startup_entries = 224;
+        const uint64_t pixel = (uint64_t(e.ps_hi) << 32) | e.ps_lo;
+        // The first encounter on Snowbound can request all three variants in one frame.
+        const bool snowbound = pixel == 0x907bb68d34ca10beull || pixel == 0x526fdfdf3f6c9be9ull ||
+                               pixel == 0x5b41eb3ceb88966dull;
+        if (i >= startup_entries && !snowbound && !xe_android_early_effect(pixel))
+            continue;
+        // Library keys omit the same fields dynamic Vulkan pipelines set at draw time.
+        monolithic |= g_xe_dynamic_state && !g_xe_libraries_on;
+#endif
         if ((!native_metal && !g_xe_libraries_on && !monolithic && !xe_keys_without_state()) || e.state >= counts[1])
             continue;
         s_xe_pipeline_key key = {};
@@ -17711,10 +18271,18 @@ void xe_queue_seed_table(const uint8_t *seed, size_t size, bool fragment_hints =
             if (key.pixel == SHADER_PACK_NOT_FOUND)
                 continue;
         }
+        memcpy(&key.state, states + e.state * sizeof(key.state), sizeof(key.state));
+#if defined(__APPLE__) || defined(__ANDROID__)
+        // Match the draw path. Metal expands rectangles on the CPU and Vulkan can tessellate them.
+        if (key.kind == k_xe_pipeline_rectangles) {
+            if (native_metal)
+                key.kind = k_xe_pipeline_vertex;
+            key.state.topology = g_xe_rect_tess ? k_gpu_topology_patch_list : k_gpu_topology_triangle_list;
+        }
+#endif
         if (xe_kind_has_extra_shader(key.kind))
             key.extra = key.kind == k_xe_pipeline_rectangles ? shader_pack_xenos_rect_gs(g_pack, vs.vs_outputs)
                                                              : shader_pack_xenos_point_gs(g_pack);
-        memcpy(&key.state, states + e.state * sizeof(key.state), sizeof(key.state));
 #if defined(HALO3_NATIVE_METAL)
         if (native_metal) {
             s_shader_pack_xenos ps = {};
@@ -17726,6 +18294,14 @@ void xe_queue_seed_table(const uint8_t *seed, size_t size, bool fragment_hints =
         }
 #endif
         xe_queue_replay(key, monolithic);
+#ifdef __ANDROID__
+        // The portable observation writes RGB. The live pass also writes alpha.
+        // Queue both exact states without changing the draw's own write mask.
+        if (snowbound && key.state.blend[0].write_mask == 7) {
+            key.state.blend[0].write_mask = 15;
+            xe_queue_replay(key, monolithic);
+        }
+#endif
     }
 #if defined(HALO3_NATIVE_METAL)
     if (native_metal) {
@@ -17736,10 +18312,21 @@ void xe_queue_seed_table(const uint8_t *seed, size_t size, bool fragment_hints =
 #endif
 }
 
-void xe_queue_portable_seed()
+void xe_queue_portable_seed(e_xe_seed_mode mode)
 {
-    if (shader_pack_xenos_abi_version(g_pack) != 5)
+    const uint32_t abi = shader_pack_xenos_abi_version(g_pack);
+    if (abi != XE_ABI_VERSION) {
+#if defined(__APPLE__) || defined(__ANDROID__)
+        // Resolve portable shader identities against the installed Vulkan pack.
+        if (g_gpu->caps.kind != k_gpu_backend_vulkan || (abi != XE_ABI_VERSION_BINDLESS && abi != XE_ABI_VERSION_VIEWS))
+            return;
+#ifdef __APPLE__
+        mode = k_xe_seed_menu;
+#endif
+#else
         return;
+#endif
+    }
 #ifdef __clang__
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc23-extensions"
@@ -17747,23 +18334,33 @@ void xe_queue_portable_seed()
     // These whole-pipeline observations include DX12-specific fixed state.
     // Promote them only on that backend, when the map registers both shaders.
     static const uint8_t d3d12[] = {
+#if defined(__ANDROID__)
+#include "pipeline_seed_d3d12.bin.inc"
+#else
 #embed "../../data/pipeline_seed_d3d12.bin"
+#endif
     };
     static const uint8_t common[] = {
+#if defined(__ANDROID__)
+#include "pipeline_seed.bin.inc"
+#else
 #embed "../../data/pipeline_seed.bin"
+#endif
     };
 #ifdef __clang__
 #pragma clang diagnostic pop
 #endif
     if (g_gpu->caps.kind == k_gpu_backend_d3d12)
         xe_queue_seed_table(d3d12, sizeof(d3d12));
-    xe_queue_seed_table(common, sizeof(common));
+    xe_queue_seed_table(common, sizeof(common), mode);
+    if (mode == k_xe_seed_menu)
+        return;
     if (g_gpu->caps.kind == k_gpu_backend_vulkan && g_xe_libraries_on && !g_xe_async) {
         // The common seed misses some expensive fragment parts. Use the
         // additional observations to order those parts when the map actually
         // registers them. Leave the parts already covered by saved pipelines
         // at their usual priority. No workers have started at this point.
-        xe_queue_seed_table(d3d12, sizeof(d3d12), true);
+        xe_queue_seed_table(d3d12, sizeof(d3d12), k_xe_seed_fragment_hints);
         for (uint32_t i = 0; i < g_xe_replay.count; ++i) {
             if (s_xe_library *part = g_xe_replay.items[i].parts[2])
                 part->fragment_rank = 0;
@@ -17813,10 +18410,15 @@ uint32_t xe_replay_promote_job(s_xe_replay &job)
     if (slot == 0)
         return 0;
     // Registration walks the shader table, not the order in which a map
-    // first draws its pipelines. Merge each newly eligible DX12 key back
-    // into first-use order. All pointers are into the same immutable-size
-    // g_xe_replay array. Leave the consumed prefix and urgent queue alone.
-    if (g_gpu->caps.kind == k_gpu_backend_d3d12) {
+    // first draws its pipelines. Merge promoted keys back into first-use
+    // order on Android and DX12. All pointers are in the same fixed array.
+    // Leave the consumed prefix and urgent queue alone.
+#ifdef __ANDROID__
+    constexpr bool first_use_order = true;
+#else
+    const bool first_use_order = g_gpu->caps.kind == k_gpu_backend_d3d12;
+#endif
+    if (first_use_order) {
         s_xe_replay **first = g_prewarm.promoted.items + g_prewarm.promoted_head;
         s_xe_replay **last = slot;
         while (first < last) {
@@ -17852,6 +18454,106 @@ void xe_replay_promote(uint32_t xenos)
     }
     prewarm_unlock();
 }
+
+#ifdef __ANDROID__
+// See android_profiles.py. Indices survive g_xe_replay growing during startup.
+// Nothing in the extra table enters the global walk or shader registration lists.
+static const uint8_t k_android_profiles[] = {
+#include "pipeline_maps_android.bin.inc"
+};
+
+void xe_index_profiles()
+{
+    s_prewarm &p = g_prewarm;
+    if (!g_xe_dynamic_state || g_gpu->caps.kind != k_gpu_backend_vulkan)
+        return;
+    struct s_entry { uint32_t vs_lo, vs_hi, ps_lo, ps_hi, kind, state; };
+    uint32_t header[3];
+    if (sizeof(k_android_profiles) < sizeof(header))
+        return;
+    memcpy(header, k_android_profiles, sizeof(header));
+    const uint32_t count = header[0], states = header[1];
+    if (count > k_xe_key_capacity || states > count ||
+        sizeof(header) + count * sizeof(s_entry) + states * sizeof(s_gpu_graphics_state) > sizeof(k_android_profiles))
+        return;
+    const uint8_t *entries = k_android_profiles + sizeof(header);
+    const uint8_t *state_data = entries + count * sizeof(s_entry);
+    p.profile_lists = state_data + states * sizeof(s_gpu_graphics_state);
+    p.profile_count = count;
+    p.profile_maps = header[2];
+    for (uint32_t i = 0; i < count; i++) {
+        p.profile_jobs[i] = 0;
+        s_entry e;
+        memcpy(&e, entries + i * sizeof(e), sizeof(e));
+        if (e.state >= states || e.kind > k_xe_pipeline_points)
+            continue;
+        s_xe_pipeline_key key = {};
+        key.kind = e.kind;
+        s_shader_pack_xenos vs;
+        key.vertex = shader_pack_find_xenos(g_pack, k_shader_pack_stage_vertex, e.vs_lo, e.vs_hi, &vs);
+        if (key.vertex == SHADER_PACK_NOT_FOUND)
+            continue;
+        key.pixel = SHADER_PACK_NOT_FOUND;
+        if (e.ps_lo || e.ps_hi) {
+            key.pixel = shader_pack_find_xenos(g_pack, k_shader_pack_stage_pixel, e.ps_lo, e.ps_hi, nullptr);
+            if (key.pixel == SHADER_PACK_NOT_FOUND)
+                continue;
+        }
+        memcpy(&key.state, state_data + e.state * sizeof(key.state), sizeof(key.state));
+        if (key.kind == k_xe_pipeline_rectangles)
+            key.state.topology = g_xe_rect_tess ? k_gpu_topology_patch_list : k_gpu_topology_triangle_list;
+        if (xe_kind_has_extra_shader(key.kind))
+            key.extra = key.kind == k_xe_pipeline_rectangles ? shader_pack_xenos_rect_gs(g_pack, vs.vs_outputs)
+                                                             : shader_pack_xenos_point_gs(g_pack);
+        if (s_xe_replay *job = xe_queue_replay(key, true))
+            p.profile_jobs[i] = uint32_t(job - g_xe_replay.items) + 1;
+    }
+}
+
+// Under the worker monitor. A new selection supersedes pending hints only.
+// A worker already building one of them finishes and publishes it as usual.
+void xe_select_profile(int map_id)
+{
+    s_prewarm &p = g_prewarm;
+    p.selected_head = p.selected.count = 0;
+    p.selected_map = map_id;
+    const uint8_t *list = p.profile_lists;
+    const uint8_t *end = k_android_profiles + sizeof(k_android_profiles);
+    if (!list || map_id < 0)
+        return;
+    for (uint32_t m = 0; m < p.profile_maps; m++) {
+        uint32_t header[2];
+        if (size_t(end - list) < sizeof(header))
+            return;
+        memcpy(header, list, sizeof(header));
+        list += sizeof(header);
+        if (header[1] > size_t(end - list) / sizeof(uint32_t))
+            return;
+        if (header[0] != uint32_t(map_id)) {
+            list += header[1] * sizeof(uint32_t);
+            continue;
+        }
+        for (uint32_t i = 0; i < header[1]; i++) {
+            uint32_t index;
+            memcpy(&index, list + i * sizeof(index), sizeof(index));
+            if (index >= p.profile_count || !p.profile_jobs[index])
+                continue;
+            s_xe_replay *job = &g_xe_replay.items[p.profile_jobs[index] - 1];
+            if (job->status != k_xe_replay_queued)
+                continue;
+            if (s_xe_replay **slot = p.selected.push())
+                *slot = job;
+        }
+        if (p.selected.count && p.thread_count)
+            port_gpu_monitor_broadcast(p.monitor);
+        char text[128];
+        snprintf(text, sizeof(text), "pipeline profile: map %d, %u pending of %u hints\n",
+                 map_id, p.selected.count, header[1]);
+        device_log_text(text);
+        return;
+    }
+}
+#endif
 
 constexpr uint64_t k_particle_update = xe_particle_layout::update_hash, k_particle_spawn = 0xc9c5cf035d1f7f5bull;
 constexpr uint64_t k_water_factors = 0x18c3b2dc019d7b74ull;
@@ -17912,20 +18614,28 @@ void xe_key_cache_load()
         }
     }
     g_prewarm.seed_count = g_xe_replay.count;
+#ifdef __ANDROID__
+    // A long play history must not put the intro and menu behind old maps.
+    if (!g_prewarm.seed_count)
+        xe_queue_portable_seed();
+    const uint32_t portable = g_xe_replay.count - g_prewarm.seed_count;
+#endif
     uint32_t size = 0;
     bool loaded = port_storage_data_read(g_xe_key_file, file, capacity, &size) == 0 &&
                   xe_key_cache_add(*file, size, false);
     if (!loaded && legacy_keys && port_storage_data_read(k_xe_legacy_key_file, file, capacity, &size) == 0)
         xe_key_cache_add(*file, size, false);
-    // A matching legacy file will migrate on the next cache save. Queue local
-    // observations first, then fill gaps without extending the startup wait.
+    // A matching legacy file will migrate on the next cache save.
     g_prewarm.key_saved = loaded ? g_xe_keys.count : 0;
+#ifndef __ANDROID__
     const uint32_t before = g_xe_replay.count;
     if (!g_prewarm.seed_count)
         xe_queue_portable_seed();
+    const uint32_t portable = g_xe_replay.count - before;
+#endif
     char summary[160];
     snprintf(summary, sizeof(summary), "pipeline pack %08x: %u shipped, %u learned, %u portable keys queued (%s)\n",
-             g_xe_key_pack, g_prewarm.seed_count, before - g_prewarm.seed_count, g_xe_replay.count - before,
+             g_xe_key_pack, g_prewarm.seed_count, g_xe_replay.count - g_prewarm.seed_count - portable, portable,
              g_xe_libraries_on ? "GPL" : "monolithic");
     device_log_text(summary);
     // First-use compute exports must never be skipped, even without matching keys.
@@ -17957,6 +18667,11 @@ void xe_key_cache_load()
     if (update != SHADER_PACK_NOT_FOUND) xe_prewarm_shader(update);
     free(file);
     xe_replay_index_shaders();
+    g_prewarm.replay_end = g_xe_replay.count;
+#ifdef __ANDROID__
+    xe_index_profiles();
+    xe_select_profile(0); // extra startup observations before the first lobby
+#endif
     // OpenGL: only the keys of shaders the game registers (the loading map's). A program is compiled from text and its
     // binary kept: all of them would take minutes and hundreds of megabytes.
     if (xe_keys_without_state() && g_xe_shader_registered != 0)
@@ -18047,6 +18762,12 @@ s_gpu_pipeline *xe_replay_draw(s_xe_replay *job, long long stats_started)
         g_prewarm.replay_drawn++;
     }
     prewarm_unlock();
+#ifdef __ANDROID__
+    // A different map's hint can match a real draw. If it was still queued,
+    // let the normal per-device cache learn it for the next startup walk.
+    if (pipeline && job >= g_xe_replay.items + g_prewarm.replay_end)
+        xe_key_observe(job->key);
+#endif
     if (pipeline != 0)
         pipeline_stats_end(stats_started);
     if (started != 0) {
@@ -18081,6 +18802,8 @@ s_gpu_pipeline *xe_replay_take(s_xe_replay *job, bool allow_defer, bool *pending
     if (waiting)
         g_prewarm.waited++;
     const long long started = waiting && g_frame_trace.on ? frame_stats_now() : 0;
+    port_profile_probe probe = {};
+    if (waiting) port_profile_step(&probe, pp_pipeline_wait);
     while (job->status != k_xe_replay_done) {
         if (g_record_worker || !g_window || g_window_closed) {
             port_gpu_monitor_wait(g_prewarm.monitor);
@@ -18091,6 +18814,7 @@ s_gpu_pipeline *xe_replay_take(s_xe_replay *job, bool allow_defer, bool *pending
         Sleep(1);
         prewarm_lock();
     }
+    if (probe.zone) port_profile_step(&probe, pp_none);
     s_gpu_pipeline *pipeline = job->pipeline;
     if (pipeline != 0) {
         job->pipeline = 0; // the runtime pipeline table now owns it
@@ -18202,7 +18926,7 @@ const char *pipeline_prewarm_status()
         snprintf(text + length, sizeof(text) - length,
                  "; observed links %u queued, %u built, %u used; %u map keys promoted (%u pending); %u keys saved; "
                  "%u links built by the draw",
-                 g_xe_replay.count - p.replay_head, p.replay_built, p.replay_used, p.promoted.count,
+                 p.replay_end - p.replay_head, p.replay_built, p.replay_used, p.promoted.count,
                  p.promoted_pending, p.key_saved, p.replay_drawn);
     }
     prewarm_unlock();
@@ -19949,6 +20673,8 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
     if (!xe_bind(graphics.pipeline, draw.packet, sys_ptr, vs, ps, vf_ptr, g_vk ? 0 : stream_views, textures, live, vf_gen, sys_gen,
                  linear_gamma_mask, &graphics))
         return;
+    if (using_native_metal())
+        gpu_cmd_xenos_vertex_input(g_gpu, sys_ptr->vertex[0] == 0 ? vf_ptr : nullptr, vf_gen, stream_views);
     set_viewport_scissor(draw.packet);
     if (strip_width) {
         // Relative indices + start match the original unindexed vertex IDs.
@@ -20295,34 +21021,47 @@ void PORT_MS_ABI port_vk_apply_antialiasing(int x0, int y0, int x1, int y1)
         materialize_pending_7e3_for_owner(target);
     end_pass();
 
+    // a float target holds linear light times 2^its exponent bias: the shaders work on shares of white
+    const bool linear_light = target->host_format == k_gpu_format_r16g16b16a16_sfloat;
+    auto pow2 = [](int32_t exponent) -> float {
+        const uint32_t bits = (uint32_t)(127 + (exponent < -32 ? -32 : exponent > 31 ? 31 : exponent)) << 23;
+        float value = 1.0f;
+        memcpy(&value, &bits, 4);
+        return value;
+    };
+
+    uint32_t aa_offset = 0;
+    bool aa_ready = false;
     if (run_aa) {
-        uint32_t params_offset = 0;
-        int32_t *params = (int32_t *)ring_alloc(16u, 256u, &params_offset);
+        struct s_aa_params {
+            int32_t rect[4];
+            float light[4];
+        } *params = (s_aa_params *)ring_alloc(sizeof(s_aa_params), 256u, &aa_offset);
         if (params != 0) {
-            params[0] = rx0;
-            params[1] = ry0;
-            params[2] = rw;
-            params[3] = rh;
-            bool ok = false;
+            params->rect[0] = rx0;
+            params->rect[1] = ry0;
+            params->rect[2] = rw;
+            params->rect[3] = rh;
+            params->light[0] = linear_light ? pow2(-target->color_exp_bias) : 0.0f;
+            params->light[1] = params->light[2] = params->light[3] = 0.0f;
+            aa_ready = true;
+        }
+        // SMAA finds the edges before the sharpening, whose dark and bright rims would hide their steps
+        if (aa_ready && aa_mode == 2u) {
 #if defined(HALO3_NATIVE_METAL)
-            if (using_native_metal()) {
-                ok = metal_cmd_antialias(g_gpu, target->image, dst, edges, weights, ring_buffer(), params_offset,
-                                         (uint32_t)rw, (uint32_t)rh);
-            } else
+            if (using_native_metal())
+                aa_ready = metal_cmd_antialias(g_gpu, target->image, 0, edges, weights, ring_buffer(), aa_offset,
+                                               (uint32_t)rw, (uint32_t)rh) != 0;
+            else
 #endif
-            if (aa_mode == 1u) {
-                ok = gpu_fp_fxaa(g_vk, target->image, dst, ring_buffer(), params_offset, (uint32_t)rw, (uint32_t)rh);
-            } else if (aa_mode == 2u) {
-                ok = gpu_fp_smaa(g_vk, target->image, edges, weights, dst, ring_buffer(), params_offset, (uint32_t)rw,
-                                 (uint32_t)rh);
-            }
-            if (ok)
-                commit_pass(dst);
+                aa_ready = gpu_fp_smaa_weights(g_vk, target->image, edges, weights, ring_buffer(), aa_offset,
+                                               (uint32_t)rw, (uint32_t)rh);
         }
     }
 
+    // Sharpening comes before the smoothing: after it, it would bring the steps back.
     if (run_cas) {
-        s_gpu_image *cas_dst = g_aa_scratch.image;
+        s_gpu_image *cas_dst = dst;
         if (cas_dst != 0 && cas_dst != target->image) {
             uint32_t cas_offset = 0;
             struct s_cas_params {
@@ -20335,14 +21074,6 @@ void PORT_MS_ABI port_vk_apply_antialiasing(int x0, int y0, int x1, int y1)
                 cas_params->rect[2] = rw;
                 cas_params->rect[3] = rh;
                 cas_params->params[0] = cas_mode == 3u ? 0.95f : cas_mode == 2u ? 0.60f : 0.25f;
-                // a float target holds linear light times 2^its exponent bias: the shader works on shares of white
-                const bool linear_light = target->host_format == k_gpu_format_r16g16b16a16_sfloat;
-                auto pow2 = [](int32_t exponent) -> float {
-                    const uint32_t bits = (uint32_t)(127 + (exponent < -32 ? -32 : exponent > 31 ? 31 : exponent)) << 23;
-                    float value = 1.0f;
-                    memcpy(&value, &bits, 4);
-                    return value;
-                };
                 cas_params->params[1] = linear_light ? pow2(-target->color_exp_bias) : 0.0f;
                 cas_params->params[2] = linear_light ? pow2(target->color_exp_bias) : 0.0f;
                 cas_params->params[3] = 0.0f;
@@ -20350,6 +21081,25 @@ void PORT_MS_ABI port_vk_apply_antialiasing(int x0, int y0, int x1, int y1)
                     commit_pass(cas_dst);
             }
         }
+    }
+
+    if (aa_ready) {
+        // sharpening may have taken dst as the target's backing
+        s_gpu_image *aa_dst = g_aa_scratch.image;
+        bool ok = false;
+#if defined(HALO3_NATIVE_METAL)
+        if (using_native_metal())
+            ok = metal_cmd_antialias(g_gpu, target->image, aa_dst, 0, weights, ring_buffer(), aa_offset, (uint32_t)rw,
+                                     (uint32_t)rh) != 0;
+        else
+#endif
+        if (aa_mode == 1u)
+            ok = gpu_fp_fxaa(g_vk, target->image, aa_dst, ring_buffer(), aa_offset, (uint32_t)rw, (uint32_t)rh);
+        else if (aa_mode == 2u)
+            ok = gpu_fp_smaa_blend(g_vk, target->image, weights, aa_dst, ring_buffer(), aa_offset, (uint32_t)rw,
+                                   (uint32_t)rh);
+        if (ok)
+            commit_pass(aa_dst);
     }
 }
 
@@ -20478,17 +21228,21 @@ void PORT_MS_ABI port_vk_draw_ao_shadow(const s_port_vk_draw *draw, const float 
         memcpy(ub, c.params, 32u * sizeof(float));
         ub[32] = 1.0f / ss_f;
         ub[33] = ss_f;
-        ub[34] = g_shadows.pixel_float != 0 ? g_shadows.pixel_float[4u * 108u] : 0.0f;
-        ub[35] = g_shadows.pixel_float != 0 ? g_shadows.pixel_float[4u * 108u + 1u] : 0.0f;
+        // The menus are drawn in strips (c108.xy: the strip's corner, guest pixels), but the resolved depth holds the
+        // whole screen: both passes work in its pixels, and pass 2 adds the corner to its strip-relative position.
+        ub[34] = g_shadows.pixel_float != 0 ? g_shadows.pixel_float[4u * 108u] * ss_f : 0.0f;
+        ub[35] = g_shadows.pixel_float != 0 ? g_shadows.pixel_float[4u * 108u + 1u] * ss_f : 0.0f;
+        ub[8] = ub[35];
+        ub[9] = ub[35] + (float)g_bound_color[0]->host_height - 1.0f;
         ub[36] = (float)(depth_desc.width - 1u);
         ub[37] = (float)(depth_desc.height - 1u);
         auto clamp_to = [](float v, float hi) { return v < 0.0f ? 0.0f : (v > hi ? hi : v); };
         // The player's window (ub[0..3], guest pixels) in pixels of the depth image: the pass neither reads nor
         // shades outside it, so one split-screen player's picture never shades another's.
-        ub[4] = clamp_to((c.params[0] - ub[34]) * ss_f, ub[36]);
-        ub[5] = clamp_to((c.params[1] - ub[35]) * ss_f, ub[37]);
-        ub[6] = clamp_to((c.params[2] - ub[34]) * ss_f - 1.0f, ub[36]);
-        ub[7] = clamp_to((c.params[3] - ub[35]) * ss_f - 1.0f, ub[37]);
+        ub[4] = clamp_to(c.params[0] * ss_f, ub[36]);
+        ub[5] = clamp_to(c.params[1] * ss_f, ub[37]);
+        ub[6] = clamp_to(c.params[2] * ss_f - 1.0f, ub[36]);
+        ub[7] = clamp_to(c.params[3] * ss_f - 1.0f, ub[37]);
         ub[38] = (float)half_w;
         ub[39] = (float)half_h;
 

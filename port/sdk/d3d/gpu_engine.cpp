@@ -23,6 +23,11 @@ extern "C" void PORT_MS_ABI port_renderer_apply_antialiasing(int x0, int y0, int
     port_vk_apply_antialiasing(x0, y0, x1, y1);
 }
 
+extern "C" void PORT_MS_ABI port_renderer_texture_keep_relief(const void *texture, unsigned keep)
+{
+    port_vk_texture_keep_relief(texture, keep);
+}
+
 extern "C" void PORT_MS_ABI port_renderer_memory_streamed(const void *base, unsigned bytes)
 {
     port_vk_memory_streamed(base, bytes);

@@ -29,6 +29,14 @@ SHADERS = {
         ("k_pcss_shadow_vs", "pcss_shadow.hlsl", "vs_6_0", "vs_main", [], "k_pcss_shadow_vs"),
         ("k_pcss_shadow_ps", "pcss_shadow.hlsl", "ps_6_0", "ps_main", [], "k_pcss_shadow_ps"),
     ]),
+    "aa": ("aa_post.hlsl", [
+        ("k_aa_fxaa_f16", "aa_post.hlsl", "cs_6_0", "main", ["AA_PASS_FXAA"], None),
+        ("k_aa_fxaa_u8", "aa_post.hlsl", "cs_6_0", "main", ["AA_PASS_FXAA", 'AA_DST_FORMAT="rgba8"'], None),
+        ("k_aa_smaa_edge", "aa_post.hlsl", "cs_6_0", "main", ["AA_PASS_SMAA_EDGE"], None),
+        ("k_aa_smaa_weight", "aa_post.hlsl", "cs_6_0", "main", ["AA_PASS_SMAA_WEIGHT"], None),
+        ("k_aa_smaa_blend_f16", "aa_post.hlsl", "cs_6_0", "main", ["AA_PASS_SMAA_BLEND"], None),
+        ("k_aa_smaa_blend_u8", "aa_post.hlsl", "cs_6_0", "main", ["AA_PASS_SMAA_BLEND", 'AA_DST_FORMAT="rgba8"'], None),
+    ]),
     "cas_post": ("cas_post.hlsl", [
         ("k_cas_f16", "cas_post.hlsl", "cs_6_0", "main", [], "k_cas"),
         ("k_cas_u8", "cas_post.hlsl", "cs_6_0", "main", ["CAS_DST_U8"], None),
@@ -69,7 +77,7 @@ def build(stem, tmp):
         opt = os.path.join(tmp, name + ".spv")
         # AO uses discard after its derivatives. Target 1.2 so DXC emits
         # OpKill even on devices without shaderDemoteToHelperInvocation.
-        target = "vulkan1.2" if stem == "deferred_ao_shadow" else "vulkan1.3"
+        target = {"deferred_ao_shadow": "vulkan1.2", "aa": "vulkan1.1"}.get(stem, "vulkan1.3")
         run(["dxc", "-spirv", "-T", profile, "-E", entry, "-fspv-target-env=" + target, "-O3", "-WX", "-I", D3D] + dflags +
             [src, "-Fo", raw])
         run(["spirv-opt", "-O", raw, "-o", opt])
@@ -82,6 +90,8 @@ def build(stem, tmp):
             with open(out, "rb") as f:
                 dxil += ["static const uint8_t %s_dxil[] = {" % dxil_name, words(f.read(), "dxil"), "};", ""]
     for suffix, lines in (("_spirv.h", spirv), ("_dxil.h", dxil)):
+        if suffix == "_dxil.h" and not any(entry[5] for entry in entries):
+            continue  # anti-aliasing is for Vulkan (and Metal) only
         with open(os.path.join(D3D, stem + suffix), "w", newline="\n") as f:
             f.write("\n".join(lines).rstrip("\n") + "\n")
     print("built", stem)

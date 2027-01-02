@@ -2,7 +2,7 @@
 #define RENDER_RENDER_QUALITY_SETTINGS_H
 
 // PC: the opt-in graphics settings the renderer reads (Start Menu > Settings > Graphics).
-// Halo 3's own behaviour (0) is the default of each and all the Xbox 360 build ever sees.
+// The Xbox 360 build always uses the original values.
 
 enum e_port_shadow_quality {
     _port_shadow_quality_original = 0,
@@ -18,9 +18,15 @@ enum e_port_ambient_occlusion {
 
 #if !defined(_XBOX) || defined(__clang__)
 extern "C" {
+float __cdecl port_config_draw_distance(void);
 unsigned int __cdecl port_config_shadow_quality(void);
 unsigned int __cdecl port_config_ambient_occlusion(void);
 unsigned int __cdecl port_config_reflections(void);
+}
+
+static inline float render_quality_draw_distance(void)
+{
+    return port_config_draw_distance();
 }
 
 static inline unsigned int render_quality_shadow_mode(void)
@@ -39,6 +45,7 @@ static inline unsigned int render_quality_reflection_size(void)
     return port_config_reflections();
 }
 #else
+static inline float render_quality_draw_distance(void) { return 1.0f; }
 static inline unsigned int render_quality_shadow_mode(void) { return _port_shadow_quality_original; }
 static inline unsigned int render_quality_ambient_occlusion(void) { return _port_ambient_occlusion_off; }
 static inline unsigned int render_quality_reflection_size(void) { return 0; }

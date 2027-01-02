@@ -86,10 +86,16 @@ void saved_game_files_wait_for_async_autosave(int) {}
 void saved_game_files_delete_campaign_session_saved_game_state(const game_options *) { ++deletes; }
 void game_state_call_before_save_procs(int) { ++locks; }
 void game_state_call_after_save_procs(int) { --locks; }
-void game_state_call_before_load_procs(long) {}
+void game_state_call_before_load_procs(long flags) {
+    // Resume rebuilds the players; the host must have dropped the mission's own objects by then.
+    if (flags & FLAG(_rebuild_players_bit)) assert(reloading && actor_checkpoint == -1);
+}
 void restricted_region_handle_gamestate_load() {}
 void game_state_call_after_load_procs(long) { ++restores; }
-void game_state_save() { cache = live; }
+void game_state_save() {
+    assert(reloading && actor_checkpoint == -1);
+    cache = live;
+}
 auto game_state_current_header() { return &live; }
 bool game_state_header_valid(game_state_header *) { return fault != incompatible; }
 bool game_state_header_matches_current_network_session_settings(const game_state_header *) { return fault != mismatch; }
@@ -161,6 +167,8 @@ void start(Fault problem, bool slot) {
     fault = problem;
     lend_slot = slot;
     menus = notices = writes = deletes = restores = releases = locks = finishes = 0;
+    actor_checkpoint = 0;
+    reloading = false;
 }
 
 void quit() {
@@ -195,6 +203,7 @@ int main() {
                 process_map_change();
                 assert(main_game_globals.map_change_pending && !g_resume_menu_pending);
                 assert(menus == 1 && notices == 1 && !restores && live.checkpoint == 0);
+                assert(!reloading && actor_checkpoint == live.checkpoint);
                 assert(!game_state_should_autosave_checkpoint() && !g_game_state_checkpoint_autosave_armed);
                 game_state_delete_campaign_session_autosave(&game.options);
                 quit();
@@ -213,6 +222,7 @@ int main() {
         process_map_change();
         assert(!main_game_globals.map_change_pending && !g_resume_menu_pending);
         assert(game_state_globals.loaded_from_persistent_storage && live.checkpoint == 1 && !menus);
+        assert(!reloading && actor_checkpoint == live.checkpoint);
         assert(game_state_should_autosave_checkpoint() && releases == slot);
         cache = {2, 2};
         live.checkpoint = 3;

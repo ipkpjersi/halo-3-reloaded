@@ -9,24 +9,28 @@ import zlib
 from pipeline_seed import build, fnv
 
 
-def capture(directory, name, extra=False, version=3):
+def capture(directory, name, extra=False, version=3, abi=5):
     # Inserting an unrelated shader moves both table indices and module IDs.
     shaders = [(21, 0, 0), (42, 1, 4)]
     if extra:
         shaders.insert(0, (7, 1, 4))
     count = len(shaders)
     table = bytearray()
-    mapping = bytearray(struct.pack("<6I", version, 5, count, count, 0, 0))
+    mapping = bytearray(struct.pack("<6I", version, abi, count, count, 0, 0))
     for i, (identity, stage, model) in enumerate(shaders):
         table.extend(struct.pack("<IIIBBBBIIIII24x", identity, 1, i, stage, model, 0, 0, 0, 0, 0, 4, 0))
         mapping.extend(struct.pack("<7I", i, stage, model, 0, 0, 0, 4) + b"test\0")
     extension = struct.pack("<4sII", b"DXIL", 0xffffffff, 0xffffffff) if version == 4 else b""
+    if abi == 6:
+        extension = bytes(24)
     size = 104 + len(extension)
     header = [0] * 26
-    header[:9] = [0x50533348, version, size, size + len(table) + 5, 5, count, 0, count, size]
+    header[:9] = [0x50533348, version, size, size + len(table) + 5, abi, count, 0, count, size]
     header[17:19] = [5, size + len(table)]
     table.extend(b"test\0")
     header[20:22] = [header[3], zlib.crc32(table)]
+    if abi == 6:
+        mapping[24:24] = struct.pack("<I", header[21])
     pack, keys = directory / (name + ".pack.tmp"), directory / (name + ".keys")
     pack.write_bytes(struct.pack("<26I", *header) + extension + table)
     # The same geometry helper and no-pixel-shader variant on the two packs.
@@ -37,6 +41,19 @@ def capture(directory, name, extra=False, version=3):
 
 
 class PipelineSeedTest(unittest.TestCase):
+    def test_android_pack_signature_includes_table_crc(self):
+        with TemporaryDirectory() as tmp:
+            base = capture(Path(tmp), "base")
+            android = capture(Path(tmp), "android", abi=6)
+            self.assertEqual(build([android]), build([base]))
+            pack, keys = android
+            raw = bytearray(pack.read_bytes())
+            raw[128 + 14] ^= 1  # not part of the module mapping
+            struct.pack_into("<I", raw, 84, zlib.crc32(raw[128:]))
+            pack.write_bytes(raw)
+            with self.assertRaisesRegex(ValueError, "requires pack"):
+                build([(pack, keys)])
+
     def test_dxil_and_vulkan_share_portable_entries_but_not_pack_indices(self):
         with TemporaryDirectory() as tmp:
             vk = capture(Path(tmp), "vk")

@@ -4,6 +4,8 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <Foundation/Foundation.h>
 #include "metal_internal.h"
+#include "metal_pass_trace.h"
+#include "metal_support.h"
 #include "../../shaders/shader_pack.h"
 #include <memory>
 #include <new>
@@ -122,7 +124,7 @@ id<MTLBlitCommandEncoder> metal_blit_encoder(MetalBackend &b)
         return nil;
     if (b.blit_encoder == nil) {
         metal_end_encoders(b);
-        b.blit_encoder = [b.command_buffer blitCommandEncoder];
+        b.blit_encoder = metal_new_blit_encoder(b);
     }
     return b.blit_encoder;
 }
@@ -133,7 +135,7 @@ id<MTLComputeCommandEncoder> metal_compute_encoder(MetalBackend &b)
         return nil;
     if (b.compute_encoder == nil) {
         metal_end_encoders(b);
-        b.compute_encoder = [b.command_buffer computeCommandEncoder];
+        b.compute_encoder = metal_new_compute_encoder(b);
     }
     return b.compute_encoder;
 }
@@ -149,9 +151,10 @@ id<MTLBlitCommandEncoder> metal_upload_blit_encoder(MetalBackend &b)
         if (b.upload_command_buffer == nil)
             return nil;
         b.upload_command_buffer.label = @"halo3 uploads";
-        b.upload_encoder = [b.upload_command_buffer blitCommandEncoder];
+        b.upload_encoder = metal_new_upload_encoder(b);
     }
     __atomic_fetch_add(&b.stats.deferred_uploads, 1u, __ATOMIC_RELAXED);
+    metal_note_upload(b);
     return b.upload_encoder;
 }
 
@@ -296,7 +299,10 @@ static bool ring_alloc(MetalBackend &b, MetalRing &r, size_t size, size_t alignm
                 out->buffer = chunk;
                 out->offset = start;
                 out->cpu = (uint8_t *)chunk.contents + start;
-                out->gpu_address = chunk.gpuAddress + start;
+                if (@available(macOS 13.0, *))
+                    out->gpu_address = chunk.gpuAddress + start;
+                else
+                    return false;
                 return true;
             }
             r.current++;
@@ -639,6 +645,7 @@ void op_destroy(s_gpu_backend *gpu)
         [last commit];
         dispatch_semaphore_wait(drained, dispatch_time(DISPATCH_TIME_NOW, (int64_t)k_metal_wait_timeout_ms * (int64_t)NSEC_PER_MSEC));
     }
+    delete b->pass_trace;
     metal_present_shutdown(*b);
     metal_commands_shutdown(*b);
     metal_pipeline_shutdown(*b);
@@ -743,6 +750,7 @@ gpu_result op_frame_begin(s_gpu_backend *gpu)
     frame.serial = ++b.frame_serial;
     b.pipeline_wait_ns = 0;
     frame.failed.store(0, std::memory_order_relaxed);
+    b.pass_trace = metal_pass_trace_begin(b, frame.serial, b.frames[(slot + b.frame_count - 1) % b.frame_count].submitted);
     b.drawable_presented = 0;
     b.recording = 1;
     // CPU timings
@@ -813,6 +821,8 @@ gpu_result op_frame_end(s_gpu_backend *gpu, uint32_t wait)
     [commands encodeSignalEvent:b.frame_event value:serial];
     MetalBackend *backend = &b;
     MetalFrameHistory *history = b.history;
+    MetalPassTrace *pass_trace = b.pass_trace;
+    b.pass_trace = nullptr;
     [commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
         // The GPU can overlap adjacent command buffers. Count the union of their time spans,
         // excluding both the CPU wait for a drawable and any double-counted overlap.
@@ -849,6 +859,13 @@ gpu_result op_frame_end(s_gpu_backend *gpu, uint32_t wait)
             MetalFrameRecord &r = history->at(serial);
             if (r.serial == serial)
                 r.gpu_ms.store(gpu_ms, std::memory_order_relaxed);
+        }
+        if (pass_trace) {
+            NSMutableArray<id<MTLCommandBuffer>> *parts = [NSMutableArray array];
+            for (id<MTLCommandBuffer> part : { scene_uploads, scene, uploads, done })
+                if (part != nil)
+                    [parts addObject:part];
+            metal_pass_trace_finish(*backend, pass_trace, parts, ms);
         }
         // last: what was retired up to this frame may be released from now on (the uploads were committed first)
         note_completed(*backend, serial);
@@ -1081,6 +1098,7 @@ void report_missing_ops(const MetalBackend &b, const s_gpu_backend_ops &ops)
         "cmd_dispatch_ao_raw", "cmd_cas", "occlusion_begin", "occlusion_end", "occlusion_result",
         "surface_create", "surface_destroy", "swapchain_create", "swapchain_destroy", "swapchain_acquire",
         "cmd_blit_to_swapchain", "swapchain_present",
+        "cmd_xenos_vertex_input", "loads_color_inside_pass", "cmd_begin_rendering_with_load",
     };
     static_assert(sizeof(k_names) / sizeof(k_names[0]) == sizeof(s_gpu_backend_ops) / sizeof(void *),
                   "a name per op of s_gpu_backend_ops");
@@ -1113,8 +1131,7 @@ extern "C" gpu_result metal_gpu_backend_create(const s_gpu_backend_create_info *
     }
     // Argument buffers tier 2 hold the Xenos bind groups (128 images + 192 samplers), Metal 3 gives gpuAddress /
     // gpuResourceID, unified memory makes every buffer shared.
-    if (![b.device supportsFamily:MTLGPUFamilyMetal3] || !b.device.hasUnifiedMemory ||
-        b.device.argumentBuffersSupport < MTLArgumentBuffersTier2) {
+    if (!metal_device_supported(b.device)) {
         metal_log(b, "metal: %s lacks Metal 3, unified memory or argument buffers tier 2", b.device.name.UTF8String);
         return k_gpu_unsupported;
     }
@@ -1144,6 +1161,7 @@ extern "C" gpu_result metal_gpu_backend_create(const s_gpu_backend_create_info *
     const char *stats = getenv("HALO3_METAL_STATS");
     b.stats_log = stats != nullptr && stats[0] != '\0' && stats[0] != '0' ? 1u : 0u;
     b.history = history_create(b, b.stats_log != 0);
+    b.pass_trace_period = metal_pass_trace_period(b);
     b.pacing = 1;
     const char *early = getenv("HALO3_METAL_EARLY_SUBMIT");
     b.early_submit = early && !strcmp(early, "1");

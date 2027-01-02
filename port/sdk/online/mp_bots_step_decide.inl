@@ -355,7 +355,7 @@ void s_bot_now::look_again(s_choice &c, int why, s_offer *o, int n, const s_plan
         }
         if (possible)
             break;
-        w.worth = -1e6f; // (nowhere to do it from)
+        w.worth = k_choice_unavailable; // (nowhere to do it from)
     }
     if (record) {
         for (int i = 0; i < n && record->candidate_count < 13; i++)

@@ -550,6 +550,23 @@ static __forceinline void c_gui_bitmap_widget_offset_bounds(unsigned long remain
 
 extern "C" void *port_get_slopbox_live_logo_texture(void);
 
+#if !defined(_XBOX) || defined(__clang__)
+// Repeat just the panel's edge texel to the window edge. The quad draw changes
+// its vertices in place, so take the two corners before drawing the panel.
+static void draw_panel_edge(const rasterizer_dynamic_screen_geometry_parameters *parameters,
+                            const rasterizer_vertex_screen *panel, bool bottom, float y, bool flipped, float inset)
+{
+    rasterizer_vertex_screen left = panel[bottom ? 3 : 0];
+    rasterizer_vertex_screen right = panel[bottom ? 2 : 1];
+    // The screen's vertical axis runs along U for a transposed sprite.
+    (flipped ? left.u : left.v) += inset;
+    (flipped ? right.u : right.v) += inset;
+    rasterizer_vertex_screen strip[4] = { left, right, right, left };
+    strip[bottom ? 3 : 0].y = strip[bottom ? 2 : 1].y = y;
+    rasterizer_psuedo_dynamic_screen_quad_draw(parameters, strip);
+}
+#endif
+
 // @address 0x500d18 render_bitmap
 extern "C" void render_bitmap(const s_gui_bitmap_widget_render_data *render_data, const rectangle2d *window_bounds)
 {
@@ -571,12 +588,13 @@ extern "C" void render_bitmap(const s_gui_bitmap_widget_render_data *render_data
         // panes sliding in from off-canvas stay hidden in the wings, as off the edge of a 16:9 TV.
         const port_cui_canvas canvas(*window_bounds);
         bool full_bleed = false;
+        bool pad_top = false, pad_bottom = false;
+        const float tol = 12.0f * canvas.scale;
         {
             const float win_w = (float)(window_bounds->x1 - window_bounds->x0);
             const float win_h = (float)(window_bounds->y1 - window_bounds->y0);
             const float canvas_y0 = canvas.top;
             const float canvas_y1 = canvas.top + canvas.height;
-            const float tol = 12.0f * canvas.scale;
             const real_point2d *p = effective_bounds.vertex;
             const bool axis_aligned =
                 fabsf(p[0].y - p[2].y) < 2.0f && fabsf(p[1].y - p[3].y) < 2.0f &&
@@ -759,6 +777,20 @@ extern "C" void render_bitmap(const s_gui_bitmap_widget_render_data *render_data
                 }
             }
             flipped = bitmap ? TEST_BIT(bitmap->flags, _bitmap_flipped_axes_bit) : false;
+#if !defined(_XBOX) || defined(__clang__)
+            // On taller displays stretching the panel moves its baked-in dividers away from the text.
+            // Only undo vertical snapping for ordinary panels in a full window. Backdrops, split-screen
+            // windows and the Mythic menu's separately scaled channel keep their existing layout.
+            if (bitmap && !(render_data->flags & (k_mythic_channel | k_extended_palette)) &&
+                display_width * 9 < display_height * 16 && width < canvas.width - tol &&
+                window_bounds->x1 - window_bounds->x0 == display_width &&
+                window_bounds->y1 - window_bounds->y0 == display_height)
+            {
+                pad_top = effective_bounds.vertex[0].y < render_data->projected_bounds.vertex[0].y;
+                pad_bottom = effective_bounds.vertex[1].y > render_data->projected_bounds.vertex[1].y;
+                effective_bounds = render_data->projected_bounds;
+            }
+#endif
             // TU2 (12070): see c_gui_bitmap_widget::assemble_render_data.
             if (TEST_BIT(render_data->flags, s_gui_widget_render_data::_render_as_au2_playlist_rating))
                 shader_index = c_rasterizer_globals::_shader_hack_au2_playlist_rating;
@@ -819,6 +851,17 @@ extern "C" void render_bitmap(const s_gui_bitmap_widget_render_data *render_data
             // Blur generation above uses the full render target. Only its
             // compositing quad (also used for model previews) is a CUI draw.
             port_cui_widget_scissor scissor(*window_bounds, canvas, full_bleed);
+            if (pad_top || pad_bottom)
+            {
+                // Sample half a texel inside the sprite to avoid bleeding from its neighbours.
+                const float texels = (float)(flipped ? bitmap->width : bitmap->height);
+                const bool reversed = flipped ? u1 < u0 : texture_bottom < texture_top;
+                const float inset = (reversed ? -0.5f : 0.5f) / (texels > 0.0f ? texels : 1.0f);
+                if (pad_top)
+                    draw_panel_edge(&parameters, vertices, false, window_bounds->y0 * scale.j, flipped, inset);
+                if (pad_bottom)
+                    draw_panel_edge(&parameters, vertices, true, window_bounds->y1 * scale.j, flipped, -inset);
+            }
             // The draw converts its vertices to clip space in place.
             const float x = vertices[0].x, y = vertices[0].y;
             if ((render_data->flags & k_mythic_channel) && bitmap)

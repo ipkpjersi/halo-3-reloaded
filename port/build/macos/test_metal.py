@@ -1,10 +1,12 @@
-"""Exercise the Metal test runner without a Mac SDK, a disc or a GPU."""
+"""Metal runner unit tests and an opt-in cold start on a prepared Mac."""
 import contextlib
 import io
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -109,6 +111,42 @@ class MetalTest(unittest.TestCase):
         frames.write_text("frame,presented\n1,0\n", encoding="utf-8")
         with self.assertRaises(ValueError):
             runner.verify(log, frames)
+
+
+@unittest.skipUnless(os.environ.get("HALO3_TEST_MENU_STARTUP") == "1", "requires metal_test.py prepare")
+class MetalMenuStartupTest(unittest.TestCase):
+    def test_cold_menu_draws(self):
+        # Force new shader compilations without clearing the system or player caches.
+        env = runner.environment()
+        for name in ("HALO3_SKIP_INTRO", "HALO3_METAL_PRECOMPILED", "HALO3_METAL_SEED"):
+            env.pop(name, None)
+        env["HALO3_DISC"] = (runner.TEST / "disc-path").read_text().strip()
+        with tempfile.TemporaryDirectory(dir=runner.TEST) as tmp:
+            log = Path(tmp) / "game.log"
+            env.update(HALO3_METAL_CACHE_DIR=tmp, HALO3_METAL_SHADER_SALT=Path(tmp).name,
+                       HALO3_WINDOW="0", HALO3_HEADLESS="1", HALO3_VULKAN="1", HALO3_FPS="60",
+                       HALO3_AUDIO_BACKEND="null", HALO3_FRAME_STATS="30", HALO3_BINK_TRACE="1",
+                       HALO3_INPUT_SCRIPT="6000:space:200")
+            # The first group after the movie may contain only its last swap.
+            pattern = r"pipeline creations and waits on the draw thread: (\d+) \(([\d.]+) ms,"
+            with log.open("wb") as out, subprocess.Popen(
+                    ["bash", runner.HERE / "run.sh", "--arm64-metal"], cwd=runner.ROOT, env=env,
+                    stdout=out, stderr=subprocess.STDOUT) as game:
+                try:
+                    deadline = time.monotonic() + 45
+                    while time.monotonic() < deadline:
+                        text = log.read_text(errors="replace")
+                        groups = re.findall(pattern, text.partition("bink: close")[2])
+                        if len(groups) >= 2 or game.poll() is not None:
+                            break
+                        time.sleep(0.1)
+                    self.assertIn("metal: up on ", text, text[-1000:])
+                    self.assertGreaterEqual(len(groups), 2, text[-1000:])
+                    self.assertGreater(sum(int(n) for n, _ in groups[:2]), 0, "no menu pipelines")
+                    self.assertLess(sum(float(ms) for _, ms in groups[:2]), 500, "menu blocked on compilation")
+                finally:
+                    if game.poll() is None:
+                        game.terminate()
 
 
 if __name__ == "__main__":

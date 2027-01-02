@@ -303,6 +303,7 @@ enum e_gpu_window_system {
     k_gpu_window_system_headless = 4, /* a swapchain with no window (testing) */
     k_gpu_window_system_wayland = 5,
     k_gpu_window_system_metal = 6,    /* VK_EXT_metal_surface (macOS: window = CAMetalLayer *) */
+    k_gpu_window_system_android = 7,  /* VK_KHR_android_surface */
 };
 
 struct s_gpu_backend_create_info {
@@ -619,6 +620,18 @@ enum e_gpu_clear_flags {
     k_gpu_discard_color = 8, // upcoming draw replaces every sample in the selected attachment
 };
 
+enum e_gpu_color_load {
+    k_gpu_color_load_copy,
+    k_gpu_color_load_pwl_decode,
+    k_gpu_color_load_pwl_encode,
+};
+
+struct s_gpu_color_load {
+    s_gpu_image *source;
+    uint32_t slot;
+    uint32_t mode;
+};
+
 struct s_gpu_clear {
     uint32_t flags;            /* e_gpu_clear_flags; attachments not cleared are loaded */
     uint32_t color_mask;       /* the color attachments k_gpu_clear_color clears (bit i: attachment i; D3DCLEAR_TARGET0..3) */
@@ -649,6 +662,7 @@ struct s_gpu_copy_rect {
 
 /* ---- the operations ---- */
 
+struct xe_vertex_fetch;
 struct s_gpu_backend_ops {
     /* backend */
     void (*destroy)(s_gpu_backend *gpu);
@@ -835,6 +849,14 @@ struct s_gpu_backend_ops {
     gpu_result (*swapchain_acquire)(s_gpu_backend *gpu, uint32_t *out_image_index);
     void (*cmd_blit_to_swapchain)(s_gpu_backend *gpu, s_gpu_render_target *target);
     gpu_result (*swapchain_present)(s_gpu_backend *gpu);
+    /* Optional hooks stay at the tail so positional backend tables keep their existing order. */
+    void (*cmd_xenos_vertex_input)(s_gpu_backend *gpu, const struct xe_vertex_fetch *fetch, uint32_t generation,
+                                   s_gpu_buffer *const *streams);
+    uint32_t (*loads_color_inside_pass)(s_gpu_backend *gpu, s_gpu_image *const *colors, uint32_t color_count,
+                                        s_gpu_image *depth, const struct s_gpu_color_load *load);
+    void (*cmd_begin_rendering_with_load)(s_gpu_backend *gpu, s_gpu_image *const *colors, uint32_t color_count,
+                                          s_gpu_image *depth, const struct s_gpu_clear *clear,
+                                          const struct s_gpu_color_load *load);
 };
 
 /* A backend: its operations and capabilities, followed by its own state (each backend's object begins with this). */
@@ -894,6 +916,7 @@ int metal_shader_archive_matches(uint32_t table_crc);
 struct s_gpu_fp_memexport_range;
 void metal_dispatch_memexport(s_gpu_backend *gpu, uint32_t groups,
                               const struct s_gpu_fp_memexport_range *ranges, uint32_t count);
+/* FXAA without weights; SMAA's edges and weights with edges and no destination; its blend with weights alone. */
 uint32_t metal_cmd_antialias(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination,
                               s_gpu_image *edges, s_gpu_image *weights, s_gpu_buffer *params,
                               uint32_t offset, uint32_t width, uint32_t height);
@@ -1169,6 +1192,16 @@ GPU_INLINE const void *gpu_render_target_read(s_gpu_backend *gpu, s_gpu_render_t
 GPU_INLINE void gpu_cmd_begin_rendering(s_gpu_backend *gpu, s_gpu_image *const *colors, uint32_t color_count,
                                         s_gpu_image *depth, const struct s_gpu_clear *clear)
 { gpu->ops->cmd_begin_rendering(gpu, colors, color_count, depth, clear); }
+GPU_INLINE uint32_t gpu_loads_color_inside_pass(s_gpu_backend *gpu, s_gpu_image *const *colors, uint32_t color_count,
+                                                s_gpu_image *depth, const struct s_gpu_color_load *load)
+{
+    return gpu->ops->loads_color_inside_pass && gpu->ops->cmd_begin_rendering_with_load
+        ? gpu->ops->loads_color_inside_pass(gpu, colors, color_count, depth, load) : 0;
+}
+GPU_INLINE void gpu_cmd_begin_rendering_with_load(s_gpu_backend *gpu, s_gpu_image *const *colors, uint32_t color_count,
+                                                  s_gpu_image *depth, const struct s_gpu_clear *clear,
+                                                  const struct s_gpu_color_load *load)
+{ gpu->ops->cmd_begin_rendering_with_load(gpu, colors, color_count, depth, clear, load); }
 GPU_INLINE void gpu_cmd_end_rendering(s_gpu_backend *gpu) { gpu->ops->cmd_end_rendering(gpu); }
 GPU_INLINE void gpu_cmd_clear_attachments(s_gpu_backend *gpu, const struct s_gpu_clear *clear, const int32_t *rects,
                                           uint32_t rect_count)
@@ -1223,6 +1256,9 @@ GPU_INLINE void gpu_cmd_bind_index_buffer(s_gpu_backend *gpu, const s_gpu_buffer
 GPU_INLINE void gpu_cmd_xenos_bind_memory(s_gpu_backend *gpu, const s_gpu_pipeline *pipeline,
                                           s_gpu_buffer *const *streams, s_gpu_buffer *const *exports)
 { gpu->ops->cmd_xenos_bind_memory(gpu, pipeline, streams, exports); }
+GPU_INLINE void gpu_cmd_xenos_vertex_input(s_gpu_backend *gpu, const struct xe_vertex_fetch *fetch, uint32_t generation,
+                                           s_gpu_buffer *const *streams)
+{ if (gpu->ops->cmd_xenos_vertex_input) gpu->ops->cmd_xenos_vertex_input(gpu, fetch, generation, streams); }
 GPU_INLINE void gpu_cmd_draw(s_gpu_backend *gpu, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex,
                              uint32_t first_instance)
 { gpu->ops->cmd_draw(gpu, vertex_count, instance_count, first_vertex, first_instance); }

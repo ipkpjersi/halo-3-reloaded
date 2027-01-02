@@ -37,10 +37,18 @@ extern double fabs(double x);
 
 // The game can be launched directly, including from network shares on Windows.
 static const uint8_t conduit[] = {
+#if defined(__ANDROID__)
+#include "fonts/halo3.otf.inc"
+#else
 #embed "../../data/fonts/halo3.otf"
+#endif
 };
 static const uint8_t tvnord[] = {
+#if defined(__ANDROID__)
+#include "fonts/halo3_tvnord.otf.inc"
+#else
 #embed "../../data/fonts/halo3_tvnord.otf"
+#endif
 };
 
 static struct {

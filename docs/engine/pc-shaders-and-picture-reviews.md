@@ -8,21 +8,23 @@ These notes cover files this project added; the original engine is described on 
 
 ### Smoothing jagged edges (Anti-Aliasing)
 
-**Understood** · [`perceptual_luma`](../../port/sdk/d3d/aa_post.hlsl#L18), [`k_aa_fxaa_f16_spirv`](../../port/sdk/d3d/aa_spirv.h#L5)
+**Understood** · [`perceptual_luma`](../../port/sdk/d3d/aa_post.hlsl#L20), [`k_aa_fxaa_f16_spirv`](../../port/sdk/d3d/aa_spirv.h#L5)
 
 Slanted edges of 3D objects look like small stairs. This code looks for such stairs in the finished 3D picture and blends the pixels along them. It runs before the HUD and text are drawn, so those stay sharp.
 
-There are two choices. FXAA is one quick pass. SMAA takes three: find the edges, work out how much of each pixel they cover, then blend with the neighbors. It follows an edge up to 16 pixels each way.
+There are two choices. FXAA is one quick pass. SMAA takes three: find the edges, work out how much of each pixel they cover, then blend with the neighbors. It follows an edge up to 16 pixels each way. Square corners are kept, and the steps of slanted edges are smoothed.
+
+The finished picture is kept 32 times as bright as it will be shown. Both choices take that off before they look for edges, as they measure against plain white. They blend by how bright the pixels look, not by how much light they give, so the steps between a bright and a dark surface fade evenly.
 
 It is off by default and works only with the Vulkan renderer, and not on older cards that need the special shader version for them. Elsewhere the setting changes nothing. In split screen, one player's picture never mixes with another's.
 
 ### Sharpening the 3D picture (Image Sharpening)
 
-**Understood** · [`encode_color`](../../port/sdk/d3d/cas_post.hlsl#L33), [`k_cas_f16_spirv`](../../port/sdk/d3d/cas_post_spirv.h#L5), [`k_cas_dxil`](../../port/sdk/d3d/cas_post_dxil.h#L5)
+**Understood** · [`encode_color`](../../port/sdk/d3d/cas_post.hlsl#L34), [`k_cas_f16_spirv`](../../port/sdk/d3d/cas_post_spirv.h#L5), [`k_cas_dxil`](../../port/sdk/d3d/cas_post_dxil.h#L5)
 
 Each pixel is compared with the eight around it, and the difference is made a little stronger. The code holds back where the contrast is already high or the picture is near black or white, so edges do not get bright rims.
 
-It runs after the edge smoothing and before the HUD. Low, Medium and High use a strength of 25, 60 and 95 percent. It is off by default and works with Vulkan and Direct3D 12. Direct3D 11 has no version of it and draws the normal picture.
+It runs before the edge smoothing, as it would bring the smoothed steps back, and before the HUD. SMAA still finds its edges in the picture before sharpening. Low, Medium and High use a strength of 25, 60 and 95 percent. It is off by default and works with Vulkan and Direct3D 12. Direct3D 11 has no version of it and draws the normal picture.
 
 ### Shading corners and contact points (Ambient Occlusion)
 
@@ -66,9 +68,11 @@ The game's own shaders do not know about this. [`vulkan_spirv_patch_reflections`
 
 ### Deeper bumps on surfaces up close (Material Detail)
 
-**Understood** · [`material_detail_endpoint`](../../port/sdk/d3d/material_detail.h#L6)
+**Understood** · [`material_detail_endpoint`](../../port/sdk/d3d/material_detail.h#L6), [`port_material_detail_texture_found`](../../port/probe/extra/material_detail_skin.cpp#L50)
 
 Many surfaces get their small bumps from a texture that says which way each spot faces. With "Enhanced", weak slopes in these textures are made stronger when they are loaded, and steep slopes are left almost alone. Only the four largest versions of a texture are changed, and most of all the largest, so the effect fades with distance.
+
+Faces, hands and hair are left as they are, since deeper bumps made skin look wet and creased. The game has its own way of shading living things, and every texture that a material of that kind uses is skipped. That also covers some aliens and the Flood.
 
 Only two kinds of bump texture are changed, from 128 pixels upward. The setting is "Original" by default and needs a restart.
 
@@ -236,9 +240,11 @@ The console's programs use jumps. PC shaders want tidy "if" and "repeat" blocks.
 
 ### Writing a shader for Vulkan
 
-**Understood** · [`translate_shader`](../../port/tools/xenos_spirv/translate.cpp#L1324), [`T`](../../port/tools/xenos_spirv/translate.h#L10), [`emit_tfetch`](../../port/tools/xenos_spirv/io.cpp#L898), [`type_struct`](../../port/tools/xenos_spirv/spirv.cpp#L65), [`Builder`](../../port/tools/xenos_spirv/spirv.h#L112)
+**Understood** · [`translate_shader`](../../port/tools/xenos_spirv/translate.cpp#L1324), [`T`](../../port/tools/xenos_spirv/translate.h#L10), [`emit_tfetch`](../../port/tools/xenos_spirv/io.cpp#L947), [`type_struct`](../../port/tools/xenos_spirv/spirv.cpp#L65), [`Builder`](../../port/tools/xenos_spirv/spirv.h#L112)
 
 The second half writes the new program, one instruction of the console at a time. The aim is the same result, down to the console's odd rules. For example, on that chip zero times anything is zero, even zero times infinity. A PC gives "not a number" there, which can spoil the picture. The rule is added wherever it can matter.
+
+The console may also name a pixel by the corner where it begins. A PC can round that to the pixel before it. So [`fetch_coords`](../../port/tools/xenos_spirv/io.cpp#L648) aims a tiny step inside the pixel. Without it, every fifth column of the menu's background was a copy of its neighbor on a screen 5120 pixels wide.
 
 [`translate_shader`](../../port/tools/xenos_spirv/translate.cpp#L1324) handles the calculations and jumps. The other files handle inputs and outputs, textures and points, and the exact form in which Vulkan wants a program.
 

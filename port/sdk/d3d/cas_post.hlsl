@@ -1,9 +1,10 @@
 // port/sdk/d3d/cas_post.hlsl: the opt-in Image Sharpening setting (contrast-adaptive sharpening: AMD FidelityFX CAS).
 //
-// Runs on the finished 3D picture, after Halo 3's own post-processing and the Anti-Aliasing setting and before the HUD,
-// menus and text are drawn, so only the scene is sharpened. Sharpening is judged on roughly what the eye sees: the
-// square root of the colour as a share of display white. Halo 3's display target holds linear light times
-// 2^its exponent bias (params.y undoes that); a pixel brighter than white is left as it is.
+// Runs on the finished 3D picture, after Halo 3's own post-processing and before the HUD, menus and text are drawn, so
+// only the scene is sharpened. It also runs before the Anti-Aliasing setting, whose smoothed steps it would bring back.
+// Sharpening is judged on roughly what the eye sees: the square root of the colour as a share of display white. Halo 3's
+// display target holds linear light times 2^its exponent bias (params.y undoes that); a pixel brighter than white is left
+// as it is.
 // Every fetch stays inside rect, so one split-screen player's picture never sharpens against another's.
 //
 // Rebuild cas_post_spirv.h / cas_post_dxil.h with port/tools/helper_shaders.py.

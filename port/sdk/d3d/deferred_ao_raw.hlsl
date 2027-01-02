@@ -28,13 +28,14 @@ XE_VK([[vk::binding(2, 0)]]) cbuffer AoShadowParams : register(b0)
 {
     float4 window_guest;       // the player's window in guest pixels: x0, y0, x1, y1
     float4 window_host;        // the same window in pixels of the depth image, inclusive: x0, y0, x1, y1
-    float4 reserved0;
+    float4 strip_rows;         // the rows of the depth image pass 2 shades now, inclusive: x: first, y: last
     float4 proj_params;        // x: m[0][0], y: m[1][1], z: m[2][0], w: m[2][1]
     float4 proj_z_depth;       // x: m[2][2], y: m[3][2], z: depth.i (-1/m32), w: depth.j (m22*depth.i)
     float4 viewport_transform; // guest pixel -> NDC: x: 2/vw, y: -2/vh, z: -2*x0/vw - 1, w: 2*y0/vh + 1
     float4 reserved1;
     float4 mode_params;        // x: ao_mode (1 medium, 2 high), y: unused, z: guest window width, w: guest window height
-    float4 scale_tile;         // x: guest pixels per host pixel, y: host per guest, z, w: tile offset (0: one tile)
+    float4 scale_tile;         // x: guest pixels per host pixel, y: host per guest, z, w: the drawn strip's corner in
+                               // the depth image (0: the whole screen is drawn)
     float4 target_bounds;      // x: depth image width - 1, y: height - 1, z: half width, w: half height
 };
 
@@ -61,11 +62,12 @@ float linearize_view_z(float z_ndc)
     return (abs(denom) > 1e-7f) ? (1.0f / denom) : -1e5f;
 }
 
-// The view-space position of the centre of host pixel `px` at depth `z_ndc` (view space looks down -z).
+// The view-space position of the centre of host pixel `px` at depth `z_ndc` (view space looks down -z). `px` counts
+// from the corner of the whole screen, as the depth image does, even while the menus are drawn in strips.
 float3 view_position(int2 px, float z_ndc)
 {
     const float z_view = linearize_view_z(z_ndc);
-    const float2 guest_px = (float2(px) + 0.5f) * scale_tile.x + scale_tile.zw;
+    const float2 guest_px = (float2(px) + 0.5f) * scale_tile.x;
     const float2 ndc = guest_px * viewport_transform.xy + viewport_transform.zw;
     return float3(-(ndc.x + proj_params.z) * z_view / proj_params.x, -(ndc.y + proj_params.w) * z_view / proj_params.y,
                   z_view);
@@ -230,6 +232,10 @@ void main(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
     const int2 lo = int2(window_host.xy);
     const int2 hi = int2(window_host.zw);
     const int2 px = int2(tid.xy * 2u);
+    // The menus are drawn in strips, each with its own dispatch: trace only the rows pass 2's 5x5 taps can reach from
+    // the strip being drawn (5 host pixels at most). It reads none of the others.
+    if (px.y < int(strip_rows.x) - 6 || px.y > int(strip_rows.y) + 6)
+        return;
     if (px.x < lo.x || px.x > hi.x || px.y < lo.y || px.y > hi.y)
     {
         ao_out[tid.xy] = AO_VALUE(1.0f, 1e5f, 0.0f);

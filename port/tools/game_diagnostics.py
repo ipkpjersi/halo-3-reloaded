@@ -283,6 +283,10 @@ def symptom(name, values):
         return {1: "simulation_failure", 2: "crossing_failure", 3: "navigation_stall",
                 4: "false_landing", 5: "stuck", 13: "no_route"}.get(a, "failure")
     if name == "GPU_ERROR":
+        if a == 4:
+            return {1: "dx12_pack_missing_or_invalid", 2: "dx12_wrong_shader_format", 3: "dx12_unavailable",
+                    -2: "dx12_startup_out_of_memory", -3: "dx12_startup_device_lost",
+                    -6: "dx12_unsupported"}.get(b, "dx12_startup_failed")
         return "graphics_error"
     if name == "BLOCK":
         return "progress_block"

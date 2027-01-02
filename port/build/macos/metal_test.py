@@ -93,8 +93,6 @@ def check(env):
 
 def prepare(env, requested):
     disc = disc_path(requested)
-    if not shutil.which("spirv-cross"):
-        raise ValueError("Install SPIRV-Cross first with brew install spirv-cross.")
     check(env)
     (TEST / "data").mkdir(parents=True, exist_ok=True)
     (TEST / "cache").mkdir(exist_ok=True)

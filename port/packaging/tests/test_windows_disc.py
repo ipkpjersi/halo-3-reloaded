@@ -140,11 +140,33 @@ class DiscLocation(unittest.TestCase):
         shaders = self.renderer_install()
         config = self.user / "halo3.ini"
         config.write_text("[display]\nrenderer = d3d11\n[other]\nrenderer=auto\n", encoding="utf-8-sig")
-        self.check(self.disc, "--play", "--config", str(config), TEST_RENDERER="d3d11", TEST_DXBC="1")
+        self.check(self.disc, "--play", "--config", str(config), TEST_RENDERER="d3d11", TEST_DXBC="1",
+                   TEST_MANAGED_RENDERER="1")
         stamp = (shaders / "halo3_shaders_dxbc.pack").stat().st_mtime_ns
         self.check(self.disc, "--play", "--config", str(config), "--renderer", "d3d12",
-                   TEST_RENDERER="d3d12", TEST_DXIL="1", TEST_DXBC="1")
+                   TEST_RENDERER="d3d12", TEST_DXIL="1", TEST_DXBC="1", TEST_OVERRIDE="1")
         self.assertEqual(stamp, (shaders / "halo3_shaders_dxbc.pack").stat().st_mtime_ns)
+
+    def test_failed_dxil_is_retried_on_explicit_launch(self):
+        shaders = self.renderer_install()
+        config = self.user / "halo3.ini"
+        config.write_text("[display]\nrenderer = d3d12\n")
+        args = ("--play", "--config", str(config))
+        self.check(self.disc, *args, TEST_RENDERER="d3d12", TEST_DX_FAIL="1")
+        self.assertTrue((shaders / "dxil.txt").read_text().startswith("failed|"))
+        self.check(self.disc, *args, TEST_RENDERER="d3d12", TEST_DXIL="1", TEST_MANAGED_RENDERER="1")
+        self.assertTrue((shaders / "dxil.txt").read_text().startswith("ok|"))
+
+    def test_repair_rejected_dxil_once(self):
+        shaders = self.renderer_install()
+        args = ("--play", "--renderer", "d3d12")
+        self.check(self.disc, *args, TEST_RENDERER="d3d12", TEST_DXIL="1")
+        pack = shaders / "halo3_shaders_dxil.pack"
+        stamp = pack.stat().st_mtime_ns
+        self.check(self.disc, *args, TEST_RENDERER="d3d12", TEST_DXIL="1", TEST_REPAIR_DXIL="1")
+        self.assertGreater(pack.stat().st_mtime_ns, stamp)
+        self.check(self.disc, *args, TEST_RENDERER="d3d12", TEST_REPAIR_DXIL="1", TEST_DX_FAIL="1")
+        self.assertTrue((shaders / "dxil.txt").read_text().startswith("failed|"))
 
     def test_renderer_opengl(self):
         shaders = self.renderer_install()
@@ -178,6 +200,43 @@ class DiscLocation(unittest.TestCase):
         self.renderer_install()
         self.check(self.disc, "--play", TEST_ABI="7")
 
+    def test_repair_clears_only_active_web_cache(self):
+        def populate(root):
+            web = root / "cache1/webcache"
+            web.mkdir(parents=True)
+            (web / "dir_001").write_bytes(b"index")
+            (web / ("1" * 40)).write_bytes(b"playlist")
+            (web.parent / "autosave").write_bytes(b"keep")
+            return web
+
+        installed = populate(self.user)
+        portable = populate(self.disc.parent)
+        with (installed / "dir_001").open("rb"):
+            self.check(self.user, TEST_WEB_CACHE="-1")
+        self.check(self.user, TEST_WEB_CACHE="1")
+        self.assertFalse(installed.exists())
+        self.assertTrue(portable.exists())
+        self.assertEqual((installed.parent / "autosave").read_bytes(), b"keep")
+        self.check(self.user, TEST_WEB_CACHE="0")
+        (self.root / "portable.txt").touch()
+        self.check(self.disc.parent, TEST_WEB_CACHE="1", TEST_CHANGED="1")
+        self.assertFalse(portable.exists())
+        self.assertEqual((portable.parent / "autosave").read_bytes(), b"keep")
+
+    def test_repair_skips_linked_cache(self):
+        outside = self.base / "Outside"
+        (outside / "webcache").mkdir(parents=True)
+        index = outside / "webcache/dir_001"
+        index.write_bytes(b"keep")
+        cache = self.user / "cache1"
+        for link, target in ((cache, outside), (cache / "webcache", outside / "webcache")):
+            link.parent.mkdir(exist_ok=True)
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(target)],
+                           check=True, stdout=subprocess.DEVNULL)
+            self.check(self.user, TEST_WEB_CACHE="-1")
+            self.assertEqual(index.read_bytes(), b"keep")
+            link.rmdir()
+
     def test_installed(self):
         profile = self.user / "profiles" / "player"
         profile.parent.mkdir()
@@ -190,7 +249,11 @@ class DiscLocation(unittest.TestCase):
         # A different extraction must not displace the one chosen by setup.
         shutil.copytree(self.disc, self.user / "disc")
         self.disc.rename(self.disc.with_suffix(".bak"))
+        index = self.user / "cache1/webcache/dir_001"
+        index.parent.mkdir(parents=True)
+        index.write_bytes(b"keep")
         self.check(self.disc, TEST_RECOVER="1")
+        self.assertEqual(index.read_bytes(), b"keep")  # still waiting for the repair disc
         self.check(self.disc, "--play")
         self.assertEqual(profile.read_bytes(), b"keep")
 

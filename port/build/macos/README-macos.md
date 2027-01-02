@@ -1,6 +1,6 @@
 # macOS port
 
-The game requires macOS 14.4 or later. The default x86_64 build runs on Intel Macs and through Rosetta 2 on
+The deployment target is macOS 12 Monterey on both architectures. The default x86_64 build runs on Intel Macs and through Rosetta 2 on
 Apple silicon. Build with `--arm64` to run natively on Apple silicon. The asset tools build for the host architecture.
 
 Status: builds, boots, plays audio (CoreAudio), opens a Cocoa window and renders: the main menu with its 3D background
@@ -18,7 +18,7 @@ Linux and Windows drivers tolerate. Untested: gamepad rumble, voice chat, the on
    To extract a retail ISO from the repo root, run
    `port/tools/build-tool.sh xiso /tmp/halo3-xiso` and
    `/tmp/halo3-xiso extract --progress /path/to/Halo3.iso /path/to/halo3-disc`. Then run
-   `port/build/macos/setup.sh /path/to/halo3-disc` (default.pe + the ABI 6 shader pack).
+   `port/build/macos/setup.sh /path/to/halo3-disc` (default.pe and the MoltenVK shader pack).
 3. `port/build/macos/build.sh` -> `build-pc/macos/halo3`. Incremental builds track compiler dependencies and the
    link fails on unresolved symbols. `CLEAN=1` rebuilds the game and keeps the installed libraries and tools.
 4. Install a `libMoltenVK.dylib` with the matching architecture in `build-pc/macos/lib/`.
@@ -32,29 +32,38 @@ when building and put an architecture-compatible `libfreetype.6.dylib` in `build
 Halo 3 Online HTTPS uses the macOS trust store. Set `HALO3_TLS_CA_FILE` when connecting to a server that requires a
 custom CA certificate.
 
-## Experimental Metal renderer on Apple silicon
+## Choosing a renderer
 
-The Apple silicon app includes [@carrapido's native Metal renderer](https://github.com/summers-aaron/halo-3/pull/121)
-and [tessellated water](https://github.com/summers-aaron/halo-3/pull/125). It requires Metal 3, unified memory
-and tier 2 argument buffers. Normal launches on both Intel and Apple silicon use MoltenVK.
+Click **Play**. On Apple silicon with macOS 13 or later, Metal 3, unified memory and tier 2 argument buffers,
+the app uses native Metal automatically. It translates shaders from your disc and installed DLC on first play.
+The converter is included. Players do not need Homebrew, Python, Xcode or a separate SPIRV-Cross install.
 
-To try Metal, install Python 3 and SPIRV-Cross with Apple silicon Homebrew
-(`brew install python spirv-cross`). Hold **Option** when opening Halo 3 and choose **Play Metal**
-in Game Setup. You can also run `open -a "Halo 3" --args --metal` when the app is closed.
-The first launch translates shaders from your disc and any installed DLC. This can take several
-minutes. The app keeps the Metal pair in `shaders/metal` under your game data and replaces both
-files together after successful conversion. If setup fails, see `metal-setup.log` in the same
-game data folder. **Play** continues to work without Homebrew or these additional tools.
+The game keeps the Metal pack and source archive together in `shaders/metal` and replaces them only after
+both pass validation. If conversion or renderer startup fails, the game uses the separate MoltenVK pack.
+A failed conversion is retried when the inputs change. To retry sooner, hold **Option** when opening the
+app and choose **Play** in Game Setup, or run `open -a "Halo 3" --args --metal` while the app is closed.
+Choose **Play MoltenVK** there or pass `--vulkan` for one launch. For a persistent override set
+`renderer = vulkan` under `[display]` in `halo3.ini`. Restore `auto` for automatic selection.
 
-This choice applies to one launch. The app can fall back to MoltenVK if the renderer cannot start.
-Check `halo3.log` for `metal: up on` and `ABI 5` to confirm Metal started. You can select FXAA
-or SMAA in Graphics settings. Soft shadows, ambient occlusion and sharpening are unavailable on Metal.
+Check `halo3.log` for `metal: up on` and `ABI 5`, or see `metal-setup.log` if conversion failed.
+FXAA and SMAA are available in Graphics settings. Soft shadows, ambient occlusion and sharpening
+are unavailable on Metal.
+
+Intel Macs and macOS 12 use MoltenVK. Monterey uses storage buffers (ABI 7) because MoltenVK exposes
+buffer device addresses only from macOS 13 (ABI 6). Both paths require a GPU with tier 2 argument
+buffers and sufficient sampler capacity. The packaged app rebuilds its pack when the required ABI changes.
+
+This builds on [@carrapido's renderer](https://github.com/summers-aaron/halo-3/pull/121),
+[tessellated water](https://github.com/summers-aaron/halo-3/pull/125) and
+[self-contained setup design](https://github.com/summers-aaron/halo-3/pull/122). The build pins
+[the same SPIRV-Cross revision as Aaron Summers's port](https://github.com/summers-aaron/halo-3/blob/664959561a77f15358a91dcd2f0ac072a1f763f5/port/build/CMakeLists.txt).
+It verifies the source archive before compiling the converter and includes the license in the app.
 
 ### Isolated test
 
 Use an Apple silicon Mac with a case-sensitive checkout and the build tools above. These commands use
 the extracted disc path saved by the installed Mac app. To choose a different disc, supply the extracted
-folder after `prepare`. The preparation step requires `spirv-cross` on PATH (`brew install spirv-cross`).
+folder after `prepare`. The first build downloads the pinned SPIRV-Cross source.
 
 ```sh
 python3 port/build/macos/metal_test.py check
@@ -69,8 +78,8 @@ the Metal startup message and presented frames. Each run has a separate log and 
 `build-pc/macos/metal-test/`, alongside the test data, configuration and pipeline cache.
 
 The isolated runner prewarms previously seen pipeline keys on one worker and waits for each required
-pipeline so incomplete draws cannot inflate performance measurements. With the Xcode Metal toolchain,
-run `python3 port/build/macos/metal_test.py precompile` once after `prepare` to move shader compilation
+pipeline so incomplete draws cannot inflate performance measurements. With the Xcode Metal toolchain and the matching
+`spirv-cross` command on your PATH, run `python3 port/build/macos/metal_test.py precompile` once after `prepare` to move shader compilation
 out of gameplay. It can take several minutes. The runner uses the local library only for its matching
 MSL archive. This also enables replay of the project's portable pipeline list and caches which constants
 each shader reads. The first scan adds a few seconds at startup. Subsequent launches validate the cache
@@ -84,11 +93,16 @@ within each viewport before the HUD is drawn. Off keeps the original look. FXAA 
 in high-contrast foliage but can soften fine detail. These modes do not change the saved frame cap.
 Keep generated libraries and caches private and out of source control.
 
+To test the handoff from the opening movie, run
+`HALO3_TEST_MENU_STARTUP=1 python3 port/build/macos/test_metal.py MetalMenuStartupTest` after `prepare`.
+It starts offline with a temporary cold Metal cache, presses A during the intro and checks how long
+menu draws wait for compilation. The game normally prepares the first 96 portable pipeline entries
+during startup. `HALO3_METAL_SEED=0` disables those entries for comparison and `1` requests the full list.
+
 ### Manual build with fallback
 
 Follow the build prerequisites above and keep the usual MoltenVK library and shader pack for fallback.
-Install the SPIRV-Cross command line tool (`brew install spirv-cross`) and make sure `spirv-cross` is on
-`PATH`. Use the same disc and optional `HALO3_DLC` as for the regular setup.
+Use the same disc and optional `HALO3_DLC` as for the regular setup.
 
 ```sh
 export HALO3_DISC=/path/to/halo3-disc
@@ -118,7 +132,7 @@ port/build/macos/package.sh --arm64 "$HOME/Applications/Halo 3 ARM64.app"
 ```
 
 Set `TOOLS_DIR` to use existing tools for the requested architecture or universal tools.
-The packager builds missing or incompatible asset tools with clang for macOS 14.4.
+The packager rebuilds incompatible asset tools with clang and checks each binary against the deployment target in `Info.plist`.
 
 Use a `.dmg` destination with `package.sh` to make a disk image for installation. Open the image and drag Halo 3
 to Applications. If you have selected a profile in Halo Reloaded, opening Halo 3 in Finder uses it, even

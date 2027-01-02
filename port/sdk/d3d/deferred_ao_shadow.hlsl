@@ -25,13 +25,13 @@ AO_VK([[vk::binding(2, 0)]]) cbuffer AoShadowParams : register(b0)
 {
     float4 window_guest;
     float4 window_host;        // the player's window in pixels of the depth image, inclusive: x0, y0, x1, y1
-    float4 reserved0;
+    float4 strip_rows;
     float4 proj_params;
     float4 proj_z_depth;       // z: depth.i (-1/m32), w: depth.j (m22*depth.i)
     float4 viewport_transform;
     float4 reserved1;
     float4 mode_params;
-    float4 scale_tile;
+    float4 scale_tile;         // z, w: the drawn strip's corner in the depth image (0: the whole screen is drawn)
     float4 target_bounds;      // x: depth image width - 1, y: height - 1, z: half width, w: half height
 };
 
@@ -162,7 +162,8 @@ PsOut ps_main(float4 sv_pos : SV_Position)
     // A 2x2 pixel quad already holds one neighbour on each axis. Take
     // the signed depth differences before any lane can leave. Clamping
     // the centre load replicates the window edge even for helper lanes.
-    const int2 px = int2(floor(sv_pos.xy));
+    // The menus are drawn in strips: sv_pos counts from the strip's corner, but both images hold the whole screen.
+    const int2 px = int2(floor(sv_pos.xy)) + int2(scale_tile.zw);
     const float view_dist = view_distance(clamp(px, lo, hi));
     const float2 inner = float2(ddx_fine(view_dist), ddy_fine(view_dist));
     const float2 parity = float2(px & 1) * 2.0f - 1.0f;

@@ -671,14 +671,26 @@ bool gpu_fp_fxaa(s_gpu_fastpath *fp, s_gpu_image *source, s_gpu_image *destinati
                            reinterpret_cast<s_vulkan_buffer *>(parameters), parameters_offset, width, height) != 0;
 }
 
-bool gpu_fp_smaa(s_gpu_fastpath *fp, s_gpu_image *source, s_gpu_image *edges, s_gpu_image *weights,
-                 s_gpu_image *destination, s_gpu_buffer *parameters, uint32_t parameters_offset, uint32_t width,
-                 uint32_t height)
+bool gpu_fp_smaa_weights(s_gpu_fastpath *fp, s_gpu_image *source, s_gpu_image *edges, s_gpu_image *weights,
+                         s_gpu_buffer *parameters, uint32_t parameters_offset, uint32_t width, uint32_t height)
 {
-    if (fp == 0 || source == 0 || edges == 0 || weights == 0 || destination == 0 || parameters == 0)
+    if (fp == 0 || source == 0 || edges == 0 || weights == 0 || parameters == 0)
         return false;
-    return vulkan_cmd_smaa(vk_of(fp), reinterpret_cast<s_vulkan_image *>(source),
-                           reinterpret_cast<s_vulkan_image *>(edges), reinterpret_cast<s_vulkan_image *>(weights),
-                           reinterpret_cast<s_vulkan_image *>(destination),
-                           reinterpret_cast<s_vulkan_buffer *>(parameters), parameters_offset, width, height) != 0;
+    return vulkan_cmd_smaa_weights(vk_of(fp), reinterpret_cast<s_vulkan_image *>(source),
+                                   reinterpret_cast<s_vulkan_image *>(edges),
+                                   reinterpret_cast<s_vulkan_image *>(weights),
+                                   reinterpret_cast<s_vulkan_buffer *>(parameters), parameters_offset, width,
+                                   height) != 0;
+}
+
+bool gpu_fp_smaa_blend(s_gpu_fastpath *fp, s_gpu_image *source, s_gpu_image *weights, s_gpu_image *destination,
+                       s_gpu_buffer *parameters, uint32_t parameters_offset, uint32_t width, uint32_t height)
+{
+    if (fp == 0 || source == 0 || weights == 0 || destination == 0 || parameters == 0)
+        return false;
+    return vulkan_cmd_smaa_blend(vk_of(fp), reinterpret_cast<s_vulkan_image *>(source),
+                                 reinterpret_cast<s_vulkan_image *>(weights),
+                                 reinterpret_cast<s_vulkan_image *>(destination),
+                                 reinterpret_cast<s_vulkan_buffer *>(parameters), parameters_offset, width,
+                                 height) != 0;
 }

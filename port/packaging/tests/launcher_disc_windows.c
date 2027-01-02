@@ -41,6 +41,15 @@ int wmain(int argc, wchar_t **argv) {
         if (getenv("TEST_RENDERER")) {
             const char *renderer = getenv("HALO3_RENDERER");
             assert(renderer && !strcmp(renderer, getenv("TEST_RENDERER")));
+            if (getenv("TEST_MANAGED_RENDERER")) {
+                const char *managed = getenv("HALO3_LAUNCHER_RENDERER");
+                assert(managed && !strcmp(managed, renderer));
+            }
+            if (getenv("TEST_OVERRIDE")) assert(!getenv("HALO3_LAUNCHER_RENDERER"));
+            if (getenv("TEST_REPAIR_DXIL") && getenv("HALO3_REPAIR_DXIL")) {
+                assert(getenv("HALO3_SHADER_PACK_DXIL"));
+                return H3_REQUEST_DXIL_REPAIR;
+            }
             if (!strcmp(renderer, "auto") && getenv("HALO3_REQUEST_DIRECT_PACKS"))
                 return H3_REQUEST_DIRECT_PACKS;
             assert(!!getenv("HALO3_SHADER_PACK_DXBC") == !!getenv("TEST_DXBC"));
@@ -139,6 +148,16 @@ int wmain(int argc, wchar_t **argv) {
         return rc;
     }
     InitializeCriticalSection(&g_ui.lock);
+    if (getenv("TEST_WEB_CACHE")) {
+        wchar_t expected[PATH_CAP];
+        assert(GetEnvironmentVariableW(L"TEST_DISC_ROOT", expected, PATH_CAP));
+        assert(!_wcsicmp(expected, g_cfg.data_dir));
+        begin_repair(REPAIR_SCAN);
+        repair_complete(getenv("TEST_CHANGED") != NULL);
+        assert(repair_web_cache == atoi(getenv("TEST_WEB_CACHE")));
+        DeleteCriticalSection(&g_ui.lock);
+        return 0;
+    }
     if (getenv("TEST_RECOVER")) {
         begin_repair(REPAIR_SCAN);
         // Our placeholder map must fail full verification after recovery.

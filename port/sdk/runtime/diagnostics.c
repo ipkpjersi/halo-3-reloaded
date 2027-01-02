@@ -243,6 +243,7 @@ static void copy_event(pd_event *out, const pd_event *in, unsigned seq)
 
 static unsigned incident_level(unsigned code, int a, int b, int c, int d)
 {
+    if (code == PD_GPU_ERROR && a == PD_DX12_STARTUP) return 1; // leave room for incidents during play
     if (code == PD_GPU_ERROR || code == PD_SCRIPT_ERROR || code == PD_BLOCK || (code == PD_FAILURE && a == 1) ||
         (code == PD_CHECKSUM && d != 0) || (code == PD_VERIFY && (d & 7)) || (code == PD_SAVE && ((a == 2 && c != d) || (a == 3 && !c)))) return 4;
     // Keep slow startup, menus and level transitions visible without displacing play incidents.

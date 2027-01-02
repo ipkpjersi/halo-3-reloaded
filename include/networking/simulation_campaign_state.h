@@ -86,8 +86,8 @@ bool simulation_campaign_state_is_client();
 // The host, from game_save_update: a checkpoint is done, for the clients' message.
 void simulation_campaign_state_record_checkpoint();
 
-// The host goes back to a checkpoint (everyone died, a script or the pause menu asked, a cutscene was skipped) or starts
-// its map again, main.cpp. Retail never loads one in a distributed game: the replicated entities are not in the game
+// The host goes back to a checkpoint (everyone died, a script or the pause menu asked, a cutscene was skipped,
+// Save and Quit, Resume from the menu: game_state.cpp) or starts its map again, main.cpp. Retail never loads one in a distributed game: the replicated entities are not in the game
 // state. So around the load the host
 // - forgets every entity and reopens its clients' views (begin), as if they had just connected;
 // - once the checkpoint is in memory, and before anything uses it, forgets the entities it names (loaded, simulation.cpp);

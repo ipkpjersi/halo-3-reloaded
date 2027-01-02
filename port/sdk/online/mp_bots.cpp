@@ -826,46 +826,6 @@ static void remove_all_virtual_bot_peers(c_network_session *session)
     }
 }
 
-// Compute the desired total player count for a matchmaking hopper when backfilling with bots.
-static long compute_matchmaking_target_players(const c_hopper_configuration *hopper, long human_count)
-{
-    if (!hopper)
-        return human_count;
-    long min_p = hopper->get_minimum_player_count();
-    long max_p = hopper->get_maximum_player_count();
-    if (min_p < 2)
-        min_p = 2;
-    if (max_p < min_p)
-        max_p = min_p;
-    if (max_p > 16)
-        max_p = 16;
-
-    // Fill to max_players for small/standard playlists (<= 8 players: Lone Wolves 6, Team Slayer 8, Doubles 4)
-    // and to at least min_players (capped at 12 for smooth CPU performance on large BTB maps, or max if humans push it higher).
-    long target = max_p;
-    if (target > 12)
-        target = (min_p > 12) ? min_p : 12;
-    if (target < min_p)
-        target = min_p;
-    if (target < human_count)
-        target = human_count;
-
-    // Keep team counts even in team-based playlists so team picker always succeeds cleanly.
-    if (hopper->is_team_based()) {
-        long team_count = hopper->get_team_count();
-        if (team_count >= 2 && team_count <= 8) {
-            long rem = target % team_count;
-            if (rem != 0) {
-                if (target + (team_count - rem) <= max_p)
-                    target += (team_count - rem);
-                else if (target - rem >= min_p && target - rem >= human_count)
-                    target -= rem;
-            }
-        }
-    }
-    return target;
-}
-
 // ============================================================================================================
 // Part B: In-Game 3D Native Halo 3 Bot AI
 // ============================================================================================================
@@ -2876,6 +2836,7 @@ struct s_bot_shipped_map {
     const unsigned int *data;
 };
 #include "mp_bots_shipped.inl"
+#include "mp_bots_nav_start.inl"
 #include "mp_bots_traversal_io.inl"
 #include "mp_bots_surface.inl"
 
@@ -2911,8 +2872,9 @@ static bool bot_map_shipped_usable(const s_bot_shipped_map &e)
 
 static bool bot_map_shipped_exists(void)
 {
+    const unsigned long terrain = bot_shipped_terrain(g_map_memory.map_id, g_map_memory.terrain);
     for (int i = 0; i < k_bot_shipped_map_count; i++) {
-        if (k_bot_shipped_maps[i].map_id == g_map_memory.map_id && k_bot_shipped_maps[i].terrain == g_map_memory.terrain &&
+        if (k_bot_shipped_maps[i].map_id == g_map_memory.map_id && k_bot_shipped_maps[i].terrain == terrain &&
             bot_map_shipped_usable(k_bot_shipped_maps[i]))
             return true;
     }
@@ -2923,9 +2885,10 @@ static bool bot_map_shipped_exists(void)
 // as a map file of no matches and nothing shown. Its size, or 0.
 static unsigned int bot_map_shipped_fill(void)
 {
+    const unsigned long terrain = bot_shipped_terrain(g_map_memory.map_id, g_map_memory.terrain);
     for (int i = 0; i < k_bot_shipped_map_count; i++) {
         const s_bot_shipped_map &e = k_bot_shipped_maps[i];
-        if (e.map_id != g_map_memory.map_id || e.terrain != g_map_memory.terrain || !bot_map_shipped_usable(e))
+        if (e.map_id != g_map_memory.map_id || e.terrain != terrain || !bot_map_shipped_usable(e))
             continue;
         const unsigned char *blob = (const unsigned char *)e.data;
         s_bot_map_file_header h;
@@ -3290,6 +3253,15 @@ static bool bot_map_memory_begin(long current_tick)
     }
     if (!why)
         break;
+    }
+    if (port_diag_enabled()) {
+        char line[208];
+        const bool shipped = !why && g_map_memory.source[0] == 's';
+        csnzprintf(line, sizeof(line), "mp-bots: navigation map=%ld engine=%ld layout=%08lx terrain=%08lx source=%s bake=%08lx nodes=%ld\n",
+            g_map_memory.map_id, g_map_memory.engine, g_map_memory.layout, g_map_memory.terrain,
+            why ? (forced ? "resurvey" : "survey") : (shipped ? "shipped" : "local"),
+            shipped ? bot_shipped_terrain(g_map_memory.map_id, g_map_memory.terrain) : 0ul, why ? 0L : header->count);
+        port_write_error(line);
     }
     if (bot_tele_on()) {
         char line[160];
@@ -8081,7 +8053,9 @@ static const c_network_session_membership *matchmaking_fill_candidates(c_network
     if (!membership || !membership->has_membership() || !membership->all_peers_established() ||
         membership->get_peer_count() >= 16)
         return 0;
-    long target = compute_matchmaking_target_players(hopper, count_human_players(membership));
+    const long target = port_matchmaking_backfill_target(hopper->get_minimum_player_count(),
+        hopper->get_maximum_player_count(), hopper->is_team_based() ? hopper->get_team_count() : 0,
+        count_human_players(membership));
     return membership->get_player_count() < target ? membership : 0;
 }
 

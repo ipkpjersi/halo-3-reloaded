@@ -6,7 +6,8 @@ enum { pp_windows = 900, pp_recent = 31, pp_hitches = 5, pp_report_bytes = 1536 
 static const char *const zone_name[pp_count] = {
     "none", "simulation", "ai", "objects", "physics", "effects", "network", "game_audio",
     "render", "commands", "bots", "render_wait", "command_wait", "gpu_fence", "acquire",
-    "frame_pacing", "lock", "audio_mixer", "textures"
+    "frame_pacing", "lock", "audio_mixer", "textures", "pipeline_wait", "interpolation",
+    "visibility", "submit_visibility", "view_draw"
 };
 
 typedef struct {
@@ -85,10 +86,32 @@ static profile_hitch submitting;
 // A save can cut through any second. Keep only the per-frame work needed
 // to rebuild that boundary, aligned by age with the rolling frame history.
 enum { work_page = 256 };
-static profile_work *rolling_pages[capacity / work_page];
+// Per-present summaries live only in the opt-in paged ring. Keep the original
+// submission range even when one present needs more than one command buffer.
+typedef struct {
+    unsigned first, last, retired, last_retired, truncated;
+    unsigned count, dispatches, render, depth, dispatch, copy, other;
+} pass_totals;
+typedef struct {
+    profile_work work;
+    pass_totals passes;
+} recorded_work;
+typedef struct {
+    pass_totals passes;
+    unsigned draws, pipelines, fence, acquire, pacing, record_wait, textures;
+    unsigned pipeline_wait, interpolation, visibility, submit_visibility, view_draw;
+    int tick, objects, actors, bodies, particles;
+} profile_row;
+typedef struct {
+    profile_recent_log log;
+    unsigned count;
+    profile_row rows[];
+} profile_snapshot;
+
+static recorded_work *rolling_pages[capacity / work_page];
 static unsigned rolling_size, rolling_next, rolling_count;
 
-static profile_work *rolling_work(unsigned index)
+static recorded_work *rolling_work(unsigned index)
 {
     return &rolling_pages[index / work_page][index % work_page];
 }
@@ -105,12 +128,51 @@ static void release_rolling_work(void)
     rolling_next = rolling_count = rolling_size = 0;
 }
 
+static recorded_work *work_at_age(unsigned age)
+{
+    return rolling_work((rolling_next + rolling_size - 1 - age) % rolling_size);
+}
+
+static void sum_passes(pass_totals *t, const port_profile_pass *passes, unsigned count)
+{
+    t->count += count;
+    for (unsigned i = 0; i < count; ++i) {
+        const char *kind = passes[i].kind ? passes[i].kind : "";
+        const unsigned us = passes[i].us;
+        if (!strcmp(kind, "render_pass") || !strcmp(kind, "render_target")) t->render += us;
+        else if (!strcmp(kind, "depth_pass")) t->depth += us;
+        else if (!strcmp(kind, "dispatch")) {
+            t->dispatch += us;
+            ++t->dispatches;
+        } else if (!strcmp(kind, "copy_image") || !strcmp(kind, "blit_image") || !strcmp(kind, "copy_depth") ||
+                   !strcmp(kind, "copy_buffer") || !strcmp(kind, "copy_buf_to_img") || !strcmp(kind, "copy_rects") ||
+                   !strcmp(kind, "draw_depth_copy") || !strcmp(kind, "gather_depth")) t->copy += us;
+        else t->other += us;
+    }
+}
+
+static void retire_passes(unsigned serial, const port_profile_pass *passes, unsigned count, int truncated)
+{
+    // The backend recycles slots in order. A gap is a missing sample, never
+    // a licence to charge a late query to the current frame.
+    for (unsigned age = 0; age < rolling_count; ++age) {
+        pass_totals *t = &work_at_age(age)->passes;
+        if (serial < t->first) continue;
+        if (serial > t->last || serial <= t->last_retired) return;
+        t->last_retired = serial;
+        ++t->retired;
+        t->truncated |= truncated != 0 || count > PORT_PROFILE_PASSES;
+        sum_passes(t, passes, count > PORT_PROFILE_PASSES ? PORT_PROFILE_PASSES : count);
+        return;
+    }
+}
+
 static void remember_work(const profile_work *work)
 {
     if (rolling_count >= live.count) rolling_count = live.count - 1;
     // Grow at a page boundary without copying seconds of samples on the renderer.
     if (!(rolling_next % work_page) && rolling_size < capacity && rolling_size - rolling_count < work_page) {
-        profile_work *page = (profile_work *)malloc(work_page * sizeof(*page));
+        recorded_work *page = (recorded_work *)malloc(work_page * sizeof(*page));
         if (page) {
             unsigned at = rolling_next / work_page;
             for (unsigned i = rolling_size / work_page; i > at; --i) rolling_pages[i] = rolling_pages[i - 1];
@@ -118,7 +180,12 @@ static void remember_work(const profile_work *work)
             rolling_size += work_page;
         } else if (!rolling_size) return;
     }
-    *rolling_work(rolling_next) = *work;
+    recorded_work *entry = rolling_work(rolling_next);
+    entry->work = *work;
+    // A readback can retire part of this present before collect_profile runs.
+    entry->passes = (pass_totals){.first = submitting.first, .last = submitting.serial,
+        .retired = submitting.retired, .last_retired = submitting.last_retired, .truncated = submitting.truncated};
+    sum_passes(&entry->passes, submitting.passes, submitting.count);
     rolling_next = (rolling_next + 1) % rolling_size;
     if (rolling_count < rolling_size) ++rolling_count;
 }
@@ -513,7 +580,7 @@ static void profile_summary(char *report, size_t *len, const profile_match_log *
     for (unsigned i = 0; i < log->count; ++i) merge_work(&total, &log->periods[i].work);
     unsigned cpu = 0, wait = 0;
     for (unsigned i = 1; i < pp_count; ++i) {
-        if ((i >= pp_wait_render && i <= pp_lock)) {
+        if ((i >= pp_wait_render && i <= pp_lock) || i == pp_pipeline_wait) {
             if (total.zones[i].wall > total.zones[wait].wall) wait = i;
         } else if (total.zones[i].cpu > total.zones[cpu].cpu) cpu = i;
     }
@@ -542,6 +609,7 @@ static int append_profile(char *report, size_t bytes, size_t *length, const prof
 } while (0)
     PP_WRITE("\nProfiled frames %u, system samples %u, thread capacity exceeded %d\n"
         "CPU and elapsed times are distinct. Calls are charged when they finish. Nested waits and bot decisions overlap their caller.\n"
+        "Visibility, visibility submission and view drawing are inside render. Interpolation runs before render.\n"
         "Game audio covers main-loop work. Commands cover renderer work. Windows thread times are coarse. Cycles are optional.\n"
         "Missing CPU reads are counted. A blank is unavailable. Unmeasured work includes other threads and driver work.\n"
         "stage,calls,wall_ms,cpu_ms,cycles,missing_cpu_reads\n", log->frames, log->sensor_samples, log->overflow);
@@ -633,9 +701,23 @@ static int append_profile(char *report, size_t bytes, size_t *length, const prof
 
 // Called under the same short lock as the frame copy. Later seconds are
 // already complete. Never prorate a spike across the surviving frames.
-static int snapshot_recent(profile_recent_log *out, history *h)
+static int snapshot_recent(profile_snapshot *snapshot, history *h)
 {
+    profile_recent_log *out = &snapshot->log;
     memcpy(out, &recent_profile, sizeof(*out));
+    snapshot->count = rolling_count < h->count ? rolling_count : h->count;
+    for (unsigned age = 0; age < snapshot->count; ++age) {
+        const recorded_work *entry = work_at_age(age);
+        const profile_work *w = &entry->work;
+        const scene_load *scene = &w->scene;
+        snapshot->rows[age] = (profile_row){entry->passes, w->draws, w->pipeline_events,
+            (unsigned)w->zones[pp_wait_gpu].wall, (unsigned)w->zones[pp_acquire].wall,
+            (unsigned)w->zones[pp_pacing].wall, (unsigned)w->zones[pp_wait_record].wall, (unsigned)w->zones[pp_textures].wall,
+            (unsigned)w->zones[pp_pipeline_wait].wall, (unsigned)w->zones[pp_interpolation].wall,
+            (unsigned)w->zones[pp_visibility].wall, (unsigned)w->zones[pp_submit_visibility].wall, (unsigned)w->zones[pp_view_draw].wall,
+            scene->observed ? scene->tick : -1, scene->observed ? scene->objects : -1,
+            scene->observed ? scene->actors : -1, scene->observed ? scene->bodies : -1, scene->particles};
+    }
     if (!h->count) return 1;
     const prof_time first = recent(h, h->count - 1)->end / 1000000;
     profile_period *p = &out->seconds[first % pp_recent].period;
@@ -647,7 +729,35 @@ static int snapshot_recent(profile_recent_log *out, history *h)
     memset(p, 0, sizeof(*p));
     for (unsigned i = 0; i < kept; ++i) {
         unsigned age = h->count - 1 - i;
-        add_profile_frame(p, recent(h, age), rolling_work((rolling_next + rolling_size - 1 - age) % rolling_size));
+        add_profile_frame(p, recent(h, age), &work_at_age(age)->work);
+    }
+    return 1;
+}
+
+static int append_rows(char *report, size_t bytes, size_t *len, history *h, const profile_snapshot *profile)
+{
+    int n = snprintf(report + *len, bytes - *len,
+        "\nProfiled presents in microseconds. Join to frame times by age_us. Waits can overlap other CPU spans.\n"
+        "GPU columns sum sampled passes by kind. Passes can overlap or exclude uploads. Use gpu_us for total frame time.\n"
+        "Direct3D 11 per-pass queries require explicitly enabling Performance Profiling. Automatic profiling keeps frame times.\n"
+        "Missing or pending submissions and truncated samples leave partial sums. A zero then does not prove zero cost.\n"
+        "age_us,first_serial,last_serial,draws,pipeline_events,gpu_fence_us,acquire_us,pacing_us,command_wait_us,textures_us,"
+        "sampled_submissions,submissions,truncated,passes,dispatches,gpu_render_us,gpu_depth_us,gpu_dispatch_us,gpu_copy_us,gpu_other_us,"
+        "pipeline_wait_us,interpolation_us,visibility_us,submit_visibility_us,view_draw_us,tick,objects,actors,active_bodies,particles,cap_fps\n");
+    if (n < 0 || (size_t)n >= bytes - *len) return 0;
+    *len += (size_t)n;
+    for (unsigned i = profile->count; i; --i) {
+        const profile_row *r = &profile->rows[i - 1];
+        const pass_totals *t = &r->passes;
+        n = snprintf(report + *len, bytes - *len,
+            "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%d,%d,%d,%u\n",
+            (unsigned)(recent(h, 0)->end - recent(h, i - 1)->end), t->first, t->last, r->draws, r->pipelines,
+            r->fence, r->acquire, r->pacing, r->record_wait, r->textures, t->retired, t->last - t->first + 1,
+            t->truncated, t->count, t->dispatches, t->render, t->depth, t->dispatch, t->copy, t->other,
+            r->pipeline_wait, r->interpolation, r->visibility, r->submit_visibility, r->view_draw,
+            r->tick, r->objects, r->actors, r->bodies, r->particles, recent(h, i - 1)->cap);
+        if (n < 0 || (size_t)n >= bytes - *len) return 0;
+        *len += (size_t)n;
     }
     return 1;
 }

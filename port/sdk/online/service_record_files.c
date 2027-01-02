@@ -1749,7 +1749,11 @@ static int sr_rebuild(void)
 // ---- index.html ----
 
 static const char k_page[] = {
+#if defined(__ANDROID__)
+#include "service_record/index.html.inc"
+#else
 #embed "../../data/service_record/index.html"
+#endif
 };
 
 // Written when it is not already the page built in (after an update of the game): it holds no games.

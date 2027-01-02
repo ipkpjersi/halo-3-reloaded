@@ -1,8 +1,9 @@
 #ifndef PORT_XBOX_ADDRESS_H
 #define PORT_XBOX_ADDRESS_H
 
-#ifdef PORT_MACOS_ARM64
-// Guest allocations and fixed Xbox windows have the same low 32 bits in the host arena.
+#if defined(PORT_MACOS_ARM64) || defined(PORT_ANDROID) || defined(__ANDROID__)
+// Static objects have their own guest range below the game allocator. Xbox windows
+// use their native low addresses on Android and an aligned host arena on macOS.
 #define PORT_XBOX_IMAGE_ADDRESS 0x10000000u
 #define PORT_XBOX_ADDRESS_MIN 0x20000000u
 #define PORT_XBOX_ADDRESS_END 0xf8000000u

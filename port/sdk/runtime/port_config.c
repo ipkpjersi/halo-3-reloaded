@@ -66,7 +66,11 @@ static const char *const k_https_providers[] = { "schannel", "openssl", 0 };
                               "d3d10 (Direct3D 10 graphics cards) or opengl (OpenGL 3.1 or later); the game uses Vulkan when the one asked for cannot start"
 #else
 static const char *const k_renderers[] = { "auto", "vulkan", "opengl", 0 }; // Direct3D is Windows only
+#if defined(PORT_MACOS_ARM64)
+#define PORT_RENDERER_COMMENT "the graphics API: auto (native Metal when available) or vulkan (MoltenVK)"
+#else
 #define PORT_RENDERER_COMMENT "the graphics API: auto (Vulkan), vulkan or opengl (OpenGL 3.1 or later)"
+#endif
 #endif
 static const char *const k_text_chat_sizes[] = { "small", "normal", "large", "extra_large", 0 };
 static const char *const k_draw_distances[] = { "1", "2", "4", 0 };
@@ -137,7 +141,7 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
     { k_section_display, "renderer", "HALO3_RENDERER", k_kind_choice, 0, 0, 0, k_renderers, "auto",
       PORT_RENDERER_COMMENT },
     { k_section_display, "draw_distance", "HALO3_DRAW_DISTANCE", k_kind_choice, 1, 0, 0, k_draw_distances, "2",
-      "object and decorator draw distance: 1 (original), 2 (high), or 4 (ultra)" },
+      "object, decorator and decal draw distance: 1 (original), 2 (high), or 4 (ultra)" },
     { k_section_display, "anisotropy", "HALO3_ANISOTROPY", k_kind_choice, 1, 0, 0, k_anisotropies, "16",
       "anisotropic texture filtering: 0 (original), 4 (4x), 8 (8x), or 16 (16x)" },
     { k_section_display, "antialiasing", "HALO3_AA", k_kind_choice, 1, 0, 0, k_antialiasings, "off",
@@ -1274,6 +1278,7 @@ static void find_shader_pack(const char *exe_directory, const char *data_directo
 }
 
 // Seed only the saved values. Launch overrides stay in g_config.launch and never leak into the INI.
+#ifndef __ANDROID__
 static void first_display_defaults(void)
 {
     port_display_mode mode = { 0 };
@@ -1295,6 +1300,7 @@ static void first_display_defaults(void)
         normalize_string(PORT_SETTING_FPS_CAP, text, g_config.value[PORT_SETTING_FPS_CAP]);
     }
 }
+#endif
 
 static int file_has(const char *text, config_size size, const char *words)
 {
@@ -1328,8 +1334,10 @@ static const char *load_or_create(void)
     unsigned int size = 0;
     unsigned long error = port_host_read_file(g_config.path, g_file, sizeof(g_file), &size);
     if (error == CONFIG_ERROR_FILE_NOT_FOUND || error == CONFIG_ERROR_PATH_NOT_FOUND) {
+#ifndef __ANDROID__
         if (g_config.interactive)
             first_display_defaults();
+#endif
         bindings_from_preset();
         error = write_file(g_config.value, 1);
         if (error == CONFIG_ERROR_ALREADY_EXISTS) {
@@ -1456,6 +1464,15 @@ void port_config_init(void)
     else
         bindings_from_preset();
     // 4. the launch's values, and the variables it left unset from halo3.ini
+    // The Windows launcher also passes its ordinary menu choice through HALO3_RENDERER
+    // so setup and the game agree on the shader pack. Only explicit overrides lock the row.
+    if (g_config.locked[PORT_SETTING_RENDERER] && g_config.active) {
+        const char *managed = port_config_host_getenv("HALO3_LAUNCHER_RENDERER");
+        if (managed && same(managed, g_config.launch[PORT_SETTING_RENDERER])) {
+            copy_string(g_config.value[PORT_SETTING_RENDERER], PORT_CONFIG_VALUE, managed);
+            g_config.locked[PORT_SETTING_RENDERER] = 0;
+        }
+    }
     int applied = 0;
     for (int i = 0; i < PORT_SETTING_COUNT; i++) {
         if (g_config.locked[i])
@@ -1540,6 +1557,25 @@ const char *port_config_variable(int setting) { return valid(setting) ? k_settin
 int port_config_live(int setting) { return valid(setting) && k_settings[setting].live; }
 int port_config_locked(int setting) { return valid(setting) && g_config.locked[setting]; }
 
+static const char *g_active_renderer;
+static const char *g_renderer_fallback;
+
+void port_config_report_renderer(const char *api, const char *reason)
+{
+    __atomic_store_n(&g_renderer_fallback, reason, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_active_renderer, api, __ATOMIC_RELEASE);
+}
+
+PORT_MS_ABI const char *port_config_active_renderer(void)
+{
+    return __atomic_load_n(&g_active_renderer, __ATOMIC_ACQUIRE);
+}
+
+const char *port_config_renderer_fallback(void)
+{
+    return __atomic_load_n(&g_renderer_fallback, __ATOMIC_ACQUIRE);
+}
+
 static const char *g_unavailable[PORT_SETTING_COUNT];
 
 void port_config_set_unavailable(int setting, const char *why)
@@ -1585,17 +1621,21 @@ static void resolve_auto(int setting, char out[PORT_CONFIG_VALUE])
     }
 }
 
-// The setting's value now, in `out` (under the lock, or before port_config_init: from its variable alone).
-static void current(int setting, char out[PORT_CONFIG_VALUE])
+// The setting before resolving "auto" (under the lock, or before port_config_init: from its variable alone).
+static void current_raw(int setting, char out[PORT_CONFIG_VALUE])
 {
     if (!__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE)) {
         const char *v = variable_of(setting);
         if (v == 0 || !normalize_string(setting, v, out))
             copy_string(out, PORT_CONFIG_VALUE, k_settings[setting].fallback);
-        resolve_auto(setting, out);
         return;
     }
     copy_string(out, PORT_CONFIG_VALUE, g_config.locked[setting] ? g_config.launch[setting] : g_config.value[setting]);
+}
+
+static void current(int setting, char out[PORT_CONFIG_VALUE])
+{
+    current_raw(setting, out);
     resolve_auto(setting, out);
 }
 
@@ -1759,16 +1799,27 @@ PORT_MS_ABI int port_config_variable_refresh(void)
 
 PORT_MS_ABI int port_config_frame_interpolation(void) { return flag_now(PORT_SETTING_FRAME_INTERPOLATION, 1); }
 
-PORT_MS_ABI int port_config_performance_profiling(void)
+// Bit 0 is the existing effective setting. Bit 1 distinguishes an explicit
+// request for profiling from the beta diagnostics default.
+static unsigned long profiling_flags(void)
 {
-    const unsigned long revision = (port_config_revision() + 1) << 1;
+    const unsigned long revision = (port_config_revision() + 1) << 2;
     unsigned long now = __atomic_load_n(&g_performance_profiling, __ATOMIC_RELAXED);
-    if ((now & ~1ul) != revision) {
-        now = revision | (flag_now(PORT_SETTING_PERFORMANCE_PROFILING, 0) > 0);
+    if ((now & ~3ul) != revision) {
+        char value[PORT_CONFIG_VALUE];
+        config_lock();
+        current_raw(PORT_SETTING_PERFORMANCE_PROFILING, value);
+        now = revision | (same(value, "1") ? 2ul : 0ul);
+        resolve_auto(PORT_SETTING_PERFORMANCE_PROFILING, value);
+        if (same(value, "1")) now |= 1ul;
+        config_unlock();
         __atomic_store_n(&g_performance_profiling, now, __ATOMIC_RELAXED);
     }
-    return (int)(now & 1);
+    return now;
 }
+
+PORT_MS_ABI int port_config_performance_profiling(void) { return (int)(profiling_flags() & 1); }
+PORT_MS_ABI int port_config_profiling_explicit(void) { return (int)((profiling_flags() >> 1) & 1); }
 
 PORT_MS_ABI int port_config_performance_overlay(void)
 {

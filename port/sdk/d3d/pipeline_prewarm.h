@@ -26,6 +26,24 @@ struct s_prewarm_pending {
     bool other_key;    // the remaining saved keys: other maps', which nothing on screen can use
 };
 
+// On the Android emulator, creating a pipeline blocks texture uploads on the
+// same host driver. Leave large upload batches alone until the frame presents.
+constexpr uint32_t k_emulator_upload_batch = 8;
+static inline void prewarm_emulator(s_prewarm_pending &work, bool map_selected, uint32_t uploads)
+{
+    if (map_selected || uploads >= k_emulator_upload_batch)
+        work.other_key = false;
+    if (uploads >= k_emulator_upload_batch)
+        work.map_key = false;
+}
+
+// gfxstream serializes the guest's next Vulkan call behind a slow compile.
+// Keep a large map queue moving, then give the lobby a frame between jobs.
+constexpr unsigned prewarm_emulator_delay(bool playing, uint32_t remaining)
+{
+    return playing ? 64u : remaining > 256u ? 6u : 16u;
+}
+
 enum e_prewarm_work {
     k_prewarm_idle,
     k_prewarm_draw_key,
