@@ -203,7 +203,7 @@ int tool_main(Slice<Str> argv) {
         map_close(&m); // everything kept is cloned
         temp_reset();
     }
-    const char *tag = opts.xenos ? "--xenos" : "--dxil";
+    const char *tag = shaderpack_tag();
     if (mc.errors > 0 && (opts.xenos || opts.dxil))
         errfln("shaderpack %s: %d retail shader elements could not be read (left out)", tag, mc.errors);
     if (opts.executable.n > 0) {

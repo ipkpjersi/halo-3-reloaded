@@ -123,11 +123,15 @@ static HLSL_Result translate_hlsl_program(Container *c, Program *p, bool dxil, u
     h->mesh = fixed ? xe_mesh_layout::lookup(microcode_hash) : nullptr;
     h->meta.param_gen = -1;
     h->model = exec_model(c, p);
-    // These straight-line foliage programs transform Texcoord0.xy by c99
-    // for base colour and by c235 for opacity, with no intervening kills.
+    // These two straight-line programs use c99 for base colour and c235 for
+    // opacity. All eight aliases of the second program share one SPIR-V
+    // module, so they must emit the same base and opaque HLSL as each other.
     h->foliage_albedo = dxil && h->model == Model_Fragment &&
-        (microcode_hash == 0xd61978a5de8e3932ull || microcode_hash == 0x04986fedc59de34bull ||
-         microcode_hash == 0x774257f4dcbfb340ull || microcode_hash == 0x777ca432a8fff519ull);
+        (microcode_hash == 0xd61978a5de8e3932ull ||
+         microcode_hash == 0x04986fedc59de34bull || microcode_hash == 0x0f0676fa673434daull ||
+         microcode_hash == 0x268c2b11f03d3969ull || microcode_hash == 0x27f5531a7019e79aull ||
+         microcode_hash == 0x48281e2ba87b57deull || microcode_hash == 0x774257f4dcbfb340ull ||
+         microcode_hash == 0x777ca432a8fff519ull || microcode_hash == 0x85d0fabbc5663b3cull);
     h->snapshot_alpha = fixed && h->model == Model_Fragment && microcode_hash == 0xd055afea7d4f0f8cull;
     h->zero_alpha = fixed && h->model == Model_Fragment && !h->snapshot_alpha;
     h->decorator_alpha = h->zero_alpha && !p->has_labels && !p->kills && !p->memexport &&

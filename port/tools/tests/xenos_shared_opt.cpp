@@ -745,6 +745,44 @@ static void test_vec_cube_and_fetch_store() {
     }
 }
 
+// These eight pixel shaders share one SPIR-V module. A DX12 optimisation
+// applied to just the aliases seen in one map splits the full shader pack.
+static void test_dxil_foliage_aliases() {
+    Container c = {};
+    Program p = {};
+    c.stage = p.stage = Stage_Pixel;
+    p.max_temp = 1;
+    p.tfetch_count = 2;
+    Instr read = {};
+    read.kind = Instr_Tfetch;
+    read.tf.op = Fetch_Texture_Fetch;
+    read.tf.use_comp_lod = true;
+    read.tf.dimension = 1;
+    read.tf.src_swz = 4;
+    read.tf.dst_reg = 1;
+    read.tf.dst_swz = 0x688;
+    read.tf.min_filter = read.tf.mag_filter = 3;
+    read.tf.aniso_filter = 7;
+    p.instrs.push(read);
+    read.tf.const_index = 2;
+    p.instrs.push(read);
+    p.instrs.push(make_export_reg(0, 1));
+    add_single_exec(&p);
+
+    const u64 aliases[] = {0x04986fedc59de34bull, 0x0f0676fa673434daull, 0x268c2b11f03d3969ull, 0x27f5531a7019e79aull,
+                           0x48281e2ba87b57deull, 0x774257f4dcbfb340ull, 0x777ca432a8fff519ull, 0x85d0fabbc5663b3cull};
+    HLSL_Result first = translate_hlsl(&c, &p, true, aliases[0]);
+    CHECK(!first.error.n && first.opaque_text.n);
+    CHECK(!str_eq(first.text, translate_hlsl(&c, &p, true).text));
+    for (u64 hash : aliases) {
+        HLSL_Result alias = translate_hlsl(&c, &p, true, hash);
+        CHECK(!alias.error.n && str_eq(alias.text, first.text));
+        CHECK(str_eq(alias.opaque_text, first.opaque_text));
+    }
+    program_destroy(&p);
+    container_destroy(&c);
+}
+
 static void test_loop_relative_and_control_flow() {
     Container c = {};
     Program p = {};
@@ -833,6 +871,8 @@ int main() {
     test_dead_ps_and_side_effect_results();
     temp_reset();
     test_vec_cube_and_fetch_store();
+    temp_reset();
+    test_dxil_foliage_aliases();
     temp_reset();
     test_loop_relative_and_control_flow();
     temp_reset();
