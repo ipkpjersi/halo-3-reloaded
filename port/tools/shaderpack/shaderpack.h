@@ -44,6 +44,11 @@ struct Options {
 extern Options opts;
 extern Str g_exe; // this tool's path as it was started (argv[0])
 
+// --dxbc, --dx10 and --glsl share the --dxil build path. Report the selected format throughout setup.
+static inline const char *shaderpack_tag() {
+    return opts.xenos ? "--xenos" : opts.glsl ? "--glsl" : opts.dx10 ? "--dx10" : opts.dxbc ? "--dxbc" : "--dxil";
+}
+
 template <typename... A> TOOL_NORETURN static inline void fail(const char *f, const A &...a) {
     errf("shaderpack: ");
     errfln(f, a...);

@@ -267,7 +267,7 @@ void dxil_compile_worker(Dxil_Compile_Pool *pool) {
                 out_flush();
             }
         } else if (d % 100 == 0 || d == total) {
-            outf("\rshaderpack --dxil: compiled %d / %d", d, total);
+            outf("\rshaderpack %s: compiled %d / %d", shaderpack_tag(), d, total);
         }
     }
 }
@@ -330,7 +330,7 @@ void dxil_build(Microcode_Set *mc, isize maps) {
     pool.results.resize(n);
     bool dxbc = opts.dxbc;
     bool glsl = opts.glsl;
-    const char *tag = glsl ? "--glsl" : opts.dx10 ? "--dx10" : dxbc ? "--dxbc" : "--dxil";
+    const char *tag = shaderpack_tag();
     if (dxbc) {
         Str e = dxbc_compiler_error();
         if (e.n > 0) fail("%s", e);
@@ -443,7 +443,7 @@ void dxil_build(Microcode_Set *mc, isize maps) {
             continue;
         }
         if (m.cached) cached += 1;
-        profiles[m.profile] += 1;
+        profiles[dxbc ? dxbc_profile(m.profile, opts.dx10) : m.profile] += 1;
     }
     outfln("shaderpack %s: %d / %d modules compiled clean by %s (%d from the cache) in %s on %d workers", tag,
            modules.list.len - cfailed, modules.list.len, glsl ? S("glsl.cpp") : dxbc ? S("d3dcompiler_47.dll") : opts.dxc, cached, duration_str(compile_time), jobs);
@@ -561,8 +561,9 @@ void dxil_build(Microcode_Set *mc, isize maps) {
     Buf pb = {};
     for (Str k : keys) sb_fmt(&pb, " %s %d", k, profiles.get(k));
     outfln("shaderpack %s: modules by profile:%s", tag, pb.view());
-    outfln("shaderpack %s: %s: %d modules (%d translated, %d rectangle-list GS, plus helpers and variants), DXIL %.1f MB, %.2f MB compressed; pack %.2f MB (version %d, ABI %d)",
-           tag, opts.out, modules.list.len, translated, rect_masks.len, (double)unique_raw / 1e6, (double)blob.len() / 1e6,
+    outfln("shaderpack %s: %s: %d modules (%d translated, %d rectangle-list GS, plus helpers and variants), %s %.1f MB, %.2f MB compressed; pack %.2f MB (version %d, ABI %d)",
+           tag, opts.out, modules.list.len, translated, rect_masks.len, glsl ? "GLSL" : dxbc ? "DXBC" : "DXIL",
+           (double)unique_raw / 1e6, (double)blob.len() / 1e6,
            (double)file.len() / 1e6, DXIL_PACK_VERSION, xenos::ABI_VERSION);
     if (opts.progress) {
         outfln("PROGRESS 100 Shader pack ready");
